@@ -1,0 +1,31 @@
+# Task worktrees, one for each branch.
+.worktrees/
+
+# Scratch files
+.tmp/
+
+# Dependencies and toolchains
+node_modules/
+.pnpm-store/
+.proto/
+
+# Build output
+**/dist/
+
+# Tool state
+.moon/cache/
+.moon/docker/
+.vize/
+**/.vize/
+**/.alchemy/
+
+# Disposable artifacts
+.artifacts/
+
+# Local secrets and dev databases
+.env
+.env.*
+.dev.vars
+*.db
+*.db-shm
+*.db-wal

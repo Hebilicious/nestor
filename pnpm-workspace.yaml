@@ -1,0 +1,66 @@
+packages:
+  - "."
+  - "apps/*"
+  - "packages/*"
+  - "workers/*"
+
+# Every dependency is pinned exactly, once, here. Workspace packages name `catalog:` and never a version.
+catalog:
+  "@acid-cat/catalog": 0.27.2
+  "@acid-cat/cli": 0.27.2
+  "@acid-cat/core-effect": 0.27.2
+  "@acid-cat/spec-ts": 0.27.2
+  "@alchemy.run/cloudflare": 2.0.0-beta.88
+  "@cloudflare/workers-types": 5.20261203.1
+  "@effect/atom-vue": 4.2.0
+  "@effect/platform-node": 4.2.0
+  "@effect/tsgo": 0.76.0
+  "@gommage/cli": 0.1.0
+  "@hebilicious/cssforge": 0.12.0
+  "@hebilicious/cssforge-unplugin": 0.1.4
+  "@oxlint/plugins": 1.96.0
+  "@playwright/test": 1.65.2
+  "@types/node": 26.6.11
+  "@vizejs/vite-plugin": 0.849.0
+  "@xstate/effect": 1.0.0-beta.4
+  alchemy: 2.0.0-beta.88
+  capnweb: 0.13.1
+  effect: 4.2.0
+  lefthook: 2.3.1
+  oxfmt: 0.81.0
+  oxlint: 1.96.0
+  oxlint-tsgolint: 7.0.2009
+  reylo: 0.10.0
+  typescript: 7.1.0-beta
+  ultracite: 8.3.2
+  vite-plus: 1.9.0
+  vize: 0.849.0
+  vue: 3.6.0-rc.18
+  xstate: 6.0.0-beta.10
+
+overrides:
+  vite: "npm:@voidzero-dev/vite-plus-core@8.4.0"
+  vitest: 5.1.2
+  "xstate@*": "catalog:"
+
+allowBuilds:
+  esbuild: true
+  workerd: true
+  lefthook: false
+
+permissions:
+  ultracite:
+    skills: false
+
+minimumReleaseAgeExclude:
+  - "@acid-cat/catalog@0.27.2"
+  - "@acid-cat/cli@0.27.2"
+  - "@acid-cat/spec-ts@0.27.2"
+  - "@effect/tsgo-darwin-arm64@0.76.0"
+  - "@effect/tsgo-darwin-x64@0.76.0"
+  - "@effect/tsgo-linux-arm64@0.76.0"
+  - "@effect/tsgo-linux-arm@0.76.0"
+  - "@effect/tsgo-linux-x64@0.76.0"
+  - "@effect/tsgo-win32-arm64@0.76.0"
+  - "@effect/tsgo-win32-x64@0.76.0"
+  - "@effect/tsgo@0.76.0"

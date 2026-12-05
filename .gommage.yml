@@ -1,0 +1,10 @@
+version: 1
+
+rules:
+  no-ai-coauthor: true
+  allow-human-coauthors: true
+  blocked-patterns:
+    - "/🤖.*(generated|claude|codex|copilot|cursor)/i"
+
+scope:
+  range: "origin/main..HEAD"

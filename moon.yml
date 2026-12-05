@@ -1,0 +1,123 @@
+language: "typescript"
+layer: "automation"
+
+project:
+  title: "Nestor"
+  description: "Repository-wide checks, git hooks, ADR verification, and the verify target."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+fileGroups:
+  typescript:
+    - "packages/*/src/**/*.ts"
+    - "packages/*/*.ts"
+    - "packages/*/scripts/**/*.ts"
+    - "apps/*/src/**/*.ts"
+    - "workers/*/src/**/*.ts"
+    - "features/**/*.ts"
+    - "e2e/**/*.ts"
+    - "*.config.ts"
+  configs:
+    - "tsconfig.json"
+    - "tsconfig.base.json"
+    - "package.json"
+    - "pnpm-workspace.yaml"
+
+tasks:
+  verify:
+    description: "Every repository-wide check: formatting, lint, types, Effect diagnostics, decision numbering, and authorship."
+    command: "noop"
+    deps:
+      - "format-check"
+      - "lint"
+      - "typecheck"
+      - "effect-diagnostics"
+      - "check-decisions"
+      - "authorship-check"
+
+  lint:
+    description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."
+    command: "oxlint"
+    args: ["--type-aware", "--deny-warnings"]
+    inputs: ["@group(typescript)", "@group(configs)", "oxlint.config.ts"]
+
+  format:
+    description: "Format the repository with oxfmt and Ultracite's settings."
+    command: "oxfmt"
+    args: ["."]
+    options:
+      cache: false
+
+  format-check:
+    description: "Check the repository's formatting without changing a file."
+    command: "oxfmt"
+    args: ["--check", "."]
+    options:
+      cache: false
+
+  typecheck:
+    description: "Type-check the workspace with TypeScript 7.1 content mappers enabled."
+    command: "tsc"
+    args: ["-p", "tsconfig.json", "--runExternalCode"]
+    inputs: ["@group(typescript)", "@group(configs)"]
+
+  effect-diagnostics:
+    description: "Fail on Effect language-service errors and warnings."
+    command: "effect-tsgo"
+    args: ["diagnostics", "--project", "tsconfig.json", "--format", "text", "--severity", "error,warning"]
+    inputs: ["@group(typescript)", "@group(configs)"]
+
+  check-decisions:
+    description: "Check that every ADR in context/decisions/ has a unique NNNN-slug.md number."
+    command: "nu"
+    args: ["tools/check-decision-numbers.nu"]
+    toolchains: ["system"]
+    inputs:
+      - "context/decisions/*.md"
+      - "tools/check-decision-numbers.nu"
+
+  authorship-check:
+    description: "Refuse AI attribution in the commits this branch adds; pass a range after -- to check another."
+    command: "gommage"
+    args: ["check"]
+    inputs: [".gommage.yml"]
+    options:
+      cache: false
+
+  authorship-fix:
+    description: "Strip AI attribution from the commits of the range passed after --, rewriting them in place."
+    command: "gommage"
+    args: ["fix", "--repo", "."]
+    inputs: [".gommage.yml"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  hooks-install:
+    description: "Install the lefthook git hooks for this clone."
+    command: "lefthook"
+    args: ["install"]
+    inputs: ["lefthook.yml"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  install-everystate:
+    description: "Install the pinned native Rust everystate binary via Cargo."
+    command: "cargo"
+    args: ["install", "everystate", "--version", "0.4.6", "--locked"]
+    toolchains: ["system"]
+    inputs: []
+    options:
+      cache: false
+      runInCI: false
+
+  everystate:
+    description: "Run the native Rust TLA+ model checker everystate."
+    command: "everystate"
+    toolchains: ["system"]
+    inputs: []
+    options:
+      cache: false
+      runInCI: false

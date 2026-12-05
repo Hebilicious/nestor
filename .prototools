@@ -1,0 +1,10 @@
+proto = "0.64.1"
+moon = "2.6.6"
+node = "26.13.1"
+pnpm = "12.23.0"
+nu = "0.116.1"
+
+[settings]
+detect-strategy = "prefer-prototools"
+auto-install = true
+telemetry = false

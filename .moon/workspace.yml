@@ -1,0 +1,25 @@
+projects:
+  app: "."
+
+defaultProject: "app"
+telemetry: false
+versionConstraint: ">=2.6.6 <2.7.0"
+
+vcs:
+  defaultBranch: "main"
+
+hasher:
+  walkStrategy: "glob"
+  ignorePatterns:
+    - "**/node_modules/**"
+    - "**/.vize/**"
+    - "**/.alchemy/**"
+    - ".artifacts/**"
+    - ".claude/skills"
+    - ".tmp/**"
+    - ".worktrees/**"
+    - "**/dist/**"
+
+pipeline:
+  installDependencies:
+    - "javascript"
