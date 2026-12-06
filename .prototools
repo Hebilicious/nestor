@@ -8,3 +8,6 @@ nu = "0.116.1"
 detect-strategy = "prefer-prototools"
 auto-install = true
 telemetry = false
+
+[tools.nu]
+plugin = "https://raw.githubusercontent.com/Hebilicious/proto-plugins/fc87a48fc2818b0f826eb1705ba5f95928fa8aad/plugins/nu/nu.toml"
