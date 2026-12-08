@@ -1,4 +1,5 @@
 {
   "extends": "../tsconfig.base.json",
+  "contentMappers": [{ "extensions": [".sql"], "package": "reylo" }],
   "include": ["**/*.ts"]
 }

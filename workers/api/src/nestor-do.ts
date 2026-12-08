@@ -3,9 +3,14 @@ import type { AcidCatServices } from "@nestor/acidcat";
 import { NestorStorageErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorStorageError } from "@nestor/acidcat/nestor";
 import {
+  nestorControlPlaneLayer,
+  unconfiguredDecisionClassifierLayer,
+  unconfiguredGitHubClientLayer,
+  unconfiguredPackageVersionCheckerLayer,
+} from "@nestor/acidcat/nestor-control-plane";
+import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
-  queueControlPlaneLayer,
   runScheduledLeaseReaper,
 } from "@nestor/acidcat/nestor-queue";
 import { durableObjectStoreLayer } from "@nestor/acidcat/nestor-store";
@@ -97,12 +102,16 @@ export const NestorDOLive = NestorDO.make(
       const alarmLayer = createDurableObjectAlarmSchedulerLayer(
         doState.raw.storage
       );
+      // Fail-closed 503 external ports here until NEST-14 binds live env.AI, heb-release, and FetchHttpClient.
       const runtimeLayer = Layer.mergeAll(
         storeLayer,
         alarmLayer,
-        randomUuidTokenLayer
+        randomUuidTokenLayer,
+        unconfiguredGitHubClientLayer,
+        unconfiguredDecisionClassifierLayer,
+        unconfiguredPackageVersionCheckerLayer
       );
-      const services: AcidCatServices = queueControlPlaneLayer.pipe(
+      const services: AcidCatServices = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)
       );
 

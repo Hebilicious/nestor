@@ -12,6 +12,7 @@
     "@nestor/edge-runtime": "workspace:*",
     "@nestor/node-runtime": "workspace:*",
     "effect": "catalog:",
+    "reylo": "catalog:",
     "vite-plus": "catalog:"
   }
 }

@@ -12,14 +12,28 @@ tasks:
   typecheck:
     description: "Type-check the feature harness and manifests."
     command: "tsc"
-    args: ["-p", "tsconfig.json"]
-    inputs: ["**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+    args: ["-p", "tsconfig.json", "--runExternalCode"]
+    deps: ["nestor:db-prepare"]
+    inputs:
+      - "**/*.ts"
+      - ".reylo.yaml"
+      - "tsconfig.json"
+      - "package.json"
+      - "/tsconfig.base.json"
+      - "/packages/nestor/src/**/*.sql"
+      - "/packages/nestor/.reylo.yaml"
+      - "/packages/nestor/reylo/schema.sql"
 
   test:
     description: "Run Gherkin features and adapter proofs."
     command: "vp"
     args: ["test", "run"]
     deps:
+      - "nestor:db-prepare"
       - target: "cli:build"
         cacheStrategy: "outputs"
-    inputs: ["**/*", "/packages/*/src/**/*.ts", "/packages/*/package.json"]
+    inputs:
+      - "**/*"
+      - "/packages/*/src/**/*.ts"
+      - "/packages/*/src/**/*.sql"
+      - "/packages/*/package.json"

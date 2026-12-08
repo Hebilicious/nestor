@@ -47,6 +47,8 @@ tasks:
       - "nestor:test"
       - "edge-runtime:test"
       - "api:test"
+      - "features:typecheck"
+      - "features:test"
 
   lint:
     description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."
