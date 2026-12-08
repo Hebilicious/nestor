@@ -42,6 +42,8 @@ tasks:
       - "web:typecheck"
       - "web:build"
       - "cli:build"
+      - "nestor:db-lint"
+      - "nestor:test"
 
   lint:
     description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."
@@ -67,7 +69,8 @@ tasks:
     description: "Type-check the workspace with TypeScript 7.1 content mappers enabled."
     command: "tsc"
     args: ["-p", "tsconfig.json", "--runExternalCode"]
-    inputs: ["@group(typescript)", "@group(configs)"]
+    deps: ["nestor:db-prepare"]
+    inputs: ["@group(typescript)", "@group(configs)", ".reylo.yaml", "packages/nestor/src/**/*.sql", "packages/nestor/.reylo.yaml", "packages/nestor/reylo/schema.sql"]
 
   effect-diagnostics:
     description: "Fail on Effect language-service errors and warnings."

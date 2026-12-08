@@ -8,10 +8,15 @@
   "exports": {
     ".": "./src/index.ts",
     "./contracts": "./src/contracts.ts",
-    "./runtime": "./src/runtime.ts"
+    "./runtime": "./src/runtime.ts",
+    "./store": "./src/store.ts"
   },
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",
-    "effect": "catalog:"
+    "effect": "catalog:",
+    "reylo": "catalog:"
+  },
+  "devDependencies": {
+    "vite-plus": "catalog:"
   }
 }

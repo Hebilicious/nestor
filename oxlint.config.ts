@@ -39,6 +39,17 @@ export default defineConfig({
       ],
       rules: { "anti-slop/no-module-level-mutable-state": "off" },
     },
+    {
+      files: ["packages/nestor/src/sql-queries.ts"],
+      // oxlint-tsgolint@7.0.2009 does not enable TS 7.1 --runExternalCode for .sql content mappers; tsc --runExternalCode enforces these exact types.
+      rules: {
+        "typescript/no-unsafe-argument": "off",
+        "typescript/no-unsafe-assignment": "off",
+        "typescript/no-unsafe-call": "off",
+        "typescript/no-unsafe-member-access": "off",
+        "typescript/no-unsafe-return": "off",
+      },
+    },
   ],
   rules: {
     "anti-slop-effect/no-application-bypass": "error",

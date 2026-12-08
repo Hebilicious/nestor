@@ -1,0 +1,12 @@
+UPDATE agent_ledger
+SET
+  status = 'queued',
+  claim_token = NULL,
+  claimed_until = NULL,
+  updated_at = :updated_at
+WHERE
+  status = 'claimed'
+  AND claimed_until IS NOT NULL
+  AND claimed_until < :now_iso
+  AND attempts < :max_attempts
+RETURNING id;

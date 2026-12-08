@@ -9,8 +9,38 @@ toolchains:
   default: ["javascript", "node", "pnpm"]
 
 tasks:
+  db-prepare:
+    description: "Initialize the local SQLite schema database for reylo static analysis and tests."
+    command: "node"
+    args: ["scripts/prepare-db.ts"]
+    inputs: ["reylo/schema.sql", "reylo/migrations/*.sql", "scripts/prepare-db.ts"]
+    outputs: ["reylo/dev.db"]
+
+  db-lock:
+    description: "Verify or update reylo migrations lockfile against reylo/schema.sql."
+    command: "reylo"
+    args: ["migrate", "dev", "--name", "initial"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  db-lint:
+    description: "Verify every SQL statement is backed by an index using reylo lint."
+    command: "reylo"
+    args: ["lint", "src/sql"]
+    deps: ["db-prepare"]
+    inputs: ["src/sql/*.sql", ".reylo.yaml", "reylo/schema.sql"]
+
   typecheck:
     description: "Type-check the Nestor domain package."
     command: "tsc"
-    args: ["-p", "tsconfig.json"]
-    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+    args: ["-p", "tsconfig.json", "--runExternalCode"]
+    deps: ["db-prepare"]
+    inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+
+  test:
+    description: "Run Nestor domain headless tests."
+    command: "vp"
+    args: ["test", "run"]
+    deps: ["db-prepare"]
+    inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]

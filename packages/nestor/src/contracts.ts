@@ -455,3 +455,44 @@ export const ConfigSetOutputSchema = Schema.Struct({
   value: Schema.JsonObject,
 });
 export type ConfigSetOutput = typeof ConfigSetOutputSchema.Type;
+
+export const MetricSnapshotRecordSchema = Schema.Struct({
+  breakdown: Schema.JsonObject,
+  clones1d: Schema.Int,
+  downloads1d: Schema.Int,
+  downloads30d: Schema.Int,
+  openIssues: Schema.Int,
+  openPrs: Schema.Int,
+  repo: Schema.String,
+  snapshotDate: Schema.String,
+  stars: Schema.Int,
+  views1d: Schema.Int,
+});
+export type MetricSnapshotRecord = typeof MetricSnapshotRecordSchema.Type;
+
+export const AgentLedgerRecordSchema = Schema.Struct({
+  attempts: Schema.Int,
+  claimToken: Schema.NullOr(Schema.String),
+  claimedUntil: Schema.NullOr(Schema.String),
+  classifierJson: Schema.NullOr(Schema.JsonObject),
+  createdAt: Schema.String,
+  digestSeenAt: Schema.NullOr(Schema.String),
+  headSha: Schema.NullOr(Schema.String),
+  id: Schema.String,
+  idempotencyKey: Schema.String,
+  implFamily: Schema.NullOr(Schema.String),
+  implModel: Schema.NullOr(Schema.String),
+  kind: JobKindSchema,
+  orchestrator: Schema.NullOr(Schema.String),
+  orchestratorRef: Schema.NullOr(Schema.String),
+  refNumber: Schema.NullOr(Schema.Int),
+  repo: Schema.String,
+  reviewFamily: Schema.NullOr(Schema.String),
+  reviewModel: Schema.NullOr(Schema.String),
+  round: Schema.Int,
+  shadowDecision: Schema.NullOr(Schema.String),
+  status: JobStatusSchema,
+  summary: Schema.NullOr(Schema.String),
+  updatedAt: Schema.String,
+});
+export type AgentLedgerRecord = typeof AgentLedgerRecordSchema.Type;
