@@ -89,6 +89,19 @@ export function isAllowedMcpEndpoint(endpoint: string): boolean {
   }
 }
 
+/** Require an HTTP or HTTPS loopback host for local T3 daemon endpoints read from disk. */
+export function isLoopbackMcpEndpoint(endpoint: string): boolean {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export function remoteMcpConfigFromEnv(
   env: Record<string, string | undefined>
 ): RemoteMcpConfig | null {
@@ -117,7 +130,7 @@ const McpTextContentSchema = Schema.Struct({
   type: Schema.String,
 });
 
-const McpCallResultSchema = Schema.Struct({
+export const McpCallResultSchema = Schema.Struct({
   content: Schema.optionalKey(Schema.Array(McpTextContentSchema)),
   isError: Schema.optionalKey(Schema.Boolean),
   structuredContent: Schema.optionalKey(Schema.Json),
@@ -174,7 +187,7 @@ function extractSseDataLine(bodyText: string): string {
   return lastData;
 }
 
-async function readMcpResponseText(response: Response): Promise<string> {
+export async function readMcpResponseText(response: Response): Promise<string> {
   const contentType = (
     response.headers.get("Content-Type") ?? ""
   ).toLowerCase();
@@ -184,7 +197,7 @@ async function readMcpResponseText(response: Response): Promise<string> {
     : bodyText;
 }
 
-function extractErrorText(
+export function firstTextContent(
   content: readonly { readonly text?: string | undefined }[] | undefined
 ): string | null {
   const firstText = content?.[0]?.text;
@@ -233,7 +246,7 @@ function decodeEnvelopeSuccess<Value>(
       })
     );
   }
-  const textPayload = extractErrorText(result.content);
+  const textPayload = firstTextContent(result.content);
   if (result.isError === true) {
     return Effect.fail(resolveToolError(result.structuredContent, textPayload));
   }

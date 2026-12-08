@@ -85,6 +85,10 @@ export type {
 } from "./pull-daemon.machine.ts";
 export { t3CliConfigFromEnv, t3CliHarnessLayer } from "./t3-cli-adapter.ts";
 export type { T3CliAdapterConfig } from "./t3-cli-adapter.ts";
+export type {
+  T3CliCommandOptions,
+  T3McpClientConfig,
+} from "./t3-mcp-client.ts";
 
 export function nodeServices(): AcidCatServices {
   const remoteConfig = remoteMcpConfigFromEnv(process.env);

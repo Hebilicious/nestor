@@ -628,5 +628,60 @@ testEffect(
       }
       assert.equal(mockQuota.reports[0]?.outcome, "quota_limit");
       assert.equal(mockQuota.reports[0]?.exhaustedProvider, "claudeAgent");
+
+      const capturedPrompts: string[] = [];
+      for (const promptJob of [
+        makeClaimedJob({ id: "job-prompt-issue", kind: "issue", refNumber: 7 }),
+        makeClaimedJob({
+          assignedModel: {
+            family: "google",
+            model: "gemini-4-neon",
+            options: { thought_level: "low" },
+            provider: "antigravity",
+          },
+          id: "job-prompt-review",
+          kind: "review",
+          refNumber: 7,
+        }),
+      ]) {
+        const promptMock = createMockMcpControlPlane({ job: promptJob });
+        const promptAdapter = Layer.succeed(
+          LaptopOrchestratorPort,
+          LaptopOrchestratorPort.of({
+            findExistingPrByClientRequestId: () => Effect.succeed(null),
+            findExistingThreadByClientRequestId: () => Effect.succeed(null),
+            launchWorktreeThread: (request) =>
+              Effect.sync(() => {
+                capturedPrompts.push(request.prompt);
+                return { threadRef: `thread-${promptJob.id}` };
+              }),
+            readThreadOutcome: () =>
+              Effect.succeed(
+                promptJob.kind === "review"
+                  ? {
+                      headSha: "sha-initial",
+                      outcome: "approved",
+                      refNumber: 7,
+                      summary: "Approved",
+                    }
+                  : {
+                      headSha: "sha-initial",
+                      outcome: "pr_opened",
+                      refNumber: 7,
+                      summary: "Opened PR #7",
+                    }
+              ),
+            verifyPullRequestIsInternal: () => Effect.succeed(true),
+          })
+        );
+        yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(Layer.mergeAll(promptMock.layer, promptAdapter))
+        );
+      }
+      assert.equal(capturedPrompts.length, 2);
+      for (const prompt of capturedPrompts) {
+        assert.ok(prompt.includes("t3_thread_organize"));
+        assert.ok(prompt.includes('action: "settle"'));
+      }
     })
 );
