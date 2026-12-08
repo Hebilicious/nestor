@@ -11,6 +11,8 @@ export {
   workerAuthConfigFromEnv,
 } from "./auth.ts";
 export { webCryptoGitHubJwtSignerLayer } from "./github-jwt.ts";
+export { workersAiRunnerLayer } from "./workers-ai.ts";
+export type { WorkersAiBinding } from "./workers-ai.ts";
 export type {
   AuthFailure,
   AuthOptions,
