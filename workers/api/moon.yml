@@ -41,10 +41,22 @@ tasks:
     description: "Run the Worker locally in workerd with alchemy dev."
     command: "alchemy"
     args: ["dev"]
+    env:
+      NODE_OPTIONS: "--import reylo/register"
     deps:
+      - "nestor:db-prepare"
       - target: "web:build"
         cacheStrategy: "outputs"
     preset: "server"
+
+  login:
+    description: "Refresh Alchemy Cloudflare OAuth credentials for the default profile."
+    command: "alchemy"
+    args: ["profile", "refresh", "--profile", "default", "--provider", "Cloudflare"]
+    options:
+      cache: false
+      interactive: true
+      runInCI: "skip"
 
   plan:
     description: "Preview Alchemy deployment changes for a stage."
@@ -52,7 +64,9 @@ tasks:
     args: ["plan", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
+      NODE_OPTIONS: "--import reylo/register"
     deps:
+      - "nestor:db-prepare"
       - target: "web:build"
         cacheStrategy: "outputs"
     options:
@@ -65,10 +79,28 @@ tasks:
     args: ["deploy", "--yes", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
+      NODE_OPTIONS: "--import reylo/register"
     deps:
+      - "nestor:db-prepare"
       - "typecheck"
       - target: "web:build"
         cacheStrategy: "outputs"
+    options:
+      cache: false
+      runInCI: "skip"
+
+  seed:
+    description: "Idempotently seed repo policies and pilot runtime config into the live Nestor Worker."
+    command: "node"
+    args: ["--import", "reylo/register", "scripts/live-ops.ts", "seed"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  verify-live:
+    description: "Run autonomous black-box auth, Web UI, MCP, and RPC verification against the live Nestor Worker."
+    command: "node"
+    args: ["--import", "reylo/register", "scripts/live-ops.ts", "verify"]
     options:
       cache: false
       runInCI: "skip"
@@ -79,6 +111,7 @@ tasks:
     args: ["destroy", "--yes", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
+      NODE_OPTIONS: "--import reylo/register"
     options:
       cache: false
       runInCI: "skip"

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Predicate from "effect/Predicate";
+import reylo from "reylo/rolldown";
 
 import { Api } from "./contract.ts";
 import { NestorDO, NestorDOLive } from "./nestor-do.ts";
@@ -51,6 +52,11 @@ export default Api.make(
       directory: PAGE_DIRECTORY,
       notFoundHandling: "single-page-application",
       runWorkerFirst: true,
+    },
+    build: {
+      input: {
+        plugins: [reylo()],
+      },
     },
     compatibility: { date: "2026-09-25" },
     dev: { port: Number(process.env.NESTOR_PORT ?? "1337") },

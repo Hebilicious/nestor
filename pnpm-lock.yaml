@@ -605,15 +605,24 @@ importers:
       '@nestor/edge-runtime':
         specifier: workspace:*
         version: link:../../packages/edge-runtime
+      '@nestor/node-runtime':
+        specifier: workspace:*
+        version: link:../../packages/node-runtime
       '@nestor/rpc':
         specifier: workspace:*
         version: link:../../packages/rpc
       alchemy:
         specifier: 'catalog:'
         version: 2.0.0-beta.88(@effect/platform-node@4.2.0(effect@4.2.0)(redis@6.4.0))(@voidzero-dev/vite-plus-core@8.4.0(@types/node@26.6.11)(tsrs@7.1.0-beta.tsrs7)(typescript@7.1.0-beta)(yaml@2.9.1))(effect@4.2.0)(ws@8.23.1)
+      capnweb:
+        specifier: 'catalog:'
+        version: 0.13.1
       effect:
         specifier: 'catalog:'
         version: 4.2.0
+      reylo:
+        specifier: 'catalog:'
+        version: 0.10.0(effect@4.2.0)
     devDependencies:
       '@cloudflare/workers-types':
         specifier: 'catalog:'

@@ -7,9 +7,12 @@
     "@alchemy.run/cloudflare": "catalog:",
     "@nestor/acidcat": "workspace:*",
     "@nestor/edge-runtime": "workspace:*",
+    "@nestor/node-runtime": "workspace:*",
     "@nestor/rpc": "workspace:*",
     "alchemy": "catalog:",
-    "effect": "catalog:"
+    "capnweb": "catalog:",
+    "effect": "catalog:",
+    "reylo": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
