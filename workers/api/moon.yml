@@ -22,7 +22,7 @@ tasks:
     description: "Type-check the Worker and its Alchemy stack."
     command: "tsc"
     args: ["-p", "tsconfig.json", "--runExternalCode"]
-    deps: ["nestor:db-prepare"]
+    deps: ["nestor:db-generate"]
     inputs:
       - "@group(sources)"
       - "/tsconfig.base.json"
@@ -42,9 +42,19 @@ tasks:
     command: "alchemy"
     args: ["dev"]
     deps:
+      - "nestor:db-generate"
       - target: "web:build"
         cacheStrategy: "outputs"
     preset: "server"
+
+  login:
+    description: "Refresh Alchemy Cloudflare OAuth credentials for the default profile."
+    command: "alchemy"
+    args: ["profile", "refresh", "--profile", "default", "--provider", "Cloudflare"]
+    options:
+      cache: false
+      interactive: true
+      runInCI: "skip"
 
   plan:
     description: "Preview Alchemy deployment changes for a stage."
@@ -53,6 +63,7 @@ tasks:
     env:
       NESTOR_STATE: "cloudflare"
     deps:
+      - "nestor:db-generate"
       - target: "web:build"
         cacheStrategy: "outputs"
     options:
@@ -66,9 +77,26 @@ tasks:
     env:
       NESTOR_STATE: "cloudflare"
     deps:
+      - "nestor:db-generate"
       - "typecheck"
       - target: "web:build"
         cacheStrategy: "outputs"
+    options:
+      cache: false
+      runInCI: "skip"
+
+  seed:
+    description: "Idempotently seed repo policies and pilot runtime config into the live Nestor Worker."
+    command: "node"
+    args: ["scripts/live-ops.ts", "seed"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  verify-live:
+    description: "Run autonomous black-box auth, Web UI, MCP, and RPC verification against the live Nestor Worker."
+    command: "node"
+    args: ["scripts/live-ops.ts", "verify"]
     options:
       cache: false
       runInCI: "skip"

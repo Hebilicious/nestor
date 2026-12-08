@@ -7,8 +7,10 @@
     "@alchemy.run/cloudflare": "catalog:",
     "@nestor/acidcat": "workspace:*",
     "@nestor/edge-runtime": "workspace:*",
+    "@nestor/node-runtime": "workspace:*",
     "@nestor/rpc": "workspace:*",
     "alchemy": "catalog:",
+    "capnweb": "catalog:",
     "effect": "catalog:"
   },
   "devDependencies": {

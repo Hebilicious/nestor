@@ -1,33 +1,35 @@
 import type { SyncClientFor } from "reylo";
 
-import ackAllDigestJobsQuery from "./sql/ack_all_digest_jobs.sql";
-import ackDigestJobQuery from "./sql/ack_digest_job.sql";
-import ackDigestJobsByRepoQuery from "./sql/ack_digest_jobs_by_repo.sql";
-import enqueueLedgerJobQuery from "./sql/enqueue_ledger_job.sql";
-import failExpiredLeasesQuery from "./sql/fail_expired_leases.sql";
-import findNextQueuedJobQuery from "./sql/find_next_queued_job.sql";
-import findNextQueuedJobByRepoQuery from "./sql/find_next_queued_job_by_repo.sql";
-import getLedgerJobQuery from "./sql/get_ledger_job.sql";
-import getLedgerJobByKeyQuery from "./sql/get_ledger_job_by_key.sql";
-import getRepoPolicyQuery from "./sql/get_repo_policy.sql";
-import getRepoSnapshotQuery from "./sql/get_repo_snapshot.sql";
-import getRuntimeConfigQuery from "./sql/get_runtime_config.sql";
-import listLedgerJobsQuery from "./sql/list_ledger_jobs.sql";
-import listMetricSnapshotsQuery from "./sql/list_metric_snapshots.sql";
-import listMetricSnapshotsByRepoQuery from "./sql/list_metric_snapshots_by_repo.sql";
-import listRepoPoliciesQuery from "./sql/list_repo_policies.sql";
-import listRepoPoliciesByTierQuery from "./sql/list_repo_policies_by_tier.sql";
-import listRepoSnapshotsQuery from "./sql/list_repo_snapshots.sql";
-import listRuntimeConfigQuery from "./sql/list_runtime_config.sql";
-import listUnseenDigestJobsQuery from "./sql/list_unseen_digest_jobs.sql";
-import markJobClaimedQuery from "./sql/mark_job_claimed.sql";
-import requeueExpiredLeasesQuery from "./sql/requeue_expired_leases.sql";
-import updateLedgerJobReportQuery from "./sql/update_ledger_job_report.sql";
-import upsertLedgerObservationQuery from "./sql/upsert_ledger_observation.sql";
-import upsertMetricSnapshotQuery from "./sql/upsert_metric_snapshot.sql";
-import upsertRepoPolicyQuery from "./sql/upsert_repo_policy.sql";
-import upsertRepoSnapshotQuery from "./sql/upsert_repo_snapshot.sql";
-import upsertRuntimeConfigQuery from "./sql/upsert_runtime_config.sql";
+import {
+  ackAllDigestJobs as ackAllDigestJobsQuery,
+  ackDigestJob as ackDigestJobQuery,
+  ackDigestJobsByRepo as ackDigestJobsByRepoQuery,
+  enqueueLedgerJob as enqueueLedgerJobQuery,
+  failExpiredLeases as failExpiredLeasesQuery,
+  findNextQueuedJob as findNextQueuedJobQuery,
+  findNextQueuedJobByRepo as findNextQueuedJobByRepoQuery,
+  getLedgerJob as getLedgerJobQuery,
+  getLedgerJobByKey as getLedgerJobByKeyQuery,
+  getRepoPolicy as getRepoPolicyQuery,
+  getRepoSnapshot as getRepoSnapshotQuery,
+  getRuntimeConfig as getRuntimeConfigQuery,
+  listLedgerJobs as listLedgerJobsQuery,
+  listMetricSnapshots as listMetricSnapshotsQuery,
+  listMetricSnapshotsByRepo as listMetricSnapshotsByRepoQuery,
+  listRepoPolicies as listRepoPoliciesQuery,
+  listRepoPoliciesByTier as listRepoPoliciesByTierQuery,
+  listRepoSnapshots as listRepoSnapshotsQuery,
+  listRuntimeConfig as listRuntimeConfigQuery,
+  listUnseenDigestJobs as listUnseenDigestJobsQuery,
+  markJobClaimed as markJobClaimedQuery,
+  requeueExpiredLeases as requeueExpiredLeasesQuery,
+  updateLedgerJobReport as updateLedgerJobReportQuery,
+  upsertLedgerObservation as upsertLedgerObservationQuery,
+  upsertMetricSnapshot as upsertMetricSnapshotQuery,
+  upsertRepoPolicy as upsertRepoPolicyQuery,
+  upsertRepoSnapshot as upsertRepoSnapshotQuery,
+  upsertRuntimeConfig as upsertRuntimeConfigQuery,
+} from "./sql/generated.ts";
 
 export interface RepoPolicyRow {
   readonly blueprint: string | null;

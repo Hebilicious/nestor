@@ -20,10 +20,22 @@ export interface HttpBinding {
 }
 
 export interface ServeRequestOptions {
-  readonly auth?: WorkerAuthConfig;
-  readonly authOptions?: AuthOptions;
-  readonly services?: AcidCatServices;
+  readonly auth?: WorkerAuthConfig | undefined;
+  readonly authOptions?: AuthOptions | undefined;
+  readonly services?: AcidCatServices | undefined;
 }
+
+export interface RouteWorkerRequestOptions {
+  readonly assets: HttpBinding;
+  readonly auth?: WorkerAuthConfig | undefined;
+  readonly authOptions?: AuthOptions | undefined;
+  readonly forwardToDo: (request: Request) => Promise<Response>;
+}
+
+export type WorkerRouteDecision =
+  | { readonly action: "assets" }
+  | { readonly action: "do" }
+  | { readonly action: "unauthorized"; readonly response: Response };
 
 function buildEndpointOptions(
   origin: string,
@@ -35,37 +47,70 @@ function buildEndpointOptions(
   return { origin, services };
 }
 
+/**
+ * Authorize an edge Worker request before choosing static assets vs. Durable Object endpoints.
+ * Keeps `OPTIONS /mcp` open for CORS preflight without bypassing auth on `GET`/`POST`.
+ */
+export async function resolveWorkerRoute(
+  request: Request,
+  auth: WorkerAuthConfig,
+  authOptions?: AuthOptions
+): Promise<WorkerRouteDecision> {
+  const { pathname } = new URL(request.url);
+  if (pathname === MCP_HTTP_PATH && request.method === "OPTIONS") {
+    return { action: "do" };
+  }
+  const authOutcome = await authorizeWorkerRequest(request, auth, authOptions);
+  if (!authOutcome.authenticated) {
+    return { action: "unauthorized", response: authOutcome.response };
+  }
+  if (pathname === NESTOR_RPC_PATH || pathname === MCP_HTTP_PATH) {
+    return { action: "do" };
+  }
+  return { action: "assets" };
+}
+
+/** Route an inbound Worker request using the edge auth gate ahead of DO and asset bindings. */
+export async function routeWorkerRequest(
+  request: Request,
+  options: RouteWorkerRequestOptions
+): Promise<Response> {
+  const decision = await resolveWorkerRoute(
+    request,
+    options.auth ?? {},
+    options.authOptions
+  );
+  if (decision.action === "unauthorized") {
+    return decision.response;
+  }
+  if (decision.action === "do") {
+    return await options.forwardToDo(request);
+  }
+  return await options.assets.fetch(request);
+}
+
 export async function serveRequest(
   request: Request,
   assets: HttpBinding,
   options: ServeRequestOptions = {}
 ): Promise<Response> {
-  const { origin, pathname } = new URL(request.url);
-  if (pathname === MCP_HTTP_PATH && request.method === "OPTIONS") {
-    return await edgeMcpResponse(request, {
-      ...buildEndpointOptions(origin, options.services),
-      identity: WORKER_MCP_IDENTITY,
-    });
-  }
-  const authOutcome = await authorizeWorkerRequest(
-    request,
-    options.auth ?? {},
-    options.authOptions
-  );
-  if (!authOutcome.authenticated) {
-    return authOutcome.response;
-  }
-  if (pathname === NESTOR_RPC_PATH) {
-    return await edgeRpcResponse(
-      request,
-      buildEndpointOptions(origin, options.services)
-    );
-  }
-  if (pathname === MCP_HTTP_PATH) {
-    return await edgeMcpResponse(request, {
-      ...buildEndpointOptions(origin, options.services),
-      identity: WORKER_MCP_IDENTITY,
-    });
-  }
-  return await assets.fetch(request);
+  const { origin } = new URL(request.url);
+  return await routeWorkerRequest(request, {
+    assets,
+    auth: options.auth,
+    authOptions: options.authOptions,
+    forwardToDo: async (forwarded) => {
+      const { pathname } = new URL(forwarded.url);
+      if (pathname === NESTOR_RPC_PATH) {
+        return await edgeRpcResponse(
+          forwarded,
+          buildEndpointOptions(origin, options.services)
+        );
+      }
+      return await edgeMcpResponse(forwarded, {
+        ...buildEndpointOptions(origin, options.services),
+        identity: WORKER_MCP_IDENTITY,
+      });
+    },
+  });
 }

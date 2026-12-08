@@ -8,6 +8,7 @@
     "packages/*/src/**/*.ts",
     "packages/*/*.ts",
     "packages/*/scripts/**/*.ts",
+    "workers/*/scripts/**/*.ts",
     "features/**/*.ts",
     "e2e/**/*.ts",
     "*.config.ts"
