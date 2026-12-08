@@ -56,6 +56,32 @@ export type {
   ThreadLaunchResult,
   WorktreeLaunchRequest,
 } from "./orchestrator-adapter.ts";
+export {
+  DEFAULT_BASE_BACKOFF_MS,
+  DEFAULT_DAEMON_POLL_INTERVAL_MS,
+  DEFAULT_DRAIN_DELAY_MS,
+  DEFAULT_MAX_BACKOFF_MS,
+  parseDurationMs,
+  resolvePollIntervalMs,
+  runPullDaemon,
+} from "./pull-daemon.ts";
+export type {
+  PullDaemonErrorEvent,
+  PullDaemonOptions,
+  PullDaemonResult,
+  PullDaemonTelemetryEvent,
+  PullDaemonTickEvent,
+} from "./pull-daemon.ts";
+export {
+  decodePullDaemonState,
+  pullDaemonMachine,
+} from "./pull-daemon.machine.ts";
+export type {
+  PullCycleAction,
+  PullDaemonContext,
+  PullDaemonEvent,
+  PullDaemonState,
+} from "./pull-daemon.machine.ts";
 export { t3CliConfigFromEnv, t3CliHarnessLayer } from "./t3-cli-adapter.ts";
 export type { T3CliAdapterConfig } from "./t3-cli-adapter.ts";
 

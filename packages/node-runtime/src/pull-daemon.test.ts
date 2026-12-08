@@ -1,0 +1,406 @@
+import assert from "node:assert/strict";
+
+import {
+  NestorControlPlane,
+  NestorStorageErrorSchema,
+} from "@nestor/acidcat/nestor";
+import type {
+  ClaimedJob,
+  ComplianceAuditOutput,
+  ConfigGetOutput,
+  DigestGetOutput,
+  InventoryListOutput,
+  JobsClaimInput,
+  JobsReportInput,
+  MetricsOverviewOutput,
+} from "@nestor/acidcat/nestor";
+import { Effect, Layer, Result } from "effect";
+import type { Schema } from "effect";
+
+import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import {
+  LaptopOrchestratorPort,
+  QuotaLimitErrorSchema,
+} from "./orchestrator-adapter.ts";
+import {
+  parseDurationMs,
+  resolvePollIntervalMs,
+  runPullDaemon,
+} from "./pull-daemon.ts";
+import type { PullDaemonTelemetryEvent } from "./pull-daemon.ts";
+
+function unusedMethod() {
+  return Effect.fail(
+    NestorStorageErrorSchema.make({ reason: "Unused in pull-daemon test." })
+  );
+}
+
+function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
+  return {
+    assignedModel: {
+      family: "anthropic",
+      model: "claude-opus-5-5",
+      options: { effort: "medium" },
+      provider: "claudeAgent",
+    },
+    attempts: 1,
+    claimToken: "claim-tok-1",
+    claimedUntil: "2026-12-09T01:00:00Z",
+    clientRequestId: "nestor:gommage:issue:5:r1",
+    headSha: "sha-initial",
+    id: "job-1",
+    idempotencyKey: "Hebilicious/gommage:issue:5:sha-initial",
+    implFamily: "anthropic",
+    kind: "issue",
+    refNumber: 5,
+    repo: "Hebilicious/gommage",
+    reviewFamily: "openai",
+    reviewModel: {
+      family: "openai",
+      model: "gpt-6.2-sol",
+      options: { reasoningEffort: "low" },
+      provider: "codex",
+    },
+    round: 1,
+    summary: "Fix issue #5",
+    ...overrides,
+  };
+}
+
+function makeControlPlaneLayer(options: {
+  readonly claimHandler: (
+    input: JobsClaimInput
+  ) => Effect.Effect<
+    { readonly job: ClaimedJob | null },
+    ReturnType<typeof NestorStorageErrorSchema.make>
+  >;
+  readonly getSchedulesValue?: () => Effect.Effect<
+    ConfigGetOutput,
+    ReturnType<typeof NestorStorageErrorSchema.make>
+  >;
+  readonly reportNextJobId?: (input: JobsReportInput) => string | null;
+}) {
+  let configCalls = 0;
+  const reports: JobsReportInput[] = [];
+  const layer = Layer.succeed(
+    NestorControlPlane,
+    NestorControlPlane.of({
+      complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
+        Effect.succeed({ items: [] }),
+      configGet: () =>
+        Effect.gen(function* () {
+          configCalls += 1;
+          if (options.getSchedulesValue !== undefined) {
+            return yield* options.getSchedulesValue();
+          }
+          return {
+            entries: [
+              {
+                key: "schedules",
+                updatedAt: "2026-12-09T00:00:00Z",
+                value: {
+                  leaseReaperMinutes: 5,
+                  metricsCollectHourUtc: 3,
+                  sweepIntervalMinutes: 15,
+                },
+              },
+            ],
+          };
+        }),
+      configSet: unusedMethod,
+      digestAck: () => Effect.succeed({ acknowledged: 0 }),
+      digestGet: (): Effect.Effect<DigestGetOutput> =>
+        Effect.succeed({ projects: [], totalItems: 0 }),
+      inventoryList: (): Effect.Effect<InventoryListOutput> =>
+        Effect.succeed({ items: [] }),
+      inventorySync: unusedMethod,
+      jobsClaim: options.claimHandler,
+      jobsReport: (input) =>
+        Effect.sync(() => {
+          reports.push(input);
+          const nextJobId = options.reportNextJobId?.(input) ?? null;
+          return {
+            id: input.id,
+            nextJobId,
+            round: 1,
+            status: input.outcome === "quota_limit" ? "queued" : "done",
+          };
+        }),
+      metricsCollect: unusedMethod,
+      metricsOverview: (): Effect.Effect<MetricsOverviewOutput> =>
+        Effect.succeed({
+          repos: [],
+          series: [],
+          totals: {
+            activeRepos: 0,
+            automergedCount: 0,
+            downloads30d: 0,
+            openIssues: 0,
+            stars: 0,
+          },
+        }),
+      policySet: unusedMethod,
+      sweepRun: unusedMethod,
+    })
+  );
+  return { getConfigCalls: () => configCalls, layer, reports };
+}
+
+const okOrchestratorLayer = Layer.succeed(
+  LaptopOrchestratorPort,
+  LaptopOrchestratorPort.of({
+    findExistingPrByClientRequestId: () => Effect.succeed(null),
+    findExistingThreadByClientRequestId: () => Effect.succeed(null),
+    launchWorktreeThread: () => Effect.succeed({ threadRef: "thread://1" }),
+    readThreadOutcome: () =>
+      Effect.succeed({
+        headSha: null,
+        outcome: "done",
+        refNumber: null,
+        summary: "Done",
+      }),
+    verifyPullRequestIsInternal: () => Effect.succeed(true),
+  })
+);
+
+testEffect(
+  "parseDurationMs and resolvePollIntervalMs handle explicit flags, schedules priority, and RPC fallback",
+  () =>
+    Effect.gen(function* () {
+      assert.equal(parseDurationMs("500ms"), 500);
+      assert.equal(parseDurationMs("30s"), 30_000);
+      assert.equal(parseDurationMs("15m"), 900_000);
+      assert.equal(parseDurationMs("2h"), 7_200_000);
+      assert.equal(parseDurationMs("0s"), null);
+      assert.equal(parseDurationMs("-5m"), null);
+      assert.equal(parseDurationMs("15"), null);
+      assert.equal(parseDurationMs("abc"), null);
+      assert.equal(parseDurationMs(""), null);
+
+      const overrideCp = makeControlPlaneLayer({
+        claimHandler: () => Effect.succeed({ job: null }),
+      });
+      const fixed = yield* resolvePollIntervalMs(60_000, 12_345).pipe(
+        Effect.provide(overrideCp.layer)
+      );
+      assert.equal(fixed, 12_345);
+      assert.equal(overrideCp.getConfigCalls(), 0);
+
+      let scheduleValue: Schema.JsonObject = {
+        laptopPollIntervalSeconds: 20,
+        leaseReaperMinutes: 5,
+        metricsCollectHourUtc: 3,
+        sweepIntervalMinutes: 15,
+      };
+      const dynamicCp = makeControlPlaneLayer({
+        claimHandler: () => Effect.succeed({ job: null }),
+        getSchedulesValue: () =>
+          Effect.succeed({
+            entries: [
+              {
+                key: "schedules",
+                updatedAt: "2026-12-09T00:00:00Z",
+                value: scheduleValue,
+              },
+            ],
+          }),
+      });
+      const fromLaptopSeconds = yield* resolvePollIntervalMs(60_000).pipe(
+        Effect.provide(dynamicCp.layer)
+      );
+      assert.equal(fromLaptopSeconds, 20_000);
+
+      scheduleValue = {
+        leaseReaperMinutes: 5,
+        metricsCollectHourUtc: 3,
+        sweepIntervalMinutes: 15,
+      };
+      const fromSweepMinutes = yield* resolvePollIntervalMs(60_000).pipe(
+        Effect.provide(dynamicCp.layer)
+      );
+      assert.equal(fromSweepMinutes, 900_000);
+
+      const failingCp = makeControlPlaneLayer({
+        claimHandler: () => Effect.succeed({ job: null }),
+        getSchedulesValue: () =>
+          Effect.fail(
+            NestorStorageErrorSchema.make({ reason: "transient outage" })
+          ),
+      });
+      const fallback = yield* resolvePollIntervalMs(45_000).pipe(
+        Effect.provide(failingCp.layer)
+      );
+      assert.equal(fallback, 45_000);
+    })
+);
+
+testEffect(
+  "runPullDaemon re-reads schedule changes live, drains bursts, and propagates then clears exhaustedProviders",
+  () =>
+    Effect.gen(function* () {
+      const claimInputs: JobsClaimInput[] = [];
+      let tickIndex = 0;
+
+      const cp = makeControlPlaneLayer({
+        claimHandler: (input) =>
+          Effect.sync(() => {
+            claimInputs.push(input);
+            tickIndex += 1;
+            if (tickIndex === 1) {
+              return { job: makeClaimedJob({ id: "job-burst-1" }) };
+            }
+            if (tickIndex === 2) {
+              return { job: makeClaimedJob({ id: "job-quota-2" }) };
+            }
+            if (tickIndex === 3) {
+              return { job: makeClaimedJob({ id: "job-fallback-3" }) };
+            }
+            return { job: null };
+          }),
+        getSchedulesValue: () =>
+          Effect.sync(() => ({
+            entries: [
+              {
+                key: "schedules",
+                updatedAt: "2026-12-09T00:00:00Z",
+                value: {
+                  laptopPollIntervalSeconds: tickIndex >= 3 ? 0.004 : 0.002,
+                  leaseReaperMinutes: 5,
+                  metricsCollectHourUtc: 3,
+                  sweepIntervalMinutes: 15,
+                },
+              },
+            ],
+          })),
+        reportNextJobId: (input) =>
+          input.outcome === "quota_limit" ? "job-fallback-3" : null,
+      });
+
+      let launchCount = 0;
+      const quotaAwareOrchestratorLayer = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () => Effect.succeed(null),
+          launchWorktreeThread: () =>
+            Effect.gen(function* () {
+              launchCount += 1;
+              if (launchCount === 2) {
+                return yield* Effect.fail(
+                  QuotaLimitErrorSchema.make({
+                    message: "Quota exhausted",
+                    provider: "claudeAgent",
+                  })
+                );
+              }
+              return { threadRef: `thread://${String(launchCount)}` };
+            }),
+          readThreadOutcome: () =>
+            Effect.succeed({
+              headSha: null,
+              outcome: "done",
+              refNumber: null,
+              summary: "Done",
+            }),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+
+      const events: PullDaemonTelemetryEvent[] = [];
+      const result = yield* runPullDaemon({
+        baseBackoffMs: 2,
+        drainDelayMs: 1,
+        maxBackoffMs: 10,
+        maxCycles: 5,
+        onEvent: (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(Layer.mergeAll(cp.layer, quotaAwareOrchestratorLayer))
+      );
+
+      assert.equal(result.completedCycles, 5);
+      assert.deepEqual(claimInputs[0]?.exhaustedProviders, []);
+      assert.deepEqual(claimInputs[1]?.exhaustedProviders, []);
+      assert.deepEqual(claimInputs[2]?.exhaustedProviders, ["claudeAgent"]);
+      assert.deepEqual(claimInputs[3]?.exhaustedProviders, ["claudeAgent"]);
+      assert.deepEqual(claimInputs[4]?.exhaustedProviders, []);
+
+      assert.equal(events.length, 5);
+      assert.equal(events[0]?.type, "tick");
+      assert.equal(events[0]?.nextDelayMs, 1);
+      assert.equal(events[1]?.nextDelayMs, 1);
+      assert.equal(events[2]?.nextDelayMs, 1);
+      assert.equal(events[3]?.pollIntervalMs, 4);
+      assert.equal(events[3]?.nextDelayMs, 4);
+      assert.equal(events[4]?.state, "stopped");
+    })
+);
+
+testEffect(
+  "runPullDaemon applies exponential backoff on transient failures, recovers, and fails loudly in --once mode",
+  () =>
+    Effect.gen(function* () {
+      let attempt = 0;
+      const cpRecover = makeControlPlaneLayer({
+        claimHandler: () =>
+          Effect.gen(function* () {
+            attempt += 1;
+            if (attempt <= 2) {
+              return yield* Effect.fail(
+                NestorStorageErrorSchema.make({
+                  reason: `outage #${String(attempt)}`,
+                })
+              );
+            }
+            return { job: null };
+          }),
+      });
+
+      const events: PullDaemonTelemetryEvent[] = [];
+      const recovered = yield* runPullDaemon({
+        baseBackoffMs: 2,
+        drainDelayMs: 1,
+        fixedPollIntervalMs: 20,
+        maxBackoffMs: 10,
+        maxCycles: 3,
+        onEvent: (event) =>
+          Effect.sync(() => {
+            events.push(event);
+          }),
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(Layer.mergeAll(cpRecover.layer, okOrchestratorLayer))
+      );
+
+      assert.equal(recovered.completedCycles, 3);
+      assert.equal(events[0]?.type, "error");
+      assert.equal(events[0]?.nextDelayMs, 2);
+      assert.equal(events[0]?.state, "backing_off");
+      assert.equal(events[1]?.type, "error");
+      assert.equal(events[1]?.nextDelayMs, 4);
+      assert.equal(events[1]?.state, "backing_off");
+      assert.equal(events[2]?.type, "tick");
+      assert.equal(events[2]?.state, "stopped");
+
+      const cpOnceFail = makeControlPlaneLayer({
+        claimHandler: () =>
+          Effect.fail(
+            NestorStorageErrorSchema.make({ reason: "single cycle error" })
+          ),
+      });
+      const onceOutcome = yield* Effect.result(
+        runPullDaemon({
+          failOnSingleCycleError: true,
+          fixedPollIntervalMs: 100,
+          maxCycles: 1,
+          orchestratorName: "t3",
+        }).pipe(
+          Effect.provide(Layer.mergeAll(cpOnceFail.layer, okOrchestratorLayer))
+        )
+      );
+      assert.equal(Result.isFailure(onceOutcome), true);
+    })
+);

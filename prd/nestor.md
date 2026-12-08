@@ -131,8 +131,11 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 │                 LAPTOP EXECUTION PLANE (OAuth via CPA / Antigravity)         │
 │                                                                              │
 │  ┌────────────────────────────────────────────────────────────────────────┐  │
-│  │ External Pull Runner (`nestor-pull` via OS timer — 0 LLM tokens idle)  │  │
-│  │  • Calls `nestor.jobs.claim` over HTTPS; exits immediately when idle   │  │
+│  │ Self-Contained Pull Service (`pull.js` / `cli:daemon` — 0 idle tokens) │  │
+│  │  • Resolves poll cadence dynamically (`--interval` / env /             │  │
+│  │    `nestor.config.get("schedules")`); loops single-flight with XState  │  │
+│  │    drain & exponential backoff (or runs one tick via `--once`)         │  │
+│  │  • Calls `nestor.jobs.claim` over HTTPS; sleeps with 0 LLM tokens idle │  │
 │  │  • Runs shared `gh` external-PR safety gate & PR reconciliation        │  │
 │  │  • Dispatches via swappable `OrchestratorHarness` (behind              │  │
 │  │    `LaptopOrchestratorPort`): T3 CLI (`t3 thread start/list/show`)    │  │
@@ -142,7 +145,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 └──────────────────────────────────────────────────────────────────────────────┘
 ```
 
-> **Why pulling lives outside T3 behind `OrchestratorHarness`:** An OS-scheduled Node entrypoint (`nestor-pull` / systemd user timer) claims queued jobs without keeping a permanent T3 agent session open or spending LLM tokens on empty polls. Once `NestorDO` returns a job (with model assignment and cross-model review family already locked), `runPullCycle` runs shared `gh` safety checks and delegates session lookup, isolated worktree launch, and completion polling to the configured `OrchestratorHarness` adapter (`T3CliOrchestratorAdapter` via `t3 thread` CLI first, swappable cleanly for any other CLI/harness).
+> **Why pulling lives outside T3 as a self-contained service behind `OrchestratorHarness`:** A standalone Node entrypoint (`.artifacts/cli/pull.js`, run via `moon run cli:daemon` or `--once` via `moon run cli:pull`) owns its own XState-driven polling loop without requiring systemd or keeping a T3 agent session open. Poll cadence comes dynamically from `--interval` / `NESTOR_POLL_INTERVAL` or `nestor.config.get("schedules")` in `NestorDO`, while idle ticks spend zero LLM tokens. When `NestorDO` returns a job (with model assignment and cross-model review family already locked), `runPullCycle` runs shared `gh` safety checks and delegates session lookup, isolated worktree launch, and completion polling to the configured `OrchestratorHarness` adapter (`T3CliOrchestratorAdapter` via `t3 thread` CLI first, swappable cleanly for any other CLI/harness).
 
 ---
 
@@ -355,7 +358,7 @@ Both peer reviews independently confirmed the core architecture and recommended 
 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
 2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef-flash`/`Clef` 27B `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
-3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + external OS-scheduled pull runner (`pull.js` + systemd timer templates) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
+3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
 4. Prepare **`Hebilicious/gommage`** prerequisites: switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (via `release-key set`), add `.coderabbit.yaml`, and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 
 ### Step 2 — Pilot Phase 1: `Hebilicious/gommage` E2E Proof

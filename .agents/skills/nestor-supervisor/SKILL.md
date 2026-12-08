@@ -1,6 +1,6 @@
 ---
 name: nestor-supervisor
-description: Run Nestor's laptop Supervisor protocol on manual dispatches (scheduled 15-minute polling runs externally via `nestor-pull` + `OrchestratorHarness`); claim queued jobs over HTTPS MCP/CLI, reconcile lost launch replies, launch isolated worktree threads, run cross-model reviews, and enforce zero local checkout of external PRs.
+description: Run Nestor's laptop Supervisor protocol on manual dispatches (routine polling runs outside T3 via the self-contained `.artifacts/cli/pull.js` daemon + `OrchestratorHarness`); claim queued jobs over HTTPS MCP/CLI, reconcile lost launch replies, launch isolated worktree threads, run cross-model reviews, and enforce zero local checkout of external PRs.
 ---
 
 Act as Nestor's thin laptop execution adapter. Keep all policy, scheduling, and state in the remote `NestorDO` control plane; perform only local git/agent orchestration here.
@@ -22,4 +22,4 @@ Supply `NESTOR_URL` (`https://...`) and `NESTOR_BEARER_TOKEN` at invocation time
 
 ## Scheduled Polling vs. On-Demand Dispatch
 
-Routine 15-minute polling runs outside T3 Code via `.artifacts/cli/pull.js` (systemd user timer installed with `moon run app:install-poller`), spending zero LLM tokens and keeping zero polling threads open when idle. Use this skill when running or debugging a manual dispatch inside an interactive T3 session.
+Routine polling runs outside T3 Code via the self-contained service `.artifacts/cli/pull.js` (`moon run cli:daemon`, reading cadence from `--interval` / `NESTOR_POLL_INTERVAL` / `nestor.config.get("schedules")`, or one-shot `--once` via `moon run cli:pull`), spending zero LLM tokens and keeping zero polling threads open when idle. Use this skill when running or debugging a manual dispatch inside an interactive T3 session.

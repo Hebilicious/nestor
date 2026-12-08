@@ -314,6 +314,7 @@ testEffect(
 
       yield* Effect.gen(function* () {
         const updatedSchedules: SchedulesConfig = {
+          laptopPollIntervalSeconds: 30,
           leaseReaperMinutes: 2,
           metricsCollectHourUtc: 4,
           sweepIntervalMinutes: 5,
@@ -321,13 +322,32 @@ testEffect(
         const saved = yield* setRuntimeConfig({
           key: "schedules",
           value: {
+            laptopPollIntervalSeconds:
+              updatedSchedules.laptopPollIntervalSeconds ?? 30,
             leaseReaperMinutes: updatedSchedules.leaseReaperMinutes,
             metricsCollectHourUtc: updatedSchedules.metricsCollectHourUtc,
             sweepIntervalMinutes: updatedSchedules.sweepIntervalMinutes,
           },
         });
         assert.equal(saved.key, "schedules");
+        assert.equal(saved.value.laptopPollIntervalSeconds, 30);
         assert.equal(scheduler.scheduled.length, 1);
+
+        const invalidPollErr = yield* Effect.flip(
+          setRuntimeConfig({
+            key: "schedules",
+            value: {
+              laptopPollIntervalSeconds: 4,
+              leaseReaperMinutes: 5,
+              metricsCollectHourUtc: 3,
+              sweepIntervalMinutes: 15,
+            },
+          })
+        );
+        assert.equal(
+          Schema.is(NestorValidationErrorSchema)(invalidPollErr),
+          true
+        );
 
         const invalidIntervalErr = yield* Effect.flip(
           setRuntimeConfig({

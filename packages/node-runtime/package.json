@@ -13,12 +13,16 @@
     "./harness": "./src/harness.ts",
     "./mcp-client": "./src/mcp-client.ts",
     "./orchestrator-adapter": "./src/orchestrator-adapter.ts",
+    "./pull-daemon": "./src/pull-daemon.ts",
+    "./pull-daemon.machine": "./src/pull-daemon.machine.ts",
     "./t3-cli-adapter": "./src/t3-cli-adapter.ts"
   },
   "dependencies": {
     "@nestor/acidcat": "workspace:*",
+    "@xstate/effect": "catalog:",
     "effect": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "xstate": "catalog:"
   },
   "devDependencies": {
     "@nestor/edge-runtime": "workspace:*"

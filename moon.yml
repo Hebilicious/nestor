@@ -139,15 +139,3 @@ tasks:
     options:
       cache: false
       runInCI: false
-
-  install-poller:
-    description: "Install systemd user units for the external Nestor pull timer."
-    command: "nu"
-    args: ["tools/install-systemd-poller.nu"]
-    toolchains: ["system"]
-    inputs:
-      - "deploy/systemd/*"
-      - "tools/install-systemd-poller.nu"
-    options:
-      cache: false
-      runInCI: "skip"

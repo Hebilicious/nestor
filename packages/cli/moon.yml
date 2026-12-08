@@ -25,6 +25,15 @@ tasks:
   pull:
     description: "Run one external Nestor pull cycle outside T3 using the configured orchestrator harness."
     command: "node"
+    args: ["../../.artifacts/cli/pull.js", "--once"]
+    deps: ["build"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  daemon:
+    description: "Run the self-contained external Nestor pull service loop outside T3."
+    command: "node"
     args: ["../../.artifacts/cli/pull.js"]
     deps: ["build"]
     options:

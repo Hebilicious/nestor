@@ -571,12 +571,18 @@ importers:
       '@nestor/acidcat':
         specifier: workspace:*
         version: link:../acidcat
+      '@xstate/effect':
+        specifier: 'catalog:'
+        version: 1.0.0-beta.4(@oxlint/plugins@1.96.0)(effect@4.2.0)(xstate@6.0.0-beta.10)
       effect:
         specifier: 'catalog:'
         version: 4.2.0
       vite-plus:
         specifier: 'catalog:'
         version: 1.9.0(@types/node@26.6.11)(@vitest/ui@5.1.2)(oxlint-tsgolint@7.0.2009)(playwright@1.65.2)(typescript@7.1.0-beta)(yaml@2.9.1)
+      xstate:
+        specifier: 6.0.0-beta.10
+        version: 6.0.0-beta.10
     devDependencies:
       '@nestor/edge-runtime':
         specifier: workspace:*
