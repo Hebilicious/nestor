@@ -428,6 +428,15 @@ importers:
 
   e2e:
     dependencies:
+      '@nestor/acidcat':
+        specifier: workspace:*
+        version: link:../packages/acidcat
+      '@nestor/edge-runtime':
+        specifier: workspace:*
+        version: link:../packages/edge-runtime
+      '@nestor/rpc':
+        specifier: workspace:*
+        version: link:../packages/rpc
       '@playwright/test':
         specifier: 'catalog:'
         version: 1.65.2

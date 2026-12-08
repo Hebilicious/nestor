@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@nestor/acidcat": "workspace:*",
+    "@nestor/edge-runtime": "workspace:*",
+    "@nestor/rpc": "workspace:*",
     "@playwright/test": "catalog:",
     "effect": "catalog:"
   }

@@ -23,7 +23,7 @@ tasks:
       - target: "web:build"
         cacheStrategy: "outputs"
       - "browser-install"
-    inputs: ["**/*.ts", "playwright.config.ts", "/workers/api/src/**/*.ts", "/workers/api/alchemy.run.ts", "/apps/web/dist/**/*"]
+    inputs: ["**/*.ts", "playwright.config.ts", "package.json", "/apps/web/dist/**/*", "/packages/edge-runtime/src/**/*.ts", "/packages/rpc/src/**/*.ts"]
 
   browser-install:
     description: "Install Chromium for Playwright."
