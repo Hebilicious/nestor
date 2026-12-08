@@ -328,9 +328,10 @@ export function syncRepoInventory(
         tx.upsertRepoSnapshot(
           buildSnapshotUpsertInput(remote, existing, syncedAt)
         );
-        syncedRepos += 1;
         if (remote.isArchived) {
           skippedArchived += 1;
+        } else {
+          syncedRepos += 1;
         }
       }
       return { skippedArchived, syncedRepos };
@@ -494,6 +495,10 @@ function confirmAutoMergeOnGitHub(params: {
         ? toClassifierJson(params.classification, params.gate)
         : { deterministicOutcome: "deterministic_automerge_release" };
 
+    const summaryPrefix = params.pr.autoMergeEnabled
+      ? "Auto-merge already enabled"
+      : "Auto-merge enabled";
+
     yield* store.withSyncTx((tx) => {
       const existing = tx.getLedgerJobByKey(params.idempotencyKey);
       tx.upsertLedgerObservation({
@@ -508,7 +513,7 @@ function confirmAutoMergeOnGitHub(params: {
         repo: params.repo,
         shadowDecision: null,
         status: "automerged",
-        summary: `Auto-merge enabled for PR #${params.pr.number} (${params.pr.title})`,
+        summary: `${summaryPrefix} for PR #${params.pr.number} (${params.pr.title})`,
         updatedAt: params.nowIso,
       });
     });

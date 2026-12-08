@@ -96,8 +96,7 @@ export function isHebReleaseAuthor(authorLogin: string | null): boolean {
   return (
     authorLogin === "heb-release[bot]" ||
     authorLogin === "heb-release" ||
-    authorLogin === "app/heb-release" ||
-    authorLogin === "Hebilicious"
+    authorLogin === "app/heb-release"
   );
 }
 
@@ -194,36 +193,18 @@ function checkReadyPreconditions(
 }
 
 function evaluateReleasePrPolicy(
-  pr: GitHubPullRequestSummary
+  pr: GitHubPullRequestSummary,
+  maxLoc: number
 ): DeterministicPrPolicyOutcome {
-  if (pr.isDraft) {
+  const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
+  if (preconditionFailure !== null) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "release",
       outcome: "needs_review",
       prClass: "release",
-      reason: "Changesets release PR is still a draft.",
-    };
-  }
-  if (pr.checksState !== "SUCCESS" || pr.mergeable !== "MERGEABLE") {
-    return {
-      enqueueClassifier: false,
-      enqueueLocalJob: false,
-      kind: "release",
-      outcome: "needs_review",
-      prClass: "release",
-      reason: `Release PR checks=${pr.checksState ?? "NONE"}, mergeable=${pr.mergeable}.`,
-    };
-  }
-  if (pr.hasUnresolvedReviewThreads) {
-    return {
-      enqueueClassifier: false,
-      enqueueLocalJob: false,
-      kind: "release",
-      outcome: "needs_review",
-      prClass: "release",
-      reason: "Release PR has unresolved review threads.",
+      reason: preconditionFailure,
     };
   }
   const onlyReleasePaths =
@@ -318,7 +299,7 @@ export function evaluatePullRequestPolicy(
   }
 
   if (isChangesetsReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr);
+    return evaluateReleasePrPolicy(pr, options.maxLoc);
   }
 
   if (isRenovateAuthor(pr.authorLogin)) {

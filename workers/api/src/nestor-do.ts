@@ -102,6 +102,7 @@ export const NestorDOLive = NestorDO.make(
       const alarmLayer = createDurableObjectAlarmSchedulerLayer(
         doState.raw.storage
       );
+      // Fail-closed 503 external ports here until NEST-14 binds live env.AI, heb-release, and FetchHttpClient.
       const runtimeLayer = Layer.mergeAll(
         storeLayer,
         alarmLayer,
