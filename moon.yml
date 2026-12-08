@@ -43,6 +43,7 @@ tasks:
       - "web:build"
       - "cli:build"
       - "nestor:db-lint"
+      - "nestor:model-check"
       - "nestor:test"
       - "edge-runtime:test"
       - "api:test"

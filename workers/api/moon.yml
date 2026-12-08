@@ -26,6 +26,7 @@ tasks:
     inputs:
       - "@group(sources)"
       - "/tsconfig.base.json"
+      - ".reylo.yaml"
       - "/packages/nestor/src/**/*.sql"
       - "/packages/nestor/.reylo.yaml"
       - "/packages/nestor/reylo/schema.sql"

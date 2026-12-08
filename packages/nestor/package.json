@@ -9,13 +9,16 @@
     ".": "./src/index.ts",
     "./contracts": "./src/contracts.ts",
     "./github": "./src/github.ts",
+    "./queue": "./src/queue.ts",
     "./runtime": "./src/runtime.ts",
     "./store": "./src/store.ts"
   },
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",
+    "@xstate/effect": "catalog:",
     "effect": "catalog:",
-    "reylo": "catalog:"
+    "reylo": "catalog:",
+    "xstate": "catalog:"
   },
   "devDependencies": {
     "vite-plus": "catalog:"

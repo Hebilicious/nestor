@@ -9,6 +9,7 @@
     "./catalog": "./src/catalog.ts",
     "./nestor": "./src/nestor.ts",
     "./nestor-github": "./src/nestor-github.ts",
+    "./nestor-queue": "./src/nestor-queue.ts",
     "./nestor-store": "./src/nestor-store.ts"
   },
   "dependencies": {
