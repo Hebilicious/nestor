@@ -71,6 +71,7 @@ export {
 } from "./schedule.ts";
 export type { ScheduleCursorState, SchedulesConfig } from "./schedule.ts";
 
+export const DEFAULT_CLAIM_HANDSHAKE_MS = 2 * 60 * 1000;
 export const DEFAULT_LEASE_DURATION_MS = 45 * 60 * 1000;
 export const DEFAULT_MAX_ATTEMPTS = 3;
 export const DEFAULT_MAX_ROUNDS = 2;
@@ -120,6 +121,58 @@ function isoFromMillis(millis: number): string {
   return DateTime.formatIso(DateTime.makeUnsafe(millis));
 }
 
+function reapStaleHandshakeClaimsSync(params: {
+  readonly failedIds: string[];
+  readonly maxAttempts: number;
+  readonly nowIso: string;
+  readonly nowMs: number;
+  readonly requeuedIds: string[];
+  readonly tx: SyncStoreTx;
+}): void {
+  const seenRequeued = new Set(params.requeuedIds);
+  const seenFailed = new Set(params.failedIds);
+  for (const row of params.tx.listLedgerJobs()) {
+    const updatedMs = Date.parse(row.updatedAt);
+    if (
+      row.status !== "claimed" ||
+      row.claimToken === null ||
+      !Number.isFinite(updatedMs) ||
+      updatedMs + DEFAULT_CLAIM_HANDSHAKE_MS > params.nowMs
+    ) {
+      continue;
+    }
+    const nextStatus: JobStatus =
+      row.attempts < params.maxAttempts ? "queued" : "failed";
+    const updated = params.tx.updateLedgerJobReport({
+      claimToken: null,
+      claimedUntil: null,
+      classifierJson: row.classifierJson,
+      expectedClaimToken: row.claimToken,
+      headSha: row.headSha,
+      id: row.id,
+      orchestratorRef: row.orchestratorRef,
+      refNumber: row.refNumber,
+      reviewFamily: row.reviewFamily,
+      reviewModel: row.reviewModel,
+      round: row.round,
+      shadowDecision: row.shadowDecision,
+      status: nextStatus,
+      summary: row.summary,
+      updatedAt: params.nowIso,
+    });
+    if (updated === null) {
+      continue;
+    }
+    if (nextStatus === "queued" && !seenRequeued.has(row.id)) {
+      seenRequeued.add(row.id);
+      params.requeuedIds.push(row.id);
+    } else if (nextStatus === "failed" && !seenFailed.has(row.id)) {
+      seenFailed.add(row.id);
+      params.failedIds.push(row.id);
+    }
+  }
+}
+
 /**
  * Synchronously transition expired `claimed`/`running` leases inside an open SQLite
  * transaction: `attempts < maxAttempts` -> `queued`, `attempts >= maxAttempts` -> `failed`.
@@ -130,8 +183,16 @@ export function reapExpiredLeasesSync(
   maxAttempts = DEFAULT_MAX_ATTEMPTS
 ): LeaseRecoveryResult {
   const nowIso = isoFromMillis(nowMs);
-  const requeuedIds = tx.requeueExpiredLeases(nowIso, maxAttempts, nowIso);
-  const failedIds = tx.failExpiredLeases(nowIso, maxAttempts, nowIso);
+  const requeuedIds = [...tx.requeueExpiredLeases(nowIso, maxAttempts, nowIso)];
+  const failedIds = [...tx.failExpiredLeases(nowIso, maxAttempts, nowIso)];
+  reapStaleHandshakeClaimsSync({
+    failedIds,
+    maxAttempts,
+    nowIso,
+    nowMs,
+    requeuedIds,
+    tx,
+  });
   return { failedIds, requeuedIds };
 }
 
@@ -207,7 +268,6 @@ export function claimNextJob(
     const tokenGen = yield* ClaimTokenGenerator;
     const nowMs = yield* Clock.currentTimeMillis;
     const claimToken = yield* tokenGen.nextToken();
-    const clientRequestId = yield* tokenGen.nextToken();
 
     const result = yield* store.withSyncTx(
       (
@@ -225,6 +285,18 @@ export function claimNextJob(
 
         const modelsEntry = tx.getRuntimeConfig("models");
         const modelsConfig = parseModelsConfig(modelsEntry?.value ?? null);
+        const schedulesEntry = tx.getRuntimeConfig("schedules");
+        const schedulesConfig = parseSchedulesConfig(
+          schedulesEntry?.value ?? null
+        );
+        const configuredExecutionLeaseMs =
+          schedulesConfig.leaseDurationSeconds === undefined
+            ? leaseDurationMs
+            : schedulesConfig.leaseDurationSeconds * 1000;
+        const effectiveLeaseMs =
+          options.leaseDurationMs ??
+          Math.min(configuredExecutionLeaseMs, DEFAULT_CLAIM_HANDSHAKE_MS);
+        const clientRequestId = `${nextJob.id}:r${String(nextJob.round)}`;
         const assignmentResult = selectModelsForJob({
           config: modelsConfig,
           exhaustedProviders: input.exhaustedProviders ?? [],
@@ -261,7 +333,7 @@ export function claimNextJob(
         }
 
         const nowIso = isoFromMillis(nowMs);
-        const claimedUntil = isoFromMillis(nowMs + leaseDurationMs);
+        const claimedUntil = isoFromMillis(nowMs + effectiveLeaseMs);
 
         const claimed = tx.markJobClaimed({
           claimToken,
@@ -448,6 +520,7 @@ function buildReportUpdatePayload(params: {
   readonly resolvedRef: number | null;
   readonly resolvedSha: string | null;
   readonly round: number;
+  readonly runningLeaseUntilIso: string;
 }) {
   const keepLease = params.finalStatus === "running";
   const preferredReview =
@@ -461,7 +534,7 @@ function buildReportUpdatePayload(params: {
 
   return {
     claimToken: keepLease ? params.existing.claimToken : null,
-    claimedUntil: keepLease ? params.existing.claimedUntil : null,
+    claimedUntil: keepLease ? params.runningLeaseUntilIso : null,
     classifierJson:
       params.input.classifierJson ?? params.existing.classifierJson,
     expectedClaimToken: params.input.claimToken,
@@ -533,6 +606,16 @@ function applyJobReportSync(params: {
   const modelsConfig = parseModelsConfig(
     params.tx.getRuntimeConfig("models")?.value ?? null
   );
+  const schedulesConfig = parseSchedulesConfig(
+    params.tx.getRuntimeConfig("schedules")?.value ?? null
+  );
+  const runningLeaseDurationMs =
+    schedulesConfig.leaseDurationSeconds === undefined
+      ? DEFAULT_LEASE_DURATION_MS
+      : schedulesConfig.leaseDurationSeconds * 1000;
+  const runningLeaseUntilIso = isoFromMillis(
+    params.nowMs + runningLeaseDurationMs
+  );
 
   const updated = params.tx.updateLedgerJobReport(
     buildReportUpdatePayload({
@@ -545,6 +628,7 @@ function applyJobReportSync(params: {
       resolvedRef,
       resolvedSha,
       round: transitioned.round,
+      runningLeaseUntilIso,
     })
   );
 

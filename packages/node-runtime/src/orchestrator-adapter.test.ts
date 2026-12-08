@@ -376,6 +376,94 @@ testEffect(
         { repo: "Hebilicious/gommage", reqId: "req-existing-thread" },
       ]);
       assert.equal(cycle2.action, "reconciled_existing_thread");
+
+      const doneThreadJob = makeClaimedJob({
+        clientRequestId: "req-existing-thread-done",
+        id: "job-thread-2",
+      });
+      const mock3 = createMockMcpControlPlane({ job: doneThreadJob });
+      const mcpLayer3 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock3.layer
+      );
+      let launchCalls3 = 0;
+      const settledThread: ExistingOrchestratorRef = {
+        headSha: "sha-reconciled-33",
+        refNumber: 33,
+        status: "completed",
+        summary: "Opened PR #33 before disconnect",
+        threadRef: "t3-thread://settled-33",
+      };
+      const adapterLayer3 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: (_repo, reqId) =>
+            Effect.succeed(
+              reqId === "req-existing-thread-done" ? settledThread : null
+            ),
+          launchWorktreeThread: () =>
+            Effect.sync(() => {
+              launchCalls3 += 1;
+              return { threadRef: "unexpected-duplicate" };
+            }),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle3 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer3, adapterLayer3))
+      );
+      assert.equal(launchCalls3, 0);
+      assert.equal(cycle3.action, "reconciled_existing_thread");
+      if (cycle3.action === "reconciled_existing_thread") {
+        assert.equal(cycle3.nextJobId, "job-thread-2-review");
+      }
+      assert.equal(mock3.reports[0]?.outcome, "pr_opened");
+      assert.equal(mock3.reports[0]?.refNumber, 33);
+      assert.equal(mock3.reports[0]?.headSha, "sha-reconciled-33");
+
+      const doneReviewJob = makeClaimedJob({
+        clientRequestId: "req-existing-review-done",
+        headSha: "sha-pr-33",
+        id: "job-review-33",
+        kind: "review",
+        refNumber: 33,
+      });
+      const mock4 = createMockMcpControlPlane({ job: doneReviewJob });
+      const mcpLayer4 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock4.layer
+      );
+      const settledReviewThread: ExistingOrchestratorRef = {
+        headSha: null,
+        refNumber: 33,
+        status: "completed",
+        summary: "Completed review thread before disconnect",
+        threadRef: "t3-thread://settled-review-33",
+      };
+      const adapterLayer4 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: (_repo, reqId) =>
+            Effect.succeed(
+              reqId === "req-existing-review-done" ? settledReviewThread : null
+            ),
+          launchWorktreeThread: () =>
+            Effect.die("unexpected duplicate review launch"),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle4 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer4, adapterLayer4))
+      );
+      assert.equal(cycle4.action, "reconciled_existing_thread");
+      if (cycle4.action === "reconciled_existing_thread") {
+        assert.equal(cycle4.nextJobId, null);
+      }
+      assert.equal(mock4.reports[0]?.outcome, "blocked");
     })
 );
 

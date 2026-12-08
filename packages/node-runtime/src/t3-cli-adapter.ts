@@ -1,7 +1,7 @@
 import { homedir } from "node:os";
 import path from "node:path";
 
-import type { ModelCandidate } from "@nestor/acidcat/nestor";
+import type { ClaimedJob, ModelCandidate } from "@nestor/acidcat/nestor";
 import { Clock, Effect, Layer, Predicate, Result, Schema } from "effect";
 
 import { CommandRunner } from "./command-runner.ts";
@@ -304,10 +304,86 @@ function runT3ThreadCommandAdapterOnly(
   });
 }
 
+const REVIEW_VERDICT_PATTERN =
+  /NESTOR_VERDICT:\s*(?<verdict>APPROVED|CHANGES_REQUESTED)\b/iu;
+
+function extractReviewVerdict(
+  messages: readonly (typeof T3ThreadShowMessageSchema.Type)[]
+): "approved" | "changes_requested" | null {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const entry = messages[index];
+    if (entry !== undefined && entry.role === "assistant") {
+      const match = REVIEW_VERDICT_PATTERN.exec(entry.text);
+      const verdict = match?.groups?.verdict?.toUpperCase();
+      if (verdict === "APPROVED") {
+        return "approved";
+      }
+      if (verdict === "CHANGES_REQUESTED") {
+        return "changes_requested";
+      }
+    }
+  }
+  return null;
+}
+
+function resolveCompletedOutcome(
+  sessionRef: string,
+  shown: typeof T3ThreadShowJsonSchema.Type,
+  latestPrNumber: number | null,
+  threadLink: string | null | undefined,
+  job?: ClaimedJob
+): ThreadExecutionOutcome {
+  if (job?.kind === "review") {
+    const refNumber = job.refNumber ?? latestPrNumber;
+    const verdict = extractReviewVerdict(shown.messages);
+    if (verdict === null) {
+      return {
+        headSha: job.headSha,
+        outcome: "blocked",
+        refNumber,
+        summary: summarizeAssistantReply(
+          shown.messages,
+          `Review thread ${sessionRef} finished without NESTOR_VERDICT: APPROVED or CHANGES_REQUESTED.`
+        ),
+      };
+    }
+    return {
+      headSha: job.headSha,
+      outcome: verdict,
+      refNumber,
+      summary: summarizeAssistantReply(
+        shown.messages,
+        `Review verdict ${verdict} for PR #${String(refNumber ?? 0)}.`
+      ),
+    };
+  }
+  if (latestPrNumber !== null) {
+    return {
+      headSha: null,
+      outcome: "pr_opened",
+      refNumber: latestPrNumber,
+      summary: summarizeAssistantReply(
+        shown.messages,
+        `Opened PR #${String(latestPrNumber)} in thread ${threadLink ?? sessionRef}.`
+      ),
+    };
+  }
+  return {
+    headSha: null,
+    outcome: "done",
+    refNumber: null,
+    summary: summarizeAssistantReply(
+      shown.messages,
+      `Completed task in thread ${threadLink ?? sessionRef}.`
+    ),
+  };
+}
+
 function toShowOutcome(
   sessionRef: string,
   model: ModelCandidate,
-  shown: typeof T3ThreadShowJsonSchema.Type
+  shown: typeof T3ThreadShowJsonSchema.Type,
+  job?: ClaimedJob
 ): Effect.Effect<ThreadExecutionOutcome, QuotaLimitError> {
   const { thread } = shown;
   const errorText = shown.error ?? thread.error ?? null;
@@ -319,15 +395,12 @@ function toShowOutcome(
       })
     );
   }
-  const latestPr = thread.pullRequests?.[0];
-  if (
-    thread.pendingRequestCount !== undefined &&
-    thread.pendingRequestCount > 0
-  ) {
+  const latestPrNumber = thread.pullRequests?.[0]?.number ?? null;
+  if ((thread.pendingRequestCount ?? 0) > 0) {
     return Effect.succeed({
       headSha: null,
       outcome: "blocked",
-      refNumber: latestPr?.number ?? null,
+      refNumber: latestPrNumber,
       summary: summarizeAssistantReply(
         shown.messages,
         `Thread ${sessionRef} stopped waiting for ${String(thread.pendingRequestCount)} pending input request(s).`
@@ -338,7 +411,7 @@ function toShowOutcome(
     return Effect.succeed({
       headSha: null,
       outcome: "failed",
-      refNumber: latestPr?.number ?? null,
+      refNumber: latestPrNumber,
       summary:
         errorText ??
         summarizeAssistantReply(
@@ -347,26 +420,9 @@ function toShowOutcome(
         ),
     });
   }
-  if (latestPr !== undefined) {
-    return Effect.succeed({
-      headSha: null,
-      outcome: "pr_opened",
-      refNumber: latestPr.number,
-      summary: summarizeAssistantReply(
-        shown.messages,
-        `Opened PR #${String(latestPr.number)} in thread ${thread.link ?? sessionRef}.`
-      ),
-    });
-  }
-  return Effect.succeed({
-    headSha: null,
-    outcome: "done",
-    refNumber: null,
-    summary: summarizeAssistantReply(
-      shown.messages,
-      `Completed task in thread ${thread.link ?? sessionRef}.`
-    ),
-  });
+  return Effect.succeed(
+    resolveCompletedOutcome(sessionRef, shown, latestPrNumber, thread.link, job)
+  );
 }
 
 /** Thin `OrchestratorHarness` backed by T3 Code's native `t3 thread` CLI. */
@@ -381,7 +437,8 @@ export function t3CliHarnessLayer(
       function pollSessionOutcome(
         sessionRef: string,
         model: ModelCandidate,
-        deadline: number
+        deadline: number,
+        job?: ClaimedJob
       ): Effect.Effect<
         ThreadExecutionOutcome,
         OrchestratorAdapterError | QuotaLimitError
@@ -415,7 +472,7 @@ export function t3CliHarnessLayer(
             (shown.thread.pendingRequestCount ?? 0) > 0 ||
             isTerminalThreadStatus(shown.thread.status)
           ) {
-            return yield* toShowOutcome(sessionRef, model, shown);
+            return yield* toShowOutcome(sessionRef, model, shown, job);
           }
           const now = yield* Clock.currentTimeMillis;
           if (now >= deadline) {
@@ -426,7 +483,7 @@ export function t3CliHarnessLayer(
             );
           }
           yield* Effect.sleep(config.pollIntervalMs);
-          return yield* pollSessionOutcome(sessionRef, model, deadline);
+          return yield* pollSessionOutcome(sessionRef, model, deadline, job);
         });
       }
 
@@ -455,9 +512,15 @@ export function t3CliHarnessLayer(
                 })
               )
             );
-            const matched = threads.find((thread) =>
-              thread.title.includes(`[${correlationTag}]`)
+            const candidates = threads.filter(
+              (thread) =>
+                thread.title.includes(`[${correlationTag}]`) &&
+                mapThreadStatus(thread) !== "failed"
             );
+            const matched =
+              candidates.find(
+                (thread) => mapThreadStatus(thread) === "completed"
+              ) ?? candidates[0];
             if (matched === undefined) {
               return null;
             }
@@ -491,11 +554,11 @@ export function t3CliHarnessLayer(
             return { threadRef: launched.threadId };
           }),
         name: "t3",
-        waitForSessionOutcome: (sessionRef, model) =>
+        waitForSessionOutcome: (sessionRef, model, job) =>
           Effect.gen(function* () {
             const deadline =
               (yield* Clock.currentTimeMillis) + config.maxWaitMs;
-            return yield* pollSessionOutcome(sessionRef, model, deadline);
+            return yield* pollSessionOutcome(sessionRef, model, deadline, job);
           }),
       });
     })

@@ -142,7 +142,7 @@ export function isRenovateMajorPr(pr: GitHubPullRequestSummary): boolean {
   const lowerTitle = pr.title.toLowerCase();
   return (
     lowerTitle.includes("major update") ||
-    /\(major\)|\bmajor\b/u.test(lowerTitle)
+    /\(major\)|(?<!non[- ])\bmajor\b/u.test(lowerTitle)
   );
 }
 

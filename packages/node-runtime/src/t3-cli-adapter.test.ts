@@ -191,7 +191,7 @@ testEffect(
       let showCalls = 0;
 
       const runner = makeFakeCommandRunner((request) => {
-        if (request.command === "gh" && request.args[0] === "pr") {
+        if (request.command === "gh" && request.args[0] === "api") {
           return { exitCode: 0, stderr: "", stdout: "[]" };
         }
         if (request.args[1] === "thread" && request.args[2] === "list") {
@@ -422,13 +422,25 @@ testEffect(
       });
       const cpExt = makeControlPlaneMock(externalPrJob);
       const extRunner = makeFakeCommandRunner((request) => {
-        if (request.command === "gh" && request.args[1] === "view") {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/77"
+        ) {
           return {
             exitCode: 0,
             stderr: "",
             stdout: JSON.stringify({
-              authorAssociation: "FIRST_TIME_CONTRIBUTOR",
-              isCrossRepository: true,
+              author_association: "FIRST_TIME_CONTRIBUTOR",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "contributor/gommage" },
+                sha: "sha-ext-77",
+              },
+              number: 77,
+              title: "Update docs",
+              user: { login: "contributor" },
             }),
           };
         }
@@ -527,5 +539,318 @@ testEffect(
       assert.equal(config.pollIntervalMs, 2500);
       assert.equal(config.maxWaitMs, 60_000);
       assert.equal(config.t3BinPath, "/usr/local/bin/t3");
+    })
+);
+
+testEffect(
+  "T3CliOrchestratorAdapter extracts review verdicts and backfills PR details via gh pr list",
+  () =>
+    Effect.gen(function* () {
+      const scenarios: readonly {
+        readonly assistantText: string;
+        readonly expectedOutcome: "approved" | "blocked" | "changes_requested";
+        readonly id: string;
+      }[] = [
+        {
+          assistantText: "Reviewed diff carefully.\nNESTOR_VERDICT: APPROVED",
+          expectedOutcome: "approved",
+          id: "job-review-approved",
+        },
+        {
+          assistantText:
+            "Missing error guard.\nNESTOR_VERDICT: CHANGES_REQUESTED",
+          expectedOutcome: "changes_requested",
+          id: "job-review-changes",
+        },
+        {
+          assistantText: "Looks fine overall.",
+          expectedOutcome: "blocked",
+          id: "job-review-missing",
+        },
+      ];
+
+      for (const scenario of scenarios) {
+        const reviewJob = makeClaimedJob({
+          headSha: "sha-review-head",
+          id: scenario.id,
+          kind: "review",
+          refNumber: 44,
+        });
+        const cp = makeControlPlaneMock(reviewJob);
+        const runner = makeFakeCommandRunner((request) => {
+          if (
+            request.command === "gh" &&
+            request.args[0] === "api" &&
+            request.args[1] === "repos/Hebilicious/gommage/pulls/44"
+          ) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                author_association: "OWNER",
+                base: { repo: { full_name: "Hebilicious/gommage" } },
+                body: null,
+                head: {
+                  repo: { full_name: "Hebilicious/gommage" },
+                  sha: "sha-review-head",
+                },
+                number: 44,
+                title: "Review target",
+                user: { login: "Hebilicious" },
+              }),
+            };
+          }
+          if (
+            request.command === "gh" &&
+            request.args[0] === "api" &&
+            request.args[1] ===
+              "repos/Hebilicious/gommage/pulls?state=all&per_page=50"
+          ) {
+            return { exitCode: 0, stderr: "", stdout: "[]" };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "list") {
+            return { exitCode: 0, stderr: "", stdout: "[]" };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "start") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                projectId: "proj-1",
+                runId: "run-review",
+                threadId: `thread-${scenario.id}`,
+              }),
+            };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "show") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                error: null,
+                messages: [{ role: "assistant", text: scenario.assistantText }],
+                thread: {
+                  link: `https://app.t3.codes/threads/env/thread-${scenario.id}`,
+                  pendingRequestCount: 0,
+                  pullRequests: [],
+                  status: "completed",
+                  threadId: `thread-${scenario.id}`,
+                  title: "review thread",
+                },
+              }),
+            };
+          }
+          return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+        });
+
+        const cycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(makeLiveStackLayer(runner.layer, cp.layer))
+        );
+        assert.equal(cycle.action, "dispatched");
+        if (cycle.action === "dispatched") {
+          assert.equal(cycle.outcome, scenario.expectedOutcome);
+        }
+        const finalReport = cp.reports.at(-1);
+        assert.equal(cp.reports[0]?.outcome, "running");
+        assert.equal(finalReport?.outcome, scenario.expectedOutcome);
+        assert.equal(finalReport?.refNumber, 44);
+        assert.equal(finalReport?.headSha, "sha-review-head");
+      }
+
+      const implJob = makeClaimedJob({
+        clientRequestId: "req-backfill-55",
+        id: "job-impl-backfill",
+        kind: "issue",
+        refNumber: 5,
+      });
+      const cpImpl = makeControlPlaneMock(implJob);
+      let implPrListCalls = 0;
+      const implRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] ===
+            "repos/Hebilicious/gommage/pulls?state=all&per_page=50"
+        ) {
+          implPrListCalls += 1;
+          if (implPrListCalls === 1) {
+            return { exitCode: 0, stderr: "", stdout: "[]" };
+          }
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                author_association: "OWNER",
+                base: { repo: { full_name: "Hebilicious/gommage" } },
+                body: `Closes #5\nClientRequestId: req-backfill-55`,
+                head: {
+                  repo: { full_name: "Hebilicious/gommage" },
+                  sha: "sha-backfilled-55",
+                },
+                number: 55,
+                title: "fix: issue 5",
+                user: { login: "Hebilicious" },
+              },
+            ]),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              projectId: "proj-1",
+              runId: "run-impl",
+              threadId: "thread-backfill-55",
+            }),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [{ role: "assistant", text: "Created PR #55." }],
+              thread: {
+                link: "https://app.t3.codes/threads/env/thread-backfill-55",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "thread-backfill-55",
+                title: "impl thread",
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+      });
+
+      const implCycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(makeLiveStackLayer(implRunner.layer, cpImpl.layer))
+      );
+      assert.equal(implCycle.action, "dispatched");
+      if (implCycle.action === "dispatched") {
+        assert.equal(implCycle.outcome, "pr_opened");
+        assert.equal(implCycle.nextJobId, "job-impl-backfill-review");
+      }
+      const finalImplReport = cpImpl.reports.at(-1);
+      assert.equal(cpImpl.reports[0]?.outcome, "running");
+      assert.equal(finalImplReport?.outcome, "pr_opened");
+      assert.equal(finalImplReport?.refNumber, 55);
+      assert.equal(finalImplReport?.headSha, "sha-backfilled-55");
+
+      const retryJob = makeClaimedJob({
+        clientRequestId: "req-retry-after-failed-thread",
+        headSha: "sha-retry-13",
+        id: "job-retry-review",
+        kind: "review",
+        refNumber: 13,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const retryTag = buildCorrelationTag(retryJob.clientRequestId);
+      const cpRetry = makeControlPlaneMock(retryJob);
+      const retryRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/13"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-retry-13",
+              },
+              number: 13,
+              title: "Retry review target",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                error: "Quota exceeded.",
+                link: "https://app.t3.codes/threads/env/failed-codex-thread",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "failed",
+                threadId: "failed-codex-thread",
+                title: `Hebilicious/gommage review #13 [${retryTag}]`,
+              },
+            ]),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              projectId: "proj-1",
+              runId: "run-retry",
+              threadId: "fallback-gemini-thread",
+            }),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                {
+                  role: "assistant",
+                  text: "LGTM.\nNESTOR_VERDICT: APPROVED",
+                },
+              ],
+              thread: {
+                link: "https://app.t3.codes/threads/env/fallback-gemini-thread",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "fallback-gemini-thread",
+                title: `Hebilicious/gommage review #13 [${retryTag}]`,
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+      });
+
+      const retryCycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(makeLiveStackLayer(retryRunner.layer, cpRetry.layer))
+      );
+      assert.equal(retryCycle.action, "dispatched");
+      if (retryCycle.action === "dispatched") {
+        assert.equal(retryCycle.outcome, "approved");
+        assert.equal(retryCycle.threadRef, "fallback-gemini-thread");
+      }
+      assert.equal(
+        retryRunner.calls.filter((call) => call.args[2] === "start").length,
+        1
+      );
+      assert.equal(cpRetry.reports.at(-1)?.outcome, "approved");
     })
 );

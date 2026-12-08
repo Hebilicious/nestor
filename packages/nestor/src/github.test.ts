@@ -525,6 +525,74 @@ testEffect(
           assert.equal(graphQlError.status, 422);
         }
       }).pipe(Effect.provide(clientLayer));
+
+      const cleanFallbackHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (
+              request.method === "POST" &&
+              request.url.endsWith("/app/installations/99/access_tokens")
+            ) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    expires_at: "2099-01-01T00:00:00Z",
+                    token: "ghs_clean_merge_token",
+                  },
+                  { status: 201 }
+                )
+              );
+            }
+            const body = requestBodyText(request);
+            if (body.includes("NestorEnableAutoMerge")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    errors: [{ message: "Pull request is in clean status" }],
+                  },
+                  { status: 200 }
+                )
+              );
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                {
+                  data: {
+                    mergePullRequest: {
+                      pullRequest: {
+                        id: "PR_CLEAN",
+                        mergedAt: "2026-12-08T12:00:00Z",
+                        number: 12,
+                      },
+                    },
+                  },
+                },
+                { status: 200 }
+              )
+            );
+          })
+        )
+      );
+      const cleanClientLayer = githubClientLayer({
+        appId: "42000",
+        installationId: "99",
+        privateKeyPem: keyPair.privateKey,
+      }).pipe(
+        Layer.provide(cleanFallbackHttpLayer),
+        Layer.provide(nodeJwtSignerLayer)
+      );
+      const cleanMerged = yield* GitHubClient.use((github) =>
+        github.enablePullRequestAutoMerge({
+          expectedHeadOid: "clean-head-sha",
+          pullRequestId: "PR_CLEAN",
+        })
+      ).pipe(Effect.provide(cleanClientLayer));
+      assert.equal(cleanMerged.number, 12);
+      assert.equal(cleanMerged.enabledAt, "2026-12-08T12:00:00Z");
     })
 );
 

@@ -1,4 +1,4 @@
-import type { ModelCandidate } from "@nestor/acidcat/nestor";
+import type { ClaimedJob, ModelCandidate } from "@nestor/acidcat/nestor";
 import { Context, Effect, Layer, Ref, Schema } from "effect";
 
 import { CommandRunner } from "./command-runner.ts";
@@ -40,36 +40,86 @@ const INTERNAL_AUTHOR_ASSOCIATIONS = new Set([
   "OWNER",
 ]);
 
-const GhPrViewJsonSchema = Schema.fromJsonString(
-  Schema.Struct({
-    authorAssociation: Schema.String,
-    isCrossRepository: Schema.Boolean,
-  })
-);
+const KNOWN_INTERNAL_BOTS = new Set([
+  "heb-release[bot]",
+  "renovate[bot]",
+  "app/heb-release",
+  "app/renovate",
+]);
 
-const GhPrListItemSchema = Schema.Struct({
-  authorAssociation: Schema.String,
-  body: Schema.NullOr(Schema.String),
-  headRefOid: Schema.String,
-  isCrossRepository: Schema.Boolean,
-  number: Schema.Number,
-  title: Schema.String,
+const SLUG_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+
+const GhRestRepoRefSchema = Schema.Struct({
+  full_name: Schema.String,
 });
 
-const GhPrListJsonSchema = Schema.fromJsonString(
-  Schema.Array(GhPrListItemSchema)
+const GhRestPullRequestSchema = Schema.Struct({
+  author_association: Schema.String,
+  base: Schema.Struct({
+    repo: GhRestRepoRefSchema,
+  }),
+  body: Schema.NullOr(Schema.String),
+  head: Schema.Struct({
+    repo: Schema.NullOr(GhRestRepoRefSchema),
+    sha: Schema.String,
+  }),
+  number: Schema.Number,
+  title: Schema.String,
+  user: Schema.NullOr(
+    Schema.Struct({
+      login: Schema.String,
+    })
+  ),
+});
+
+const GhRestPullRequestJsonSchema = Schema.fromJsonString(
+  GhRestPullRequestSchema
+);
+
+const GhRestPullRequestListJsonSchema = Schema.fromJsonString(
+  Schema.Array(GhRestPullRequestSchema)
 );
 
 const THREAD_REF_PATTERN = /ThreadRef:\s*(?<threadRef>\S+)/u;
 
-function isInternalPr(meta: {
-  readonly authorAssociation: string;
-  readonly isCrossRepository: boolean;
-}): boolean {
-  return (
-    !meta.isCrossRepository &&
-    INTERNAL_AUTHOR_ASSOCIATIONS.has(meta.authorAssociation)
-  );
+interface RepoOwnerName {
+  readonly name: string;
+  readonly owner: string;
+}
+
+function parseRepoSlug(repo: string): RepoOwnerName | null {
+  const parts = repo.split("/");
+  if (parts.length !== 2) {
+    return null;
+  }
+  const [owner, name] = parts;
+  if (
+    owner === undefined ||
+    name === undefined ||
+    !SLUG_SEGMENT_PATTERN.test(owner) ||
+    !SLUG_SEGMENT_PATTERN.test(name) ||
+    owner === "." ||
+    owner === ".." ||
+    name === "." ||
+    name === ".."
+  ) {
+    return null;
+  }
+  return { name, owner };
+}
+
+function isInternalRestPr(pr: typeof GhRestPullRequestSchema.Type): boolean {
+  if (
+    pr.head.repo === null ||
+    pr.head.repo.full_name.toLowerCase() !==
+      pr.base.repo.full_name.toLowerCase()
+  ) {
+    return false;
+  }
+  if (INTERNAL_AUTHOR_ASSOCIATIONS.has(pr.author_association)) {
+    return true;
+  }
+  return pr.user !== null && KNOWN_INTERNAL_BOTS.has(pr.user.login);
 }
 
 function toAdapterError(
@@ -91,7 +141,7 @@ function extractThreadRef(body: string | null): string | null {
 }
 
 function matchesClientRequest(
-  item: typeof GhPrListItemSchema.Type,
+  item: typeof GhRestPullRequestSchema.Type,
   clientRequestId: string,
   correlationTag: string
 ): boolean {
@@ -104,7 +154,66 @@ function matchesClientRequest(
   );
 }
 
-/** Shared `PullRequestInspector` over `gh pr view` and `gh pr list` (never checks out fork/external PRs). */
+function requireRepoSlug(
+  repo: string
+): Effect.Effect<RepoOwnerName, OrchestratorAdapterError> {
+  const slug = parseRepoSlug(repo);
+  if (slug === null) {
+    return Effect.fail(
+      OrchestratorAdapterErrorSchema.make({
+        message: `Invalid repository slug "${repo}" for GitHub API inspection.`,
+      })
+    );
+  }
+  return Effect.succeed(slug);
+}
+
+function checkPullRequestIsInternal(
+  runner: CommandRunner["Service"],
+  repo: string,
+  refNumber: number
+): Effect.Effect<boolean, OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    const slug = yield* requireRepoSlug(repo);
+    const output = yield* runner
+      .run({
+        args: [
+          "api",
+          `repos/${slug.owner}/${slug.name}/pulls/${String(refNumber)}`,
+        ],
+        command: "gh",
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          toAdapterError(
+            `gh api pull inspection failed for ${repo}#${String(refNumber)}`,
+            cause
+          )
+        )
+      );
+    if (output.exitCode !== 0) {
+      return yield* Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: `gh api pull inspection failed closed for ${repo}#${String(refNumber)} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
+        })
+      );
+    }
+    // BOUNDARY: Untrusted GitHub REST PR metadata decoded via Effect Schema.
+    const metadata = yield* Schema.decodeUnknownEffect(
+      GhRestPullRequestJsonSchema
+    )(output.stdout).pipe(
+      Effect.mapError((cause) =>
+        toAdapterError(
+          `Invalid gh api pull JSON for ${repo}#${String(refNumber)}`,
+          cause
+        )
+      )
+    );
+    return isInternalRestPr(metadata);
+  });
+}
+
+/** Shared `PullRequestInspector` over `gh api` REST pull endpoints (never checks out fork/external PRs). */
 export const githubCliPullRequestInspectorLayer: Layer.Layer<
   PullRequestInspector,
   never,
@@ -117,40 +226,33 @@ export const githubCliPullRequestInspectorLayer: Layer.Layer<
     return PullRequestInspector.of({
       findExistingPrByClientRequestId: (repo, clientRequestId) =>
         Effect.gen(function* () {
+          const slug = yield* requireRepoSlug(repo);
           const output = yield* runner
             .run({
               args: [
-                "pr",
-                "list",
-                "--repo",
-                repo,
-                "--state",
-                "all",
-                "--limit",
-                "50",
-                "--json",
-                "number,title,headRefOid,isCrossRepository,authorAssociation,body",
+                "api",
+                `repos/${slug.owner}/${slug.name}/pulls?state=all&per_page=50`,
               ],
               command: "gh",
             })
             .pipe(
               Effect.mapError((cause) =>
-                toAdapterError(`gh pr list failed for ${repo}`, cause)
+                toAdapterError(`gh api pulls list failed for ${repo}`, cause)
               )
             );
           if (output.exitCode !== 0) {
             return yield* Effect.fail(
               OrchestratorAdapterErrorSchema.make({
-                message: `gh pr list failed for ${repo} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
+                message: `gh api pulls list failed for ${repo} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
               })
             );
           }
-          // BOUNDARY: Untrusted GitHub CLI JSON output decoded via Effect Schema before reading PR fields.
-          const items = yield* Schema.decodeUnknownEffect(GhPrListJsonSchema)(
-            output.stdout
-          ).pipe(
+          // BOUNDARY: Untrusted GitHub REST JSON array decoded via Effect Schema before reading PR fields.
+          const items = yield* Schema.decodeUnknownEffect(
+            GhRestPullRequestListJsonSchema
+          )(output.stdout).pipe(
             Effect.mapError((cause) =>
-              toAdapterError(`Invalid gh pr list JSON for ${repo}`, cause)
+              toAdapterError(`Invalid gh api pulls JSON for ${repo}`, cause)
             )
           );
           const correlationTag = buildCorrelationTag(clientRequestId);
@@ -161,8 +263,8 @@ export const githubCliPullRequestInspectorLayer: Layer.Layer<
             return null;
           }
           const result: ExistingPullRequestRef = {
-            headSha: matched.headRefOid,
-            isExternalContributor: !isInternalPr(matched),
+            headSha: matched.head.sha,
+            isExternalContributor: !isInternalRestPr(matched),
             number: matched.number,
             threadRef: extractThreadRef(matched.body),
             title: matched.title,
@@ -170,51 +272,15 @@ export const githubCliPullRequestInspectorLayer: Layer.Layer<
           return result;
         }),
       verifyPullRequestIsInternal: (repo, refNumber) =>
-        Effect.gen(function* () {
-          const output = yield* runner
-            .run({
-              args: [
-                "pr",
-                "view",
-                String(refNumber),
-                "--repo",
-                repo,
-                "--json",
-                "isCrossRepository,authorAssociation",
-              ],
-              command: "gh",
-            })
-            .pipe(
-              Effect.mapError((cause) =>
-                toAdapterError(
-                  `gh pr view failed for ${repo}#${String(refNumber)}`,
-                  cause
-                )
-              )
-            );
-          if (output.exitCode !== 0) {
-            return yield* Effect.fail(
-              OrchestratorAdapterErrorSchema.make({
-                message: `gh pr view failed closed for ${repo}#${String(refNumber)} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
-              })
-            );
-          }
-          // BOUNDARY: Untrusted GitHub CLI PR metadata decoded via Effect Schema.
-          const metadata = yield* Schema.decodeUnknownEffect(
-            GhPrViewJsonSchema
-          )(output.stdout).pipe(
-            Effect.mapError((cause) =>
-              toAdapterError(
-                `Invalid gh pr view JSON for ${repo}#${String(refNumber)}`,
-                cause
-              )
-            )
-          );
-          return isInternalPr(metadata);
-        }),
+        checkPullRequestIsInternal(runner, repo, refNumber),
     });
   })
 );
+
+interface LaunchedSessionContext {
+  readonly job: ClaimedJob;
+  readonly model: ModelCandidate;
+}
 
 /** Compose any `OrchestratorHarness` with `PullRequestInspector` (`gh`) into `LaptopOrchestratorPort`. */
 export function laptopOrchestratorFromHarnessLayer(
@@ -230,7 +296,9 @@ export function laptopOrchestratorFromHarnessLayer(
     Effect.gen(function* () {
       const harness = yield* OrchestratorHarness;
       const prInspector = yield* PullRequestInspector;
-      const launchedModels = yield* Ref.make(new Map<string, ModelCandidate>());
+      const launchedSessions = yield* Ref.make(
+        new Map<string, LaunchedSessionContext>()
+      );
 
       return LaptopOrchestratorPort.of({
         findExistingPrByClientRequestId: (repo, clientRequestId) =>
@@ -276,29 +344,65 @@ export function laptopOrchestratorFromHarnessLayer(
               title: buildSessionTitle(request.job, correlationTag),
             });
             yield* Ref.update(
-              launchedModels,
+              launchedSessions,
               (current) =>
-                new Map([...current, [result.threadRef, request.model]])
+                new Map([
+                  ...current,
+                  [
+                    result.threadRef,
+                    { job: request.job, model: request.model },
+                  ],
+                ])
             );
             return result;
           }),
         readThreadOutcome: (threadRef) =>
           Effect.gen(function* () {
-            const model = yield* Ref.modify(launchedModels, (current) => {
-              const existing = current.get(threadRef);
-              const next = new Map(current);
-              next.delete(threadRef);
-              return [
-                existing ?? {
-                  family: "unknown",
-                  model: "unknown",
-                  options: {},
-                  provider: harness.name,
-                },
-                next,
-              ] as const;
-            });
-            return yield* harness.waitForSessionOutcome(threadRef, model);
+            const sessionContext = yield* Ref.modify(
+              launchedSessions,
+              (current) => {
+                const existing = current.get(threadRef);
+                const next = new Map(current);
+                next.delete(threadRef);
+                return [existing ?? null, next] as const;
+              }
+            );
+            const model: ModelCandidate = sessionContext?.model ?? {
+              family: "unknown",
+              model: "unknown",
+              options: {},
+              provider: harness.name,
+            };
+            const job = sessionContext?.job;
+            const outcome = yield* harness.waitForSessionOutcome(
+              threadRef,
+              model,
+              job
+            );
+            if (
+              job !== undefined &&
+              job.kind !== "review" &&
+              (outcome.outcome === "done" || outcome.outcome === "pr_opened") &&
+              (outcome.headSha === null || outcome.refNumber === null)
+            ) {
+              const matchedPr =
+                yield* prInspector.findExistingPrByClientRequestId(
+                  job.repo,
+                  job.clientRequestId
+                );
+              if (
+                matchedPr !== null &&
+                matchedPr.isExternalContributor !== true
+              ) {
+                return {
+                  headSha: matchedPr.headSha,
+                  outcome: "pr_opened",
+                  refNumber: matchedPr.number,
+                  summary: outcome.summary,
+                };
+              }
+            }
+            return outcome;
           }),
         verifyPullRequestIsInternal: (repo, refNumber) =>
           prInspector.verifyPullRequestIsInternal(repo, refNumber),

@@ -185,14 +185,38 @@ function buildBlockedExternalReportInput(job: ClaimedJob): JobsReportInput {
 }
 
 function buildJobPrompt(job: ClaimedJob): string {
+  if (job.kind === "review") {
+    return [
+      `Repository: ${job.repo}`,
+      `Review PR #${String(job.refNumber ?? 0)} (job: ${job.id}, headSha: ${job.headSha ?? "unknown"}, round: ${String(job.round)})`,
+      `ClientRequestId: ${job.clientRequestId}`,
+      `Summary: ${job.summary ?? "Review pull request."}`,
+      "Instructions:",
+      "- Perform a strictly read-only code review using GitHub CLI metadata and diffs (`gh pr view`, `gh pr diff`, `gh pr checks`).",
+      "- NEVER check out, build, or execute external contributor PRs locally.",
+      "- NEVER modify files, commit, push, or merge the PR.",
+      "- End your final response with a standalone line `NESTOR_VERDICT: APPROVED` or `NESTOR_VERDICT: CHANGES_REQUESTED`.",
+    ].join("\n");
+  }
   const targetRef =
     job.refNumber === null ? job.id : `${job.kind} #${String(job.refNumber)}`;
+  const closesLine =
+    job.refNumber !== null && job.kind === "issue"
+      ? `- Include \`Closes #${String(job.refNumber)}\` and \`ClientRequestId: ${job.clientRequestId}\` on separate lines in the PR body.`
+      : `- Include \`ClientRequestId: ${job.clientRequestId}\` in the PR body.`;
   return [
     `Repository: ${job.repo}`,
     `Task: ${targetRef} (id: ${job.id}, round: ${String(job.round)})`,
     `ClientRequestId: ${job.clientRequestId}`,
     `Summary: ${job.summary ?? "Execute maintenance task."}`,
-    "Hard invariant: never check out, build, or execute external contributor PRs locally.",
+    "Instructions:",
+    "- Read the repository AGENTS.md/skills and inspect the issue via `gh issue view` if applicable.",
+    "- Implement the fix with focused tests and run the repository verification suite until green.",
+    "- If changing published packages, add a concise patch `.changeset/*.md` file so the release workflow cuts a release PR after merge.",
+    "- Commit cleanly (zero AI attribution), push your branch, and open a PR targeting `main` via `gh pr create`.",
+    closesLine,
+    "- Do NOT merge the PR; report the PR number and URL when finished.",
+    "- Hard invariant: never check out, build, or execute external contributor PRs locally.",
   ].join("\n");
 }
 
@@ -284,6 +308,26 @@ function reconcileExistingPr(
     );
 }
 
+function resolveCompletedThreadOutcome(
+  jobKind: ClaimedJob["kind"],
+  refNumber: number | null
+): ThreadExecutionOutcome["outcome"] {
+  if (jobKind === "review") {
+    return "blocked";
+  }
+  return refNumber === null ? "done" : "pr_opened";
+}
+
+function resolveReconciledThreadOutcome(
+  job: ClaimedJob,
+  existingThread: ExistingOrchestratorRef
+): ThreadExecutionOutcome["outcome"] {
+  if (existingThread.status !== "completed") {
+    return existingThread.status;
+  }
+  return resolveCompletedThreadOutcome(job.kind, existingThread.refNumber);
+}
+
 function reconcileExistingThread(
   cp: NestorControlPlane["Service"],
   job: ClaimedJob,
@@ -311,8 +355,7 @@ function reconcileExistingThread(
   }
   const settledOutcome: ThreadExecutionOutcome = {
     headSha: existingThread.headSha,
-    outcome:
-      existingThread.status === "completed" ? "done" : existingThread.status,
+    outcome: resolveReconciledThreadOutcome(job, existingThread),
     refNumber: existingThread.refNumber,
     summary:
       existingThread.summary ?? `Reconciled thread ${existingThread.threadRef}`,
