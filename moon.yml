@@ -26,7 +26,7 @@ fileGroups:
 
 tasks:
   verify:
-    description: "Every repository-wide check: formatting, lint, types, Effect diagnostics, decision numbering, and authorship."
+    description: "Every repository-wide check: formatting, lint, types, Effect diagnostics, decision numbering, catalog conformance, builds, and authorship."
     command: "noop"
     deps:
       - "format-check"
@@ -35,6 +35,13 @@ tasks:
       - "effect-diagnostics"
       - "check-decisions"
       - "authorship-check"
+      - "acidcat:catalog-check"
+      - "api:typecheck"
+      - "web:format-check"
+      - "web:lint"
+      - "web:typecheck"
+      - "web:build"
+      - "cli:build"
 
   lint:
     description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."

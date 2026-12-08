@@ -1,0 +1,17 @@
+{
+  "name": "@nestor/nestor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The Nestor domain: maintenance policies, snapshots, job queue contracts, and AcidCat capabilities.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/index.ts",
+    "./contracts": "./src/contracts.ts",
+    "./runtime": "./src/runtime.ts"
+  },
+  "dependencies": {
+    "@acid-cat/core-effect": "catalog:",
+    "effect": "catalog:"
+  }
+}

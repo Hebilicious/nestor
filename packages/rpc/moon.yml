@@ -1,0 +1,16 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "RPC contract"
+  description: "The capnweb RPC interface shared between workers/api and apps/web."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the RPC package."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]

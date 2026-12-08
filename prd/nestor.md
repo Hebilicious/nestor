@@ -95,7 +95,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 
 1. **Worker Endpoint Auth (`/mcp` and `/rpc`)**:
    - **Write/Admin capabilities** (`policy.set`, `sweep.run`, `jobs.claim`, `jobs.report`, `config.set`, `digest.ack`) require a `Bearer` token (stored as an Alchemy secret / Cloudflare Access service token, kept locally in `varlock`).
-   - **Web UI (`/`, read-only `/rpc` queries)** protected behind Cloudflare Access (or the same session token) so nobody on the internet can mutate policies, trigger sweeps, or claim jobs.
+   - **Web UI (`/`, read-only `/rpc` queries, plus authenticated `nestor.digest.ack` over `/rpc`)** protected behind Cloudflare Access (or the same session token) so nobody on the internet can mutate policies, trigger sweeps, acknowledge digests, or claim jobs.
 2. **GitHub Credential (`heb-release` GitHub App)**:
    - Reuse your existing private GitHub App **`heb-release`** (Client ID `Iv23lierXRciGQXCgOuJ`, already installed on all your repos with `contents`, `pull requests`, and `issues` write access per `/home/heb/.agents/AGENTS.md`).
    - The Worker mints short-lived installation tokens from `heb-release` (stored as an Alchemy secret) to label, comment, enable native GitHub auto-merge, and read repo state.
@@ -335,7 +335,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 ### AcidCat Catalog (`packages/nestor/src/capabilities.ts`)
 
 - **Read (`mcp`, `cli`, `web`, `rpc`)**: `nestor.inventory.list`, `nestor.metrics.overview`, `nestor.compliance.audit`, `nestor.digest.get`, `nestor.config.get`.
-- **Write (Authenticated `mcp`, `cli` only — plus `digest.ack` on authenticated `web`)**: `nestor.inventory.sync`, `nestor.policy.set`, `nestor.metrics.collect`, `nestor.sweep.run`, `nestor.jobs.claim`, `nestor.jobs.report`, `nestor.digest.ack`, `nestor.config.set`.
+- **Write (Authenticated `mcp`, `cli` only — plus `digest.ack` on authenticated `web` / `rpc`)**: `nestor.inventory.sync`, `nestor.policy.set`, `nestor.metrics.collect`, `nestor.sweep.run`, `nestor.jobs.claim`, `nestor.jobs.report`, `nestor.digest.ack`, `nestor.config.set`.
 
 ### Minimal Web UI (`apps/web` — Vue 3.6 Vapor + `vize` + `cssforge`)
 

@@ -1,0 +1,16 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "Edge runtime"
+  description: "Cloudflare Worker host bindings for AcidCat /mcp and /rpc."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the edge runtime package."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]

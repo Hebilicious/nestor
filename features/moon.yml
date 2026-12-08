@@ -1,0 +1,25 @@
+language: "typescript"
+layer: "automation"
+
+project:
+  title: "Features"
+  description: "Gherkin feature specifications and adapter integration proofs."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the feature harness and manifests."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+
+  test:
+    description: "Run Gherkin features and adapter proofs."
+    command: "vp"
+    args: ["test", "run"]
+    deps:
+      - target: "cli:build"
+        cacheStrategy: "outputs"
+    inputs: ["**/*", "/packages/*/src/**/*.ts", "/packages/*/package.json"]

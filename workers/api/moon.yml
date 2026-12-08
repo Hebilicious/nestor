@@ -1,0 +1,71 @@
+language: "typescript"
+layer: "application"
+
+project:
+  title: "API Worker"
+  description: "The Alchemy Cloudflare Worker serving the web UI, capnweb /rpc, and MCP /mcp."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+fileGroups:
+  sources:
+    - "src/**/*.ts"
+    - "alchemy.run.ts"
+    - "tsconfig.json"
+    - "package.json"
+    - "/packages/*/src/**/*.ts"
+    - "/packages/*/package.json"
+
+tasks:
+  typecheck:
+    description: "Type-check the Worker and its Alchemy stack."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["@group(sources)", "/tsconfig.base.json"]
+
+  dev:
+    description: "Run the Worker locally in workerd with alchemy dev."
+    command: "alchemy"
+    args: ["dev"]
+    deps:
+      - target: "web:build"
+        cacheStrategy: "outputs"
+    preset: "server"
+
+  plan:
+    description: "Preview Alchemy deployment changes for a stage."
+    command: "alchemy"
+    args: ["plan", "--no-input"]
+    env:
+      NESTOR_STATE: "cloudflare"
+    deps:
+      - target: "web:build"
+        cacheStrategy: "outputs"
+    options:
+      cache: false
+      runInCI: "skip"
+
+  deploy:
+    description: "Deploy the Nestor Worker stack to Cloudflare."
+    command: "alchemy"
+    args: ["deploy", "--yes", "--no-input"]
+    env:
+      NESTOR_STATE: "cloudflare"
+    deps:
+      - "typecheck"
+      - target: "web:build"
+        cacheStrategy: "outputs"
+    options:
+      cache: false
+      runInCI: "skip"
+
+  destroy:
+    description: "Destroy deployed stage resources."
+    command: "alchemy"
+    args: ["destroy", "--yes", "--no-input"]
+    env:
+      NESTOR_STATE: "cloudflare"
+    options:
+      cache: false
+      runInCI: "skip"

@@ -1,0 +1,16 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "Node runtime"
+  description: "Node host services and Vite bundler config for Nestor CLI and laptop adapters."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the Node runtime package."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]

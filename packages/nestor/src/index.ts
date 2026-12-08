@@ -1,0 +1,16 @@
+export {
+  complianceAuditCapability,
+  configGetCapability,
+  configSetCapability,
+  digestAckCapability,
+  digestGetCapability,
+  inventoryListCapability,
+  inventorySyncCapability,
+  jobsClaimCapability,
+  jobsReportCapability,
+  metricsCollectCapability,
+  metricsOverviewCapability,
+  nestorCapabilities,
+  policySetCapability,
+  sweepRunCapability,
+} from "./capabilities.ts";

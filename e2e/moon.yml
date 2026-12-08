@@ -1,0 +1,32 @@
+language: "typescript"
+layer: "automation"
+
+project:
+  title: "Browser evidence"
+  description: "Playwright end-to-end scenarios against the built web UI served by alchemy dev."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the e2e suite."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+
+  test:
+    description: "Run Playwright browser scenarios against the built web UI and Worker."
+    command: "playwright"
+    args: ["test"]
+    deps:
+      - target: "web:build"
+        cacheStrategy: "outputs"
+      - "browser-install"
+    inputs: ["**/*.ts", "playwright.config.ts", "/workers/api/src/**/*.ts", "/workers/api/alchemy.run.ts", "/apps/web/dist/**/*"]
+
+  browser-install:
+    description: "Install Chromium for Playwright."
+    command: "playwright"
+    args: ["install", "chromium"]
+    inputs: ["/pnpm-workspace.yaml"]
