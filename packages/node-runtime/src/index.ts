@@ -7,6 +7,7 @@ import {
 } from "./mcp-client.ts";
 
 export {
+  isAllowedMcpEndpoint,
   mcpEndpointUrl,
   nestorControlPlaneMcpLayer,
   remoteMcpConfigFromEnv,

@@ -84,6 +84,10 @@ export class LaptopOrchestratorPort extends Context.Service<
       ThreadExecutionOutcome,
       OrchestratorAdapterError | QuotaLimitError
     >;
+    readonly verifyPullRequestIsInternal: (
+      repo: string,
+      refNumber: number
+    ) => Effect.Effect<boolean, OrchestratorAdapterError>;
   }
 >()("nestor/LaptopOrchestratorPort") {}
 
@@ -99,6 +103,7 @@ export interface PullCycleOptions {
 export type PullCycleResult =
   | { readonly action: "idle" }
   | { readonly action: "blocked_external_pr"; readonly jobId: string }
+  | { readonly action: "blocked_no_model"; readonly jobId: string }
   | {
       readonly action: "reconciled_existing_pr";
       readonly jobId: string;
@@ -128,6 +133,54 @@ export type PullCycleResult =
 function isExternalMarkerPresent(job: ClaimedJob): boolean {
   const summary = job.summary ?? "";
   return summary.includes("[external-pr]") || summary.includes("cross-repo");
+}
+
+function checkIsExternalPrJob(
+  job: ClaimedJob,
+  adapter: LaptopOrchestratorPort["Service"],
+  override?: (
+    job: ClaimedJob
+  ) => Effect.Effect<boolean, OrchestratorAdapterError>
+): Effect.Effect<boolean, OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    if (isExternalMarkerPresent(job)) {
+      return true;
+    }
+    if (override !== undefined && (yield* override(job))) {
+      return true;
+    }
+    if (
+      (job.kind === "pr" || job.kind === "review") &&
+      job.refNumber !== null
+    ) {
+      const isInternal = yield* adapter.verifyPullRequestIsInternal(
+        job.repo,
+        job.refNumber
+      );
+      return !isInternal;
+    }
+    return false;
+  });
+}
+
+function buildBlockedExternalReportInput(job: ClaimedJob): JobsReportInput {
+  const summary =
+    "Blocked: external contributor PRs must never be checked out or executed locally.";
+  if (job.refNumber === null) {
+    return {
+      claimToken: job.claimToken,
+      id: job.id,
+      outcome: "blocked",
+      summary,
+    };
+  }
+  return {
+    claimToken: job.claimToken,
+    id: job.id,
+    outcome: "blocked",
+    refNumber: job.refNumber,
+    summary,
+  };
 }
 
 function buildJobPrompt(job: ClaimedJob): string {
@@ -284,57 +337,76 @@ function dispatchAndReport(
   model: ModelCandidate
 ): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
   return Effect.gen(function* () {
-    const execution = yield* adapter
+    const launchedResult = yield* adapter
       .launchWorktreeThread({
         clientRequestId: job.clientRequestId,
         job,
         model,
         prompt: buildJobPrompt(job),
       })
-      .pipe(
-        Effect.flatMap((launched) =>
-          adapter.readThreadOutcome(launched.threadRef).pipe(
-            Effect.map((outcome) => ({
-              outcome,
-              threadRef: launched.threadRef,
-            }))
-          )
-        ),
-        Effect.result
-      );
+      .pipe(Effect.result);
 
-    if (Result.isFailure(execution)) {
-      if (Predicate.isTagged(execution.failure, "QuotaLimitError")) {
+    if (Result.isFailure(launchedResult)) {
+      if (Predicate.isTagged(launchedResult.failure, "QuotaLimitError")) {
         const quotaReport = yield* cp.jobsReport({
           claimToken: job.claimToken,
-          exhaustedProvider: execution.failure.provider,
+          exhaustedProvider: launchedResult.failure.provider,
           id: job.id,
           outcome: "quota_limit",
-          summary: `Quota exhausted for ${execution.failure.provider}: ${execution.failure.message}`,
+          summary: `Quota exhausted for ${launchedResult.failure.provider}: ${launchedResult.failure.message}`,
         });
         return {
           action: "quota_limit",
-          exhaustedProvider: execution.failure.provider,
+          exhaustedProvider: launchedResult.failure.provider,
           jobId: job.id,
           nextJobId: quotaReport.nextJobId,
         };
       }
-      return yield* Effect.fail(execution.failure);
+      return yield* Effect.fail(launchedResult.failure);
+    }
+
+    const { threadRef } = launchedResult.success;
+    yield* cp.jobsReport({
+      claimToken: job.claimToken,
+      id: job.id,
+      orchestratorRef: threadRef,
+      outcome: "running",
+      summary: `Launched isolated worktree thread ${threadRef}`,
+    });
+
+    const outcomeResult = yield* adapter
+      .readThreadOutcome(threadRef)
+      .pipe(Effect.result);
+
+    if (Result.isFailure(outcomeResult)) {
+      if (Predicate.isTagged(outcomeResult.failure, "QuotaLimitError")) {
+        const quotaReport = yield* cp.jobsReport({
+          claimToken: job.claimToken,
+          exhaustedProvider: outcomeResult.failure.provider,
+          id: job.id,
+          orchestratorRef: threadRef,
+          outcome: "quota_limit",
+          summary: `Quota exhausted for ${outcomeResult.failure.provider}: ${outcomeResult.failure.message}`,
+        });
+        return {
+          action: "quota_limit",
+          exhaustedProvider: outcomeResult.failure.provider,
+          jobId: job.id,
+          nextJobId: quotaReport.nextJobId,
+        };
+      }
+      return yield* Effect.fail(outcomeResult.failure);
     }
 
     const finalReport = yield* cp.jobsReport(
-      buildOutcomeReportInput(
-        job,
-        execution.success.threadRef,
-        execution.success.outcome
-      )
+      buildOutcomeReportInput(job, threadRef, outcomeResult.success)
     );
     return {
       action: "dispatched",
       jobId: job.id,
       nextJobId: finalReport.nextJobId,
-      outcome: execution.success.outcome.outcome,
-      threadRef: execution.success.threadRef,
+      outcome: outcomeResult.success.outcome,
+      threadRef,
     };
   });
 }
@@ -380,18 +452,13 @@ export function runPullCycle(
       return { action: "idle" };
     }
 
-    const isExternalPr =
-      options.isExternalContributorPr === undefined
-        ? isExternalMarkerPresent(job)
-        : yield* options.isExternalContributorPr(job);
+    const isExternalPr = yield* checkIsExternalPrJob(
+      job,
+      adapter,
+      options.isExternalContributorPr
+    );
     if (isExternalPr) {
-      yield* cp.jobsReport({
-        claimToken: job.claimToken,
-        id: job.id,
-        outcome: "blocked",
-        summary:
-          "Blocked: external contributor PRs must never be checked out or executed locally.",
-      });
+      yield* cp.jobsReport(buildBlockedExternalReportInput(job));
       return { action: "blocked_external_pr", jobId: job.id };
     }
 
@@ -418,7 +485,7 @@ export function runPullCycle(
         outcome: "blocked",
         summary: "Blocked: Worker returned no eligible model candidate.",
       });
-      return { action: "blocked_external_pr", jobId: job.id };
+      return { action: "blocked_no_model", jobId: job.id };
     }
 
     return yield* dispatchAndReport(cp, adapter, job, model);

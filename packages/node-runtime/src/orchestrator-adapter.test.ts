@@ -20,6 +20,7 @@ import { Effect, Layer, Predicate, Result } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import {
+  isAllowedMcpEndpoint,
   nestorControlPlaneMcpLayer,
   remoteMcpConfigFromEnv,
 } from "./mcp-client.ts";
@@ -185,9 +186,43 @@ function makeAuthenticatedMcpClient(
 }
 
 testEffect(
-  "authenticated remote /mcp layer executes jobs.claim and jobs.report and rejects unauthenticated requests with 401",
+  "authenticated remote /mcp layer executes jobs.claim/report, enforces HTTPS for remote endpoints, and rejects 401",
   () =>
     Effect.gen(function* () {
+      assert.equal(
+        isAllowedMcpEndpoint("https://nestor.example.com/mcp"),
+        true
+      );
+      assert.equal(isAllowedMcpEndpoint("http://localhost:1337/mcp"), true);
+      assert.equal(isAllowedMcpEndpoint("http://127.0.0.1:8787/mcp"), true);
+      assert.equal(
+        isAllowedMcpEndpoint("http://nestor.example.com/mcp"),
+        false
+      );
+      assert.equal(
+        remoteMcpConfigFromEnv({
+          NESTOR_BEARER_TOKEN: "secret",
+          NESTOR_URL: "http://nestor.example.com",
+        }),
+        null
+      );
+
+      let insecureFetchCalls = 0;
+      const insecureLayer = nestorControlPlaneMcpLayer({
+        bearerToken: "secret",
+        endpoint: "http://nestor.example.com",
+        fetch: async () => {
+          insecureFetchCalls += 1;
+          return await Promise.resolve(new Response("ok", { status: 200 }));
+        },
+      });
+      const insecureResult = yield* Effect.gen(function* () {
+        const cp = yield* NestorControlPlane;
+        return yield* cp.jobsClaim({ orchestrator: "t3" });
+      }).pipe(Effect.provide(insecureLayer), Effect.result);
+      assert.ok(Result.isFailure(insecureResult));
+      assert.equal(insecureFetchCalls, 0);
+
       const job = makeClaimedJob();
       const mock = createMockMcpControlPlane({ job });
       const mcpLayer = makeAuthenticatedMcpClient(
@@ -240,7 +275,7 @@ testEffect(
 );
 
 testEffect(
-  "lost-reply reconciliation finds an existing PR or thread by clientRequestId instead of spawning a duplicate worktree",
+  "lost-reply reconciliation looks up existing PR or thread by exact clientRequestId instead of spawning a duplicate worktree",
   () =>
     Effect.gen(function* () {
       const job = makeClaimedJob();
@@ -250,6 +285,8 @@ testEffect(
         mock.layer
       );
       let launchCalls = 0;
+      const seenPrLookups: { readonly repo: string; readonly reqId: string }[] =
+        [];
 
       const existingPr: ExistingPullRequestRef = {
         headSha: "sha-reconciled-pr",
@@ -261,7 +298,11 @@ testEffect(
       const adapterLayer = Layer.succeed(
         LaptopOrchestratorPort,
         LaptopOrchestratorPort.of({
-          findExistingPrByClientRequestId: () => Effect.succeed(existingPr),
+          findExistingPrByClientRequestId: (repo, reqId) =>
+            Effect.sync(() => {
+              seenPrLookups.push({ repo, reqId });
+              return reqId === job.clientRequestId ? existingPr : null;
+            }),
           findExistingThreadByClientRequestId: () => Effect.succeed(null),
           launchWorktreeThread: () =>
             Effect.sync(() => {
@@ -269,6 +310,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
 
@@ -277,6 +319,9 @@ testEffect(
       );
 
       assert.equal(launchCalls, 0);
+      assert.deepEqual(seenPrLookups, [
+        { repo: "Hebilicious/gommage", reqId: job.clientRequestId },
+      ]);
       assert.equal(cycle.action, "reconciled_existing_pr");
       if (cycle.action === "reconciled_existing_pr") {
         assert.equal(cycle.refNumber, 21);
@@ -294,6 +339,7 @@ testEffect(
         mock2.layer
       );
       let launchCalls2 = 0;
+      const seenThreadLookups: string[] = [];
       const existingThread: ExistingOrchestratorRef = {
         headSha: null,
         refNumber: null,
@@ -305,36 +351,47 @@ testEffect(
         LaptopOrchestratorPort,
         LaptopOrchestratorPort.of({
           findExistingPrByClientRequestId: () => Effect.succeed(null),
-          findExistingThreadByClientRequestId: () =>
-            Effect.succeed(existingThread),
+          findExistingThreadByClientRequestId: (reqId) =>
+            Effect.sync(() => {
+              seenThreadLookups.push(reqId);
+              return reqId === "req-existing-thread" ? existingThread : null;
+            }),
           launchWorktreeThread: () =>
             Effect.sync(() => {
               launchCalls2 += 1;
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
       const cycle2 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
         Effect.provide(Layer.mergeAll(mcpLayer2, adapterLayer2))
       );
       assert.equal(launchCalls2, 0);
+      assert.deepEqual(seenThreadLookups, ["req-existing-thread"]);
       assert.equal(cycle2.action, "reconciled_existing_thread");
     })
 );
 
 testEffect(
-  "refuses local worktree checkout for external contributor PRs and reports quota limits cleanly",
+  "enforces structural external-PR block (without relying on summary text), distinguishes blocked_no_model, and reports quota_limit",
   () =>
     Effect.gen(function* () {
-      const externalJob = makeClaimedJob({
+      const unmarkedExternalJob = makeClaimedJob({
         id: "job-external-pr",
         kind: "pr",
         refNumber: 99,
-        summary: "[external-pr] Outside contributor PR",
+        summary: "Fix typo in README",
       });
-      const mockExternal = createMockMcpControlPlane({ job: externalJob });
+      const mockExternal = createMockMcpControlPlane({
+        job: unmarkedExternalJob,
+      });
       let externalLaunches = 0;
+      const verifiedPrs: {
+        readonly repo: string;
+        readonly refNumber: number;
+      }[] = [];
       const externalAdapter = Layer.succeed(
         LaptopOrchestratorPort,
         LaptopOrchestratorPort.of({
@@ -346,6 +403,11 @@ testEffect(
               return { threadRef: "forbidden" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: (repo, refNumber) =>
+            Effect.sync(() => {
+              verifiedPrs.push({ refNumber, repo });
+              return false;
+            }),
         })
       );
 
@@ -355,8 +417,34 @@ testEffect(
         Effect.provide(Layer.mergeAll(mockExternal.layer, externalAdapter))
       );
       assert.equal(externalLaunches, 0);
+      assert.deepEqual(verifiedPrs, [
+        { refNumber: 99, repo: "Hebilicious/gommage" },
+      ]);
       assert.equal(blockedCycle.action, "blocked_external_pr");
       assert.equal(mockExternal.reports[0]?.outcome, "blocked");
+      assert.equal(mockExternal.reports[0]?.refNumber, 99);
+
+      const noModelJob = makeClaimedJob({
+        assignedModel: null,
+        id: "job-no-model",
+      });
+      const mockNoModel = createMockMcpControlPlane({ job: noModelJob });
+      const noModelAdapter = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () => Effect.succeed(null),
+          launchWorktreeThread: () => Effect.die("unexpected launch"),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const noModelCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(Layer.mergeAll(mockNoModel.layer, noModelAdapter))
+      );
+      assert.equal(noModelCycle.action, "blocked_no_model");
 
       const quotaJob = makeClaimedJob({ id: "job-quota-1" });
       const mockQuota = createMockMcpControlPlane({ job: quotaJob });
@@ -373,6 +461,7 @@ testEffect(
               })
             ),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
 

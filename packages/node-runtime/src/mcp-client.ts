@@ -69,6 +69,26 @@ export function mcpEndpointUrl(endpoint: string): string {
   return trimmed.endsWith("/mcp") ? trimmed : `${trimmed}/mcp`;
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+/**
+ * Enforce HTTPS for remote MCP endpoints; allow plaintext HTTP only for local loopback dev/test.
+ */
+export function isAllowedMcpEndpoint(endpoint: string): boolean {
+  try {
+    const parsed = new URL(endpoint);
+    if (parsed.protocol === "https:") {
+      return parsed.hostname.length > 0;
+    }
+    if (parsed.protocol === "http:") {
+      return LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase());
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function remoteMcpConfigFromEnv(
   env: Record<string, string | undefined>
 ): RemoteMcpConfig | null {
@@ -82,9 +102,13 @@ export function remoteMcpConfigFromEnv(
   ) {
     return null;
   }
+  const normalized = mcpEndpointUrl(endpoint);
+  if (!isAllowedMcpEndpoint(normalized)) {
+    return null;
+  }
   return {
     bearerToken,
-    endpoint: mcpEndpointUrl(endpoint),
+    endpoint: normalized,
   };
 }
 
@@ -135,6 +159,7 @@ const decodeKnownNestorErrorText = Schema.decodeUnknownOption(
   Schema.fromJsonString(KnownNestorErrorSchema)
 );
 
+// Note: assumes synchronous single-response SSE payloads produced by AcidCat MCP endpoints.
 function extractSseDataLine(bodyText: string): string {
   const lines = bodyText.split(/\r?\n/u);
   let lastData = "";
@@ -256,6 +281,13 @@ function invokeMcpTool<Value>(
 ): Effect.Effect<Value, NestorError> {
   const fetchFn = options.fetch ?? globalThis.fetch;
   const endpoint = mcpEndpointUrl(options.endpoint);
+  if (!isAllowedMcpEndpoint(endpoint)) {
+    return Effect.fail(
+      NestorStorageErrorSchema.make({
+        reason: `Refusing insecure non-HTTPS MCP endpoint for ${capabilityId}.`,
+      })
+    );
+  }
 
   return Effect.tryPromise({
     catch: (cause) =>
@@ -288,8 +320,7 @@ function invokeMcpTool<Value>(
         method: "POST",
       });
       if (!response.ok) {
-        const errSnippet = await response.text().catch(() => "");
-        return { bodyText: errSnippet, httpStatus: response.status };
+        return { bodyText: "", httpStatus: response.status };
       }
       const bodyText = await readMcpResponseText(response);
       return { bodyText, httpStatus: response.status };
@@ -297,10 +328,9 @@ function invokeMcpTool<Value>(
   }).pipe(
     Effect.flatMap(({ bodyText, httpStatus }) => {
       if (httpStatus < 200 || httpStatus >= 300) {
-        const suffix = bodyText.length > 0 ? `: ${bodyText.slice(0, 200)}` : "";
         return Effect.fail(
           NestorStorageErrorSchema.make({
-            reason: `MCP endpoint returned HTTP ${String(httpStatus)} for ${capabilityId}${suffix}`,
+            reason: `MCP endpoint returned HTTP ${String(httpStatus)} for ${capabilityId}.`,
           })
         );
       }
