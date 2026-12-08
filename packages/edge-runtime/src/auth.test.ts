@@ -293,9 +293,10 @@ testEffect(
       );
       assert.equal(wrongSignerOutcome.authenticated, false);
 
-      const lastChar = validJwt.at(-1) ?? "a";
-      const mutatedLast = lastChar === "a" ? "b" : "a";
-      const tamperedJwt = `${validJwt.slice(0, -1)}${mutatedLast}`;
+      const sigStart = validJwt.lastIndexOf(".") + 1;
+      const sigFirstChar = validJwt.at(sigStart) ?? "A";
+      const mutatedSigFirstChar = sigFirstChar === "A" ? "B" : "A";
+      const tamperedJwt = `${validJwt.slice(0, sigStart)}${mutatedSigFirstChar}${validJwt.slice(sigStart + 1)}`;
       const tamperedOutcome = yield* Effect.promise(
         async () =>
           await authorizeWorkerRequest(
