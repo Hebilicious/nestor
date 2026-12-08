@@ -527,7 +527,11 @@ const server = createServer((req, res) => {
   });
 });
 
-server.listen(port, "127.0.0.1");
+server.listen(port, "127.0.0.1", () => {
+  process.stdout.write(
+    `Nestor mocked Web UI running at http://127.0.0.1:${String(port)}\n`
+  );
+});
 
 function shutdown(): void {
   server.close(() => {
