@@ -7,11 +7,16 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
-    "./bundle": "./src/bundle.ts"
+    "./bundle": "./src/bundle.ts",
+    "./mcp-client": "./src/mcp-client.ts",
+    "./orchestrator-adapter": "./src/orchestrator-adapter.ts"
   },
   "dependencies": {
     "@nestor/acidcat": "workspace:*",
     "effect": "catalog:",
     "vite-plus": "catalog:"
+  },
+  "devDependencies": {
+    "@nestor/edge-runtime": "workspace:*"
   }
 }

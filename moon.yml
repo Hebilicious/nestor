@@ -46,6 +46,7 @@ tasks:
       - "nestor:model-check"
       - "nestor:test"
       - "edge-runtime:test"
+      - "node-runtime:test"
       - "api:test"
       - "features:typecheck"
       - "features:test"
