@@ -4,6 +4,21 @@ import type { AcidCatServices } from "@nestor/acidcat";
 import { unconfiguredControlPlaneLayer } from "@nestor/acidcat/nestor";
 import { nestorRpcResponse } from "@nestor/rpc/server";
 
+export {
+  authorizeWorkerRequest,
+  unauthorizedResponse,
+  workerAuthConfigFromEnv,
+} from "./auth.ts";
+export { webCryptoGitHubJwtSignerLayer } from "./github-jwt.ts";
+export type {
+  AuthFailure,
+  AuthOptions,
+  AuthOutcome,
+  AuthSuccess,
+  JwkKeyEntry,
+  WorkerAuthConfig,
+} from "./auth.ts";
+
 export const MCP_HTTP_PATH = "/mcp";
 
 export interface McpServerIdentity {

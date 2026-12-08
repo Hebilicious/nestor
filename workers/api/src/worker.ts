@@ -57,9 +57,12 @@ export default Api.make(
       fetch: Effect.gen(function* () {
         const request = yield* Cloudflare.Request;
         const env = yield* Cloudflare.Workers.WorkerEnvironment;
-        const { serveRequest } = yield* routes;
+        const { serveRequest, workerAuthConfigFromEnv } = yield* routes;
         const response = yield* Effect.promise(
-          async () => await serveRequest(request, assetsBinding(env))
+          async () =>
+            await serveRequest(request, assetsBinding(env), {
+              auth: workerAuthConfigFromEnv(env),
+            })
         );
         return HttpServerResponse.fromWeb(response);
       }),

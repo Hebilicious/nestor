@@ -1,0 +1,387 @@
+import { Predicate, Schema } from "effect";
+
+export interface JwkKeyEntry {
+  readonly alg?: string;
+  readonly crv?: string;
+  readonly e?: string;
+  readonly kid?: string;
+  readonly kty: string;
+  readonly n?: string;
+  readonly use?: string;
+  readonly x?: string;
+  readonly y?: string;
+}
+
+export interface WorkerAuthConfig {
+  readonly accessAudience?: string;
+  readonly accessTeamDomain?: string;
+  readonly bearerToken?: string;
+}
+
+export interface AuthOptions {
+  readonly fetchJwks?: (url: string) => Response | Promise<Response>;
+  readonly nowEpochSeconds?: () => number;
+}
+
+export interface AuthSuccess {
+  readonly authenticated: true;
+  readonly method: "bearer" | "cloudflare-access";
+  readonly subject: string;
+}
+
+export interface AuthFailure {
+  readonly authenticated: false;
+  readonly response: Response;
+}
+
+export type AuthOutcome = AuthSuccess | AuthFailure;
+
+const JwtHeaderSchema = Schema.Struct({
+  alg: Schema.String,
+  kid: Schema.String,
+});
+
+const JwtPayloadSchema = Schema.Struct({
+  aud: Schema.Union([Schema.String, Schema.Array(Schema.String)]),
+  email: Schema.optionalKey(Schema.String),
+  exp: Schema.Number,
+  iss: Schema.String,
+  nbf: Schema.optionalKey(Schema.Number),
+  sub: Schema.optionalKey(Schema.String),
+});
+
+const JwkKeyEntrySchema = Schema.Struct({
+  alg: Schema.optionalKey(Schema.String),
+  crv: Schema.optionalKey(Schema.String),
+  e: Schema.optionalKey(Schema.String),
+  kid: Schema.optionalKey(Schema.String),
+  kty: Schema.String,
+  n: Schema.optionalKey(Schema.String),
+  use: Schema.optionalKey(Schema.String),
+  x: Schema.optionalKey(Schema.String),
+  y: Schema.optionalKey(Schema.String),
+});
+
+const JwksResponseSchema = Schema.Struct({
+  keys: Schema.Array(JwkKeyEntrySchema),
+});
+
+const JsonJwtHeaderSchema = Schema.fromJsonString(JwtHeaderSchema);
+const JsonJwtPayloadSchema = Schema.fromJsonString(JwtPayloadSchema);
+
+// BOUNDARY: Decode JWT header JSON string into typed RSA header fields.
+const decodeJwtHeader = Schema.decodeUnknownSync(JsonJwtHeaderSchema);
+// BOUNDARY: Decode JWT payload JSON string into typed Access claims.
+const decodeJwtPayload = Schema.decodeUnknownSync(JsonJwtPayloadSchema);
+// BOUNDARY: Decode Cloudflare Access JWKS JSON response.
+const decodeJwksResponse = Schema.decodeUnknownSync(JwksResponseSchema);
+
+const BEARER_SCHEME = "bearer";
+const ACCESS_HEADER = "Cf-Access-Jwt-Assertion";
+const ACCESS_COOKIE = "CF_Authorization";
+
+const encoder = new TextEncoder();
+
+export function unauthorizedResponse(): Response {
+  return new Response("Unauthorized", {
+    headers: {
+      "Cache-Control": "no-store",
+      "WWW-Authenticate": 'Bearer realm="nestor"',
+    },
+    status: 401,
+  });
+}
+
+interface MutableWorkerAuthConfig {
+  accessAudience?: string;
+  accessTeamDomain?: string;
+  bearerToken?: string;
+}
+
+// BOUNDARY: Extract optional string secrets from untyped Worker env bindings.
+export function workerAuthConfigFromEnv(env: unknown): WorkerAuthConfig {
+  const result: MutableWorkerAuthConfig = {};
+  if (
+    Predicate.hasProperty(env, "NESTOR_BEARER_TOKEN") &&
+    Predicate.isString(env.NESTOR_BEARER_TOKEN)
+  ) {
+    result.bearerToken = env.NESTOR_BEARER_TOKEN;
+  }
+  if (
+    Predicate.hasProperty(env, "NESTOR_ACCESS_AUD") &&
+    Predicate.isString(env.NESTOR_ACCESS_AUD)
+  ) {
+    result.accessAudience = env.NESTOR_ACCESS_AUD;
+  }
+  if (
+    Predicate.hasProperty(env, "NESTOR_ACCESS_TEAM_DOMAIN") &&
+    Predicate.isString(env.NESTOR_ACCESS_TEAM_DOMAIN)
+  ) {
+    result.accessTeamDomain = env.NESTOR_ACCESS_TEAM_DOMAIN;
+  }
+  return result;
+}
+
+function extractBearerToken(authorization: string | null): string | null {
+  if (authorization === null) {
+    return null;
+  }
+  const spaceIndex = authorization.indexOf(" ");
+  if (spaceIndex <= 0) {
+    return null;
+  }
+  const scheme = authorization.slice(0, spaceIndex).toLowerCase();
+  if (scheme !== BEARER_SCHEME) {
+    return null;
+  }
+  const token = authorization.slice(spaceIndex + 1).trim();
+  return token.length > 0 ? token : null;
+}
+
+async function constantTimeEqual(
+  candidate: string,
+  expected: string
+): Promise<boolean> {
+  const [leftDigest, rightDigest] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(candidate)),
+    crypto.subtle.digest("SHA-256", encoder.encode(expected)),
+  ]);
+  const left = new Uint8Array(leftDigest);
+  const right = new Uint8Array(rightDigest);
+  let mismatches = candidate.length === expected.length ? 0 : 1;
+  for (const [index, leftByte] of left.entries()) {
+    mismatches += leftByte === right[index] ? 0 : 1;
+  }
+  return mismatches === 0;
+}
+
+function decodeBase64UrlBytes(segment: string): Uint8Array<ArrayBuffer> {
+  const normalized = segment.replaceAll("-", "+").replaceAll("_", "/");
+  const paddingLength = (4 - (normalized.length % 4)) % 4;
+  const padded = `${normalized}${"=".repeat(paddingLength)}`;
+  const raw = atob(padded);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i += 1) {
+    bytes[i] = raw.codePointAt(i) ?? 0;
+  }
+  return bytes;
+}
+
+function decodeBase64UrlText(segment: string): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(
+    decodeBase64UrlBytes(segment)
+  );
+}
+
+function extractAccessJwt(request: Request): string | null {
+  const headerToken = request.headers.get(ACCESS_HEADER);
+  if (headerToken !== null && headerToken.trim().length > 0) {
+    return headerToken.trim();
+  }
+  const cookieHeader = request.headers.get("Cookie");
+  if (cookieHeader === null) {
+    return null;
+  }
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${ACCESS_COOKIE}=`)) {
+      const value = trimmed.slice(ACCESS_COOKIE.length + 1).trim();
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
+
+function normalizeIssuerUrl(teamDomain: string): string {
+  const trimmed = teamDomain.trim().replace(/\/+$/u, "");
+  if (trimmed.startsWith("https://")) {
+    return trimmed;
+  }
+  return `https://${trimmed}`;
+}
+
+function audienceMatches(
+  claim: string | readonly string[],
+  expected: string
+): boolean {
+  if (Array.isArray(claim)) {
+    return claim.includes(expected);
+  }
+  return claim === expected;
+}
+
+interface ParsedAccessToken {
+  readonly kid: string;
+  readonly signingInput: string;
+  readonly signatureBytes: Uint8Array<ArrayBuffer>;
+  readonly subject: string;
+}
+
+function parseAndValidateAccessClaims(
+  token: string,
+  expectedIssuer: string,
+  expectedAudience: string,
+  nowSeconds: number
+): ParsedAccessToken | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) {
+    return null;
+  }
+  const [headerPart, payloadPart, signaturePart] = parts;
+  if (
+    headerPart === undefined ||
+    payloadPart === undefined ||
+    signaturePart === undefined
+  ) {
+    return null;
+  }
+  const header = decodeJwtHeader(decodeBase64UrlText(headerPart));
+  if (header.alg !== "RS256") {
+    return null;
+  }
+  const payload = decodeJwtPayload(decodeBase64UrlText(payloadPart));
+  if (
+    payload.iss !== expectedIssuer ||
+    !audienceMatches(payload.aud, expectedAudience)
+  ) {
+    return null;
+  }
+  if (payload.exp <= nowSeconds) {
+    return null;
+  }
+  if (payload.nbf !== undefined && payload.nbf > nowSeconds) {
+    return null;
+  }
+  return {
+    kid: header.kid,
+    signatureBytes: decodeBase64UrlBytes(signaturePart),
+    signingInput: `${headerPart}.${payloadPart}`,
+    subject: payload.email ?? payload.sub ?? "cloudflare-access",
+  };
+}
+
+function buildRsaPublicJwk(entry: JwkKeyEntry): JsonWebKey {
+  const jwk: JsonWebKey = { kty: entry.kty };
+  if (entry.e !== undefined) {
+    jwk.e = entry.e;
+  }
+  if (entry.n !== undefined) {
+    jwk.n = entry.n;
+  }
+  return jwk;
+}
+
+async function verifyAccessSignature(
+  parsed: ParsedAccessToken,
+  expectedIssuer: string,
+  options: AuthOptions
+): Promise<boolean> {
+  const fetcher = options.fetchJwks ?? fetch;
+  const jwksResponse = await fetcher(`${expectedIssuer}/cdn-cgi/access/certs`);
+  if (!jwksResponse.ok) {
+    return false;
+  }
+  // BOUNDARY: Parse remote JWKS JSON via Schema before reading key entries.
+  const jwksJson: unknown = await jwksResponse.json();
+  const jwks = decodeJwksResponse(jwksJson);
+  const matchingKey = jwks.keys.find(
+    (entry) => entry.kid === parsed.kid && entry.kty === "RSA"
+  );
+  if (matchingKey === undefined) {
+    return false;
+  }
+  const cryptoKey = await crypto.subtle.importKey(
+    "jwk",
+    buildRsaPublicJwk(matchingKey),
+    { hash: "SHA-256", name: "RSASSA-PKCS1-v1_5" },
+    false,
+    ["verify"]
+  );
+  return await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    cryptoKey,
+    parsed.signatureBytes,
+    encoder.encode(parsed.signingInput)
+  );
+}
+
+async function verifyCloudflareAccessJwt(
+  token: string,
+  config: WorkerAuthConfig,
+  options: AuthOptions
+): Promise<AuthSuccess | null> {
+  if (
+    config.accessAudience === undefined ||
+    config.accessAudience.length === 0 ||
+    config.accessTeamDomain === undefined ||
+    config.accessTeamDomain.length === 0
+  ) {
+    return null;
+  }
+  const expectedIssuer = normalizeIssuerUrl(config.accessTeamDomain);
+  const nowSeconds =
+    options.nowEpochSeconds?.() ?? Math.floor(Date.now() / 1000);
+  try {
+    const parsed = parseAndValidateAccessClaims(
+      token,
+      expectedIssuer,
+      config.accessAudience,
+      nowSeconds
+    );
+    if (parsed === null) {
+      return null;
+    }
+    const verified = await verifyAccessSignature(
+      parsed,
+      expectedIssuer,
+      options
+    );
+    if (!verified) {
+      return null;
+    }
+    return {
+      authenticated: true,
+      method: "cloudflare-access",
+      subject: parsed.subject,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function authorizeWorkerRequest(
+  request: Request,
+  config: WorkerAuthConfig,
+  options: AuthOptions = {}
+): Promise<AuthOutcome> {
+  const bearerCandidate = extractBearerToken(
+    request.headers.get("Authorization")
+  );
+  if (
+    bearerCandidate !== null &&
+    config.bearerToken !== undefined &&
+    config.bearerToken.length > 0 &&
+    (await constantTimeEqual(bearerCandidate, config.bearerToken))
+  ) {
+    return {
+      authenticated: true,
+      method: "bearer",
+      subject: "bearer-token",
+    };
+  }
+  const accessJwt = extractAccessJwt(request);
+  if (accessJwt !== null) {
+    const verified = await verifyCloudflareAccessJwt(
+      accessJwt,
+      config,
+      options
+    );
+    if (verified !== null) {
+      return verified;
+    }
+  }
+  return {
+    authenticated: false,
+    response: unauthorizedResponse(),
+  };
+}

@@ -1,0 +1,437 @@
+import assert from "node:assert/strict";
+import {
+  createPrivateKey,
+  createVerify,
+  generateKeyPairSync,
+  sign,
+} from "node:crypto";
+
+import { Effect, Exit, Layer, Predicate, Schema } from "effect";
+import { HttpClient, HttpClientResponse } from "effect/http";
+import type { HttpClientRequest } from "effect/http";
+
+import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { NestorUpstreamErrorSchema } from "./contracts.ts";
+import { mintGitHubAppJwt } from "./github-auth.ts";
+import {
+  GitHubAppJwtSigner,
+  GitHubClient,
+  githubClientLayer,
+} from "./github.ts";
+
+const nodeJwtSignerLayer = Layer.succeed(
+  GitHubAppJwtSigner,
+  GitHubAppJwtSigner.of({
+    signRs256: (pkcs8Der, signingInput) =>
+      Effect.try({
+        catch: (cause) =>
+          NestorUpstreamErrorSchema.make({
+            message: cause instanceof Error ? cause.message : String(cause),
+            service: "github",
+            status: 500,
+          }),
+        try: () => {
+          const privateKey = createPrivateKey({
+            format: "der",
+            key: Buffer.from(pkcs8Der),
+            type: "pkcs8",
+          });
+          return new Uint8Array(
+            sign("RSA-SHA256", Buffer.from(signingInput), privateKey)
+          );
+        },
+      }),
+  })
+);
+
+const CapturedGraphQlSchema = Schema.Struct({
+  query: Schema.String,
+  variables: Schema.Record(Schema.String, Schema.Json),
+});
+
+// BOUNDARY: Decode outgoing mock GraphQL request bodies for assertions.
+const decodeCapturedGraphQl = Schema.decodeUnknownSync(CapturedGraphQlSchema);
+
+const textDecoder = new TextDecoder();
+
+function decodeBase64UrlToBuffer(segment: string): Buffer {
+  const normalized = segment.replaceAll("-", "+").replaceAll("_", "/");
+  const paddingLength = (4 - (normalized.length % 4)) % 4;
+  return Buffer.from(`${normalized}${"=".repeat(paddingLength)}`, "base64");
+}
+
+function requestBodyText(request: HttpClientRequest.HttpClientRequest): string {
+  if (Predicate.isTagged(request.body, "Uint8Array")) {
+    return textDecoder.decode(request.body.body);
+  }
+  return "";
+}
+
+testEffect(
+  "mints verifiable RS256 GitHub App JWTs for both PKCS#8 and PKCS#1 PEMs",
+  () =>
+    Effect.gen(function* () {
+      const pkcs8Pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+      const pkcs1Pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs1" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      const jwtPkcs8 = yield* mintGitHubAppJwt({
+        appId: "12345",
+        nowMillis: 1_700_000_000_000,
+        privateKeyPem: pkcs8Pair.privateKey,
+      }).pipe(Effect.provide(nodeJwtSignerLayer));
+      const jwtPkcs1 = yield* mintGitHubAppJwt({
+        appId: "67890",
+        nowMillis: 1_700_000_000_000,
+        privateKeyPem: pkcs1Pair.privateKey,
+      }).pipe(Effect.provide(nodeJwtSignerLayer));
+
+      for (const entry of [
+        { jwt: jwtPkcs8, publicKey: pkcs8Pair.publicKey },
+        { jwt: jwtPkcs1, publicKey: pkcs1Pair.publicKey },
+      ]) {
+        const parts = entry.jwt.split(".");
+        assert.equal(parts.length, 3);
+        const [h, p, s] = parts;
+        assert.ok(h !== undefined && p !== undefined && s !== undefined);
+        const verifier = createVerify("RSA-SHA256");
+        verifier.update(`${h}.${p}`);
+        verifier.end();
+        assert.equal(
+          verifier.verify(entry.publicKey, decodeBase64UrlToBuffer(s)),
+          true
+        );
+      }
+    })
+);
+
+testEffect(
+  "caches installation tokens, decodes batched GraphQL snapshots, and binds SQUASH expectedHeadOid on auto-merge",
+  () =>
+    Effect.gen(function* () {
+      const keyPair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs1" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      let tokenRequests = 0;
+      const recordedCalls: {
+        readonly body: string;
+        readonly url: string;
+      }[] = [];
+
+      const mockHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            const body = requestBodyText(request);
+            recordedCalls.push({ body, url: request.url });
+
+            if (request.url.endsWith("/app/installations/99/access_tokens")) {
+              tokenRequests += 1;
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    expires_at: "2099-01-01T00:00:00Z",
+                    token: "ghs_test_install_token",
+                  },
+                  { status: 201 }
+                )
+              );
+            }
+
+            if (request.url.endsWith("/graphql")) {
+              const payload = decodeCapturedGraphQl(JSON.parse(body));
+              if (payload.query.includes("enablePullRequestAutoMerge")) {
+                return HttpClientResponse.fromWeb(
+                  request,
+                  Response.json(
+                    {
+                      data: {
+                        enablePullRequestAutoMerge: {
+                          pullRequest: {
+                            autoMergeRequest: {
+                              enabledAt: "2026-12-08T00:00:00Z",
+                              mergeMethod: "SQUASH",
+                            },
+                            id: "PR_node_1",
+                            number: 42,
+                          },
+                        },
+                      },
+                    },
+                    { status: 200 }
+                  )
+                );
+              }
+
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    data: {
+                      r0: {
+                        agentsMd: { text: "# AGENTS" },
+                        cargoToml: null,
+                        coderabbitHiddenYaml: { text: "reviews: {}" },
+                        coderabbitYaml: null,
+                        defaultBranchRef: { name: "main" },
+                        isArchived: false,
+                        issues: {
+                          nodes: [
+                            {
+                              author: { login: "Hebilicious" },
+                              body: "Fix edge crash",
+                              createdAt: "2026-12-01T00:00:00Z",
+                              labels: { nodes: [{ name: "bug" }] },
+                              number: 5,
+                              title: "Crash on empty input",
+                              updatedAt: "2026-12-02T00:00:00Z",
+                            },
+                          ],
+                          totalCount: 1,
+                        },
+                        jsrJson: null,
+                        latestRelease: { tagName: "v0.1.0" },
+                        moonYml: { text: "projects: ['*']" },
+                        nameWithOwner: "Hebilicious/gommage",
+                        packageJson: { text: '{"name":"@gommage/cli"}' },
+                        pnpmWorkspace: null,
+                        pullRequests: {
+                          nodes: [
+                            {
+                              additions: 12,
+                              author: { login: "app/renovate" },
+                              authorAssociation: "NONE",
+                              autoMergeRequest: null,
+                              baseRefName: "main",
+                              body: "Update vitest",
+                              changedFiles: 1,
+                              commits: {
+                                nodes: [
+                                  {
+                                    commit: {
+                                      statusCheckRollup: { state: "SUCCESS" },
+                                    },
+                                  },
+                                ],
+                              },
+                              createdAt: "2026-12-03T00:00:00Z",
+                              deletions: 4,
+                              files: { nodes: [{ path: "package.json" }] },
+                              headRefName: "renovate/vitest-5.x",
+                              headRefOid: "deadbeef1234",
+                              id: "PR_node_1",
+                              isCrossRepository: false,
+                              isDraft: false,
+                              labels: { nodes: [{ name: "dependencies" }] },
+                              mergeStateStatus: "CLEAN",
+                              mergeable: "MERGEABLE",
+                              number: 42,
+                              reviewThreads: {
+                                nodes: [{ isResolved: true }],
+                              },
+                              title: "chore(deps): update vitest",
+                              updatedAt: "2026-12-03T01:00:00Z",
+                            },
+                          ],
+                          totalCount: 1,
+                        },
+                        pyprojectToml: null,
+                        readmeMd: { text: "# gommage" },
+                        releaseYml: {
+                          text: "uses: actions/create-github-app-token",
+                        },
+                        renovateHiddenJson: null,
+                        renovateJson: { text: '{"extends":[]}' },
+                        skillsDir: { entries: [{ name: "release" }] },
+                        stargazerCount: 19,
+                      },
+                      r1: {
+                        agentsMd: null,
+                        cargoToml: null,
+                        coderabbitHiddenYaml: null,
+                        coderabbitYaml: null,
+                        defaultBranchRef: { name: "master" },
+                        isArchived: true,
+                        issues: { nodes: [], totalCount: 0 },
+                        jsrJson: null,
+                        latestRelease: null,
+                        moonYml: null,
+                        nameWithOwner: "Hebilicious/archived-old",
+                        packageJson: null,
+                        pnpmWorkspace: null,
+                        pullRequests: { nodes: [], totalCount: 0 },
+                        pyprojectToml: null,
+                        readmeMd: { text: "# old" },
+                        releaseYml: null,
+                        renovateHiddenJson: null,
+                        renovateJson: null,
+                        skillsDir: null,
+                        stargazerCount: 105,
+                      },
+                    },
+                  },
+                  { status: 200 }
+                )
+              );
+            }
+
+            if (request.url.endsWith("/comments")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    html_url:
+                      "https://github.com/Hebilicious/gommage/issues/5#issuecomment-1",
+                    id: 777,
+                  },
+                  { status: 201 }
+                )
+              );
+            }
+
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json([{ name: "nestor-triaged" }], { status: 200 })
+            );
+          })
+        )
+      );
+
+      const clientLayer = githubClientLayer({
+        appId: "42000",
+        installationId: "99",
+        privateKeyPem: keyPair.privateKey,
+      }).pipe(Layer.provide(mockHttpLayer), Layer.provide(nodeJwtSignerLayer));
+
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubClient;
+        const snapshots = yield* github.fetchRepoSnapshots([
+          "Hebilicious/gommage",
+          "Hebilicious/archived-old",
+        ]);
+        assert.equal(snapshots.length, 2);
+        const [activeRepo, archivedRepo] = snapshots;
+        assert.equal(activeRepo?.isArchived, false);
+        assert.equal(activeRepo?.latestRelease, "v0.1.0");
+        assert.equal(activeRepo?.pullRequests[0]?.headRefOid, "deadbeef1234");
+        assert.equal(activeRepo?.pullRequests[0]?.checksState, "SUCCESS");
+        assert.equal(
+          activeRepo?.pullRequests[0]?.hasUnresolvedReviewThreads,
+          false
+        );
+        assert.equal(activeRepo?.files.hasCodeRabbitConfig, true);
+        assert.equal(activeRepo?.files.hasSkillsDir, true);
+        assert.equal(archivedRepo?.isArchived, true);
+        assert.equal(archivedRepo?.stars, 105);
+
+        const autoMerge = yield* github.enablePullRequestAutoMerge({
+          expectedHeadOid: "deadbeef1234",
+          pullRequestId: "PR_node_1",
+        });
+        assert.equal(autoMerge.mergeMethod, "SQUASH");
+        assert.equal(autoMerge.number, 42);
+
+        const comment = yield* github.addIssueComment({
+          body: "Queued for triage.",
+          issueNumber: 5,
+          repo: "Hebilicious/gommage",
+        });
+        assert.equal(comment.id, 777);
+
+        const labels = yield* github.addLabels({
+          issueNumber: 5,
+          labels: ["nestor-triaged"],
+          repo: "Hebilicious/gommage",
+        });
+        assert.deepEqual(labels, ["nestor-triaged"]);
+
+        assert.equal(tokenRequests, 1);
+        const autoMergeCall = recordedCalls.find((call) =>
+          call.body.includes("NestorEnableAutoMerge")
+        );
+        assert.ok(autoMergeCall !== undefined);
+        const parsedVars = decodeCapturedGraphQl(
+          JSON.parse(autoMergeCall.body)
+        ).variables;
+        assert.deepEqual(parsedVars, {
+          expectedHeadOid: "deadbeef1234",
+          mergeMethod: "SQUASH",
+          pullRequestId: "PR_node_1",
+        });
+      }).pipe(Effect.provide(clientLayer));
+    })
+);
+
+testEffect(
+  "maps HTTP failures, GraphQL errors, and malformed repo slugs to typed errors",
+  () =>
+    Effect.gen(function* () {
+      const keyPair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      const errorHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) =>
+          Effect.sync(() => {
+            if (request.url.endsWith("/access_tokens")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    expires_at: "2099-01-01T00:00:00Z",
+                    token: "ghs_err",
+                  },
+                  { status: 201 }
+                )
+              );
+            }
+            return HttpClientResponse.fromWeb(
+              request,
+              Response.json(
+                {
+                  errors: [{ message: "Head branch was modified" }],
+                },
+                { status: 200 }
+              )
+            );
+          })
+        )
+      );
+
+      const clientLayer = githubClientLayer({
+        appId: "42000",
+        installationId: "99",
+        privateKeyPem: keyPair.privateKey,
+      }).pipe(Layer.provide(errorHttpLayer), Layer.provide(nodeJwtSignerLayer));
+
+      yield* Effect.gen(function* () {
+        const github = yield* GitHubClient;
+        const badRepoExit = yield* Effect.exit(
+          github.fetchRepoSnapshots(["invalid-slug"])
+        );
+        assert.ok(Exit.isFailure(badRepoExit));
+
+        const graphQlExit = yield* Effect.exit(
+          github.enablePullRequestAutoMerge({
+            expectedHeadOid: "old-sha",
+            pullRequestId: "PR_1",
+          })
+        );
+        assert.ok(Exit.isFailure(graphQlExit));
+      }).pipe(Effect.provide(clientLayer));
+    })
+);
