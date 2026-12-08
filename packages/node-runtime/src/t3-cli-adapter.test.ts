@@ -13,7 +13,7 @@ import type {
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
-import { Effect, Layer, Predicate, Result } from "effect";
+import { Effect, Layer, Predicate, Result, Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { CommandRunner } from "./command-runner.ts";
@@ -23,7 +23,11 @@ import {
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";
 import { OrchestratorHarness, buildCorrelationTag } from "./harness.ts";
-import { runPullCycle } from "./orchestrator-adapter.ts";
+import {
+  OrchestratorAdapterErrorSchema,
+  runPullCycle,
+} from "./orchestrator-adapter.ts";
+import type { T3CliAdapterConfig } from "./t3-cli-adapter.ts";
 import { t3CliConfigFromEnv, t3CliHarnessLayer } from "./t3-cli-adapter.ts";
 
 function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
@@ -160,15 +164,23 @@ function makeFakeCommandRunner(
 
 function makeLiveStackLayer(
   runnerLayer: Layer.Layer<CommandRunner>,
-  cpLayer: Layer.Layer<NestorControlPlane>
+  cpLayer: Layer.Layer<NestorControlPlane>,
+  configOverrides: Partial<T3CliAdapterConfig> = {}
 ) {
   const harnessLayer = t3CliHarnessLayer({
     baseDir: "/home/heb/.t3",
     maxWaitMs: 30_000,
     nodeBinary: "/usr/bin/node",
     pollIntervalMs: 1,
+    readRuntimeStateFile: () =>
+      Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: "No runtime state configured in test",
+        })
+      ),
     t3BinPath: "/home/heb/GitHub/t3code/apps/server/src/bin.ts",
     t3Cwd: "/home/heb/GitHub/t3code",
+    ...configOverrides,
   });
   const portLayer = laptopOrchestratorFromHarnessLayer({
     defaultBaseBranch: "main",
@@ -180,6 +192,104 @@ function makeLiveStackLayer(
     Layer.provide(runnerLayer)
   );
   return Layer.mergeAll(cpLayer, portLayer);
+}
+
+const FakeMcpRpcRequestSchema = Schema.fromJsonString(
+  Schema.Struct({
+    id: Schema.optionalKey(Schema.Number),
+    method: Schema.String,
+    params: Schema.optionalKey(
+      Schema.Struct({
+        arguments: Schema.optionalKey(Schema.JsonObject),
+        name: Schema.optionalKey(Schema.String),
+      })
+    ),
+  })
+);
+
+function decodeFakeMcpRequest(bodyText: string) {
+  return Schema.decodeUnknownSync(FakeMcpRpcRequestSchema)(bodyText);
+}
+
+interface RecordedT3McpCall {
+  readonly args: Schema.JsonObject | undefined;
+  readonly authorization: string | null;
+  readonly method: string;
+  readonly name: string | undefined;
+}
+
+function toFakeRequestUrl(input: RequestInfo | URL): string {
+  if (input instanceof Request) {
+    return input.url;
+  }
+  if (input instanceof URL) {
+    return input.href;
+  }
+  return input;
+}
+
+function makeFakeT3McpFetch(
+  onToolCall: (
+    toolName: string,
+    toolArgs: Schema.JsonObject | undefined
+  ) => Schema.JsonObject
+) {
+  const calls: RecordedT3McpCall[] = [];
+  const fetchFn: typeof globalThis.fetch = async (input, init) => {
+    const req = new Request(toFakeRequestUrl(input), init);
+    const authorization = req.headers.get("authorization");
+    if (req.method === "DELETE") {
+      calls.push({
+        args: undefined,
+        authorization,
+        method: "DELETE",
+        name: undefined,
+      });
+      return new Response("", { status: 204 });
+    }
+    const bodyText = await req.text();
+    const parsed = decodeFakeMcpRequest(bodyText);
+    calls.push({
+      args: parsed.params?.arguments,
+      authorization,
+      method: parsed.method,
+      name: parsed.params?.name,
+    });
+    if (parsed.method === "initialize") {
+      return Response.json(
+        {
+          id: parsed.id ?? 1,
+          jsonrpc: "2.0",
+          result: {
+            capabilities: {},
+            protocolVersion: "2025-06-18",
+          },
+        },
+        {
+          headers: {
+            "mcp-session-id": "t3-mcp-session-1",
+          },
+          status: 200,
+        }
+      );
+    }
+    if (parsed.method === "notifications/initialized") {
+      return new Response("", { status: 202 });
+    }
+    const toolResult = onToolCall(
+      parsed.params?.name ?? "",
+      parsed.params?.arguments
+    );
+    return Response.json(
+      {
+        id: parsed.id ?? 2,
+        jsonrpc: "2.0",
+        result: toolResult,
+      },
+      { status: 200 }
+    );
+  };
+  return { calls, fetchFn };
 }
 
 testEffect(
@@ -997,5 +1107,673 @@ testEffect(
         1
       );
       assert.equal(cpReconcileReview.reports.at(-1)?.outcome, "approved");
+
+      const envWithMcp = t3CliConfigFromEnv({
+        NESTOR_T3_MCP_URL: "http://127.0.0.1:41234",
+      });
+      assert.equal(envWithMcp.mcpUrl, "http://127.0.0.1:41234");
+    })
+);
+
+testEffect(
+  "T3CliOrchestratorAdapter switches quota-failed thread model in place over T3 MCP, ignores stale runId, and revokes short-lived session",
+  () =>
+    Effect.gen(function* () {
+      const switchJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-switch-in-place",
+        headSha: "sha-pr-21",
+        id: "job-switch-review-21",
+        kind: "review",
+        refNumber: 21,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const switchTag = buildCorrelationTag(switchJob.clientRequestId);
+      const cpSwitch = makeControlPlaneMock(switchJob);
+      let showAttempt = 0;
+
+      const mcpServer = makeFakeT3McpFetch((toolName) => {
+        if (toolName === "t3_thread_configure") {
+          return {
+            content: [{ text: '{"sequence":9}', type: "text" }],
+            isError: false,
+            structuredContent: { sequence: 9 },
+          };
+        }
+        if (toolName === "t3_thread_send") {
+          return {
+            content: [{ text: '{"runId":"run:2"}', type: "text" }],
+            isError: false,
+            structuredContent: {
+              delivery: "started",
+              messageId: "msg-2",
+              runId: "run:2",
+              status: "starting",
+              threadId: "failed-codex-thread-21",
+            },
+          };
+        }
+        return {
+          isError: true,
+          structuredContent: { message: "unexpected tool" },
+        };
+      });
+
+      const runner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/21"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-pr-21",
+              },
+              number: 21,
+              title: "Switch review target",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                archived: false,
+                error: "Quota exceeded.",
+                latestRunId: "run:1",
+                link: "https://app.t3.codes/threads/env/failed-codex-thread-21",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "failed",
+                threadId: "failed-codex-thread-21",
+                title: `Hebilicious/gommage review #21 [${switchTag}]`,
+              },
+            ]),
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "mcp" &&
+          request.args[3] === "issue"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout:
+              "Issued MCP client session sess-short-1 (full-access), expires 2026-12-09T00:05:00Z.\nToken: ephemeral-secret-tok-1\n",
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "session" &&
+          request.args[3] === "revoke"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "Revoked session sess-short-1.\n",
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          showAttempt += 1;
+          if (showAttempt === 1) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                error: "Quota exceeded. Check your plan and billing details.",
+                messages: [],
+                thread: {
+                  error: "Quota exceeded. Check your plan and billing details.",
+                  latestRunId: "run:1",
+                  link: "https://app.t3.codes/threads/env/failed-codex-thread-21",
+                  pendingRequestCount: 0,
+                  pullRequests: [],
+                  status: "failed",
+                  threadId: "failed-codex-thread-21",
+                  title: `Hebilicious/gommage review #21 [${switchTag}]`,
+                },
+              }),
+            };
+          }
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                {
+                  role: "assistant",
+                  text: "Looks good after switch.\nNESTOR_VERDICT: APPROVED",
+                },
+              ],
+              thread: {
+                latestRunId: "run:2",
+                link: "https://app.t3.codes/threads/env/failed-codex-thread-21",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "failed-codex-thread-21",
+                title: `Hebilicious/gommage review #21 [${switchTag}]`,
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+      });
+
+      const cycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(runner.layer, cpSwitch.layer, {
+            fetch: mcpServer.fetchFn,
+            readRuntimeStateFile: () =>
+              Effect.succeed(
+                JSON.stringify({ origin: "http://127.0.0.1:41234", version: 1 })
+              ),
+          })
+        )
+      );
+
+      assert.equal(cycle.action, "dispatched");
+      if (cycle.action === "dispatched") {
+        assert.equal(cycle.outcome, "approved");
+        assert.equal(cycle.threadRef, "failed-codex-thread-21");
+      }
+      assert.equal(showAttempt, 2);
+      assert.equal(
+        runner.calls.filter((call) => call.args[2] === "start").length,
+        0
+      );
+      const revokeCalls = runner.calls.filter(
+        (call) => call.args[1] === "auth" && call.args[3] === "revoke"
+      );
+      assert.equal(revokeCalls.length, 1);
+      assert.equal(revokeCalls[0]?.args.at(-1), "sess-short-1");
+
+      const configureCall = mcpServer.calls.find(
+        (call) => call.name === "t3_thread_configure"
+      );
+      const sendCall = mcpServer.calls.find(
+        (call) => call.name === "t3_thread_send"
+      );
+      const deleteCall = mcpServer.calls.find(
+        (call) => call.method === "DELETE"
+      );
+      assert.ok(configureCall !== undefined);
+      assert.equal(
+        configureCall.authorization,
+        "Bearer ephemeral-secret-tok-1"
+      );
+      assert.deepEqual(configureCall.args, {
+        modelSelection: {
+          instanceId: "antigravity",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+        },
+        threadId: "failed-codex-thread-21",
+      });
+      assert.ok(sendCall !== undefined);
+      assert.equal(sendCall.args?.freshContext, true);
+      assert.equal(sendCall.args?.mode, "auto");
+      assert.equal(sendCall.args?.threadId, "failed-codex-thread-21");
+      assert.ok(
+        Predicate.isString(sendCall.args?.message) &&
+          sendCall.args.message.includes('action: "settle"')
+      );
+      assert.ok(deleteCall !== undefined);
+      assert.equal(cpSwitch.reports.at(-1)?.outcome, "approved");
+    })
+);
+
+testEffect(
+  "T3CliOrchestratorAdapter archives failed thread and falls back to start on configure error, propagates QuotaLimitError on send quota, and rejects insecure http mcpUrl",
+  () =>
+    Effect.gen(function* () {
+      const archiveFallbackJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-archive-on-configure-error",
+        headSha: "sha-pr-22",
+        id: "job-archive-review-22",
+        kind: "review",
+        refNumber: 22,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const archiveTag = buildCorrelationTag(
+        archiveFallbackJob.clientRequestId
+      );
+      const cpArchive = makeControlPlaneMock(archiveFallbackJob);
+
+      const archiveMcp = makeFakeT3McpFetch((toolName) => {
+        if (toolName === "t3_thread_configure") {
+          return {
+            content: [{ text: "provider disabled", type: "text" }],
+            isError: true,
+          };
+        }
+        if (toolName === "t3_thread_organize") {
+          return {
+            isError: false,
+            structuredContent: { sequence: 12 },
+          };
+        }
+        return {
+          isError: true,
+          structuredContent: { message: "unexpected tool" },
+        };
+      });
+
+      const archiveRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/22"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-pr-22",
+              },
+              number: 22,
+              title: "Fallback after configure fail",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                archived: false,
+                latestRunId: "run:1",
+                link: "https://app.t3.codes/threads/env/failed-codex-22",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "failed",
+                threadId: "failed-codex-22",
+                title: `Hebilicious/gommage review #22 [${archiveTag}]`,
+              },
+            ]),
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "mcp" &&
+          request.args[3] === "issue"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout:
+              "Issued MCP client session sess-arch-1 (full-access), expires 2026-12-09T00:05:00Z.\nToken: ephemeral-secret-arch\n",
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "session" &&
+          request.args[3] === "revoke"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "Revoked session sess-arch-1.\n",
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              projectId: "proj-1",
+              runId: "run-new-22",
+              threadId: "replacement-thread-22",
+            }),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                { role: "assistant", text: "Clean.\nNESTOR_VERDICT: APPROVED" },
+              ],
+              thread: {
+                latestRunId: "run-new-22",
+                link: "https://app.t3.codes/threads/env/replacement-thread-22",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "replacement-thread-22",
+                title: `Hebilicious/gommage review #22 [${archiveTag}]`,
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+      });
+
+      const archiveCycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(archiveRunner.layer, cpArchive.layer, {
+            fetch: archiveMcp.fetchFn,
+            mcpUrl: "http://127.0.0.1:41234",
+          })
+        )
+      );
+
+      assert.equal(archiveCycle.action, "dispatched");
+      if (archiveCycle.action === "dispatched") {
+        assert.equal(archiveCycle.threadRef, "replacement-thread-22");
+      }
+      const organizeCall = archiveMcp.calls.find(
+        (call) => call.name === "t3_thread_organize"
+      );
+      assert.deepEqual(organizeCall?.args, {
+        action: "archive",
+        threadId: "failed-codex-22",
+      });
+      assert.equal(
+        archiveRunner.calls.filter((call) => call.args[2] === "start").length,
+        1
+      );
+      assert.equal(
+        archiveRunner.calls.filter(
+          (call) => call.args[1] === "auth" && call.args[3] === "revoke"
+        ).length,
+        2
+      );
+
+      const quotaSendJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-quota-on-mcp-send",
+        headSha: "sha-pr-23",
+        id: "job-quota-send-23",
+        kind: "review",
+        refNumber: 23,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const quotaSendTag = buildCorrelationTag(quotaSendJob.clientRequestId);
+      const cpQuotaSend = makeControlPlaneMock(quotaSendJob);
+      const quotaMcp = makeFakeT3McpFetch((toolName) => {
+        if (toolName === "t3_thread_configure") {
+          return { isError: false, structuredContent: { sequence: 1 } };
+        }
+        return {
+          isError: true,
+          structuredContent: { message: "Quota exceeded for antigravity" },
+        };
+      });
+      const quotaRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/23"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-pr-23",
+              },
+              number: 23,
+              title: "Quota during MCP send",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                archived: false,
+                latestRunId: "run:1",
+                link: "https://app.t3.codes/threads/env/failed-codex-23",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "failed",
+                threadId: "failed-codex-23",
+                title: `Hebilicious/gommage review #23 [${quotaSendTag}]`,
+              },
+            ]),
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "mcp" &&
+          request.args[3] === "issue"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout:
+              "Issued MCP client session sess-quota-1 (full-access), expires 2026-12-09T00:05:00Z.\nToken: ephemeral-secret-quota\n",
+          };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "session" &&
+          request.args[3] === "revoke"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "Revoked session sess-quota-1.\n",
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+      });
+
+      const quotaCycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(quotaRunner.layer, cpQuotaSend.layer, {
+            fetch: quotaMcp.fetchFn,
+            mcpUrl: "http://127.0.0.1:41234",
+          })
+        )
+      );
+
+      assert.equal(quotaCycle.action, "quota_limit");
+      if (quotaCycle.action === "quota_limit") {
+        assert.equal(quotaCycle.exhaustedProvider, "antigravity");
+      }
+      assert.equal(
+        quotaRunner.calls.filter(
+          (call) => call.args[1] === "auth" && call.args[3] === "revoke"
+        ).length,
+        1
+      );
+
+      const insecureJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-insecure-mcp-url",
+        headSha: "sha-pr-24",
+        id: "job-insecure-24",
+        kind: "review",
+        refNumber: 24,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const insecureTag = buildCorrelationTag(insecureJob.clientRequestId);
+      const cpInsecure = makeControlPlaneMock(insecureJob);
+      let insecureFetchCalls = 0;
+      const insecureRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/24"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-pr-24",
+              },
+              number: 24,
+              title: "Insecure MCP endpoint fallback",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                archived: false,
+                latestRunId: "run:1",
+                link: "https://app.t3.codes/threads/env/failed-codex-24",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "failed",
+                threadId: "failed-codex-24",
+                title: `Hebilicious/gommage review #24 [${insecureTag}]`,
+              },
+            ]),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              projectId: "proj-1",
+              runId: "run-safe-24",
+              threadId: "safe-start-24",
+            }),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                {
+                  role: "assistant",
+                  text: "Approved.\nNESTOR_VERDICT: APPROVED",
+                },
+              ],
+              thread: {
+                latestRunId: "run-safe-24",
+                link: "https://app.t3.codes/threads/env/safe-start-24",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "safe-start-24",
+                title: `Hebilicious/gommage review #24 [${insecureTag}]`,
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected auth call", stdout: "" };
+      });
+
+      const insecureCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(insecureRunner.layer, cpInsecure.layer, {
+            fetch: async () => {
+              insecureFetchCalls += 1;
+              return await Promise.resolve(new Response("ok", { status: 200 }));
+            },
+            mcpUrl: "http://t3.example.com:41234",
+          })
+        )
+      );
+
+      assert.equal(insecureFetchCalls, 0);
+      assert.equal(insecureCycle.action, "dispatched");
+      if (insecureCycle.action === "dispatched") {
+        assert.equal(insecureCycle.threadRef, "safe-start-24");
+      }
+      assert.equal(
+        insecureRunner.calls.filter((call) => call.args[2] === "start").length,
+        1
+      );
     })
 );

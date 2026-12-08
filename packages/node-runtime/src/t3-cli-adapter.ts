@@ -2,7 +2,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import type { ClaimedJob, ModelCandidate } from "@nestor/acidcat/nestor";
-import { Clock, Effect, Layer, Predicate, Result, Schema } from "effect";
+import { Clock, Effect, Layer, Predicate, Ref, Result, Schema } from "effect";
 
 import { CommandRunner } from "./command-runner.ts";
 import { OrchestratorHarness } from "./harness.ts";
@@ -17,21 +17,21 @@ import type {
   QuotaLimitError,
   ThreadExecutionOutcome,
 } from "./orchestrator-adapter.ts";
+import {
+  buildT3CliCommandRequest,
+  createT3McpThreadControl,
+  isQuotaErrorText,
+} from "./t3-mcp-client.ts";
+import type { T3McpClientConfig } from "./t3-mcp-client.ts";
 
-export interface T3CliAdapterConfig {
-  readonly baseDir: string;
+export interface T3CliAdapterConfig extends T3McpClientConfig {
   readonly maxWaitMs: number;
-  readonly nodeBinary?: string;
   readonly pollIntervalMs: number;
-  readonly t3BinPath: string;
-  readonly t3Cwd?: string;
 }
 
 const DEFAULT_T3_BIN_PATH = "/home/heb/GitHub/t3code/apps/server/src/bin.ts";
 const DEFAULT_POLL_INTERVAL_MS = 10_000;
 const DEFAULT_MAX_WAIT_MS = 1_500_000;
-const QUOTA_ERROR_PATTERN =
-  /quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
 
 const T3PullRequestSchema = Schema.Struct({
   number: Schema.Number,
@@ -39,7 +39,9 @@ const T3PullRequestSchema = Schema.Struct({
 });
 
 const T3ThreadSummarySchema = Schema.Struct({
+  archived: Schema.optional(Schema.Boolean),
   error: Schema.optional(Schema.NullOr(Schema.String)),
+  latestRunId: Schema.optional(Schema.NullOr(Schema.String)),
   link: Schema.optional(Schema.NullOr(Schema.String)),
   pendingRequestCount: Schema.optional(Schema.Number),
   pullRequests: Schema.optional(Schema.Array(T3PullRequestSchema)),
@@ -132,33 +134,27 @@ export function t3CliConfigFromEnv(
     env.NESTOR_POLL_INTERVAL_MS,
     DEFAULT_POLL_INTERVAL_MS
   );
-  if (t3Cwd === undefined) {
-    return { baseDir, maxWaitMs, pollIntervalMs, t3BinPath };
+  const mcpUrl =
+    Predicate.isString(env.NESTOR_T3_MCP_URL) &&
+    env.NESTOR_T3_MCP_URL.trim().length > 0
+      ? env.NESTOR_T3_MCP_URL.trim()
+      : undefined;
+  const baseConfig: T3CliAdapterConfig = {
+    baseDir,
+    maxWaitMs,
+    pollIntervalMs,
+    t3BinPath,
+  };
+  if (t3Cwd !== undefined && mcpUrl !== undefined) {
+    return { ...baseConfig, mcpUrl, t3Cwd };
   }
-  return { baseDir, maxWaitMs, pollIntervalMs, t3BinPath, t3Cwd };
-}
-
-function isQuotaErrorText(text: string): boolean {
-  return QUOTA_ERROR_PATTERN.test(text);
-}
-
-function buildT3CommandRequest(
-  config: T3CliAdapterConfig,
-  threadArgs: readonly string[]
-) {
-  const usesNodeScript =
-    config.t3BinPath.endsWith(".ts") ||
-    config.t3BinPath.endsWith(".js") ||
-    config.t3BinPath.endsWith(".mjs");
-  const command = usesNodeScript
-    ? (config.nodeBinary ?? process.execPath)
-    : config.t3BinPath;
-  const args = usesNodeScript
-    ? [config.t3BinPath, "thread", ...threadArgs]
-    : ["thread", ...threadArgs];
-  return config.t3Cwd === undefined
-    ? { args, command }
-    : { args, command, cwd: config.t3Cwd };
+  if (t3Cwd !== undefined) {
+    return { ...baseConfig, t3Cwd };
+  }
+  if (mcpUrl !== undefined) {
+    return { ...baseConfig, mcpUrl };
+  }
+  return baseConfig;
 }
 
 const FAILED_THREAD_STATUSES = new Set([
@@ -262,7 +258,7 @@ function runT3ThreadCommand(
 ): Effect.Effect<string, OrchestratorAdapterError | QuotaLimitError> {
   return Effect.gen(function* () {
     const output = yield* runner
-      .run(buildT3CommandRequest(config, threadArgs))
+      .run(buildT3CliCommandRequest(config, ["thread", ...threadArgs]))
       .pipe(
         Effect.mapError((cause) =>
           OrchestratorAdapterErrorSchema.make({
@@ -436,7 +432,51 @@ function toShowOutcome(
   );
 }
 
-/** Thin `OrchestratorHarness` backed by T3 Code's native `t3 thread` CLI. */
+function takeMapValue(
+  ref: Ref.Ref<Map<string, string>>,
+  key: string
+): Effect.Effect<string | undefined> {
+  return Ref.modify(ref, (current) => {
+    const value = current.get(key);
+    if (value === undefined) {
+      return [undefined, current] as const;
+    }
+    const next = new Map(current);
+    next.delete(key);
+    return [value, next] as const;
+  });
+}
+
+function setMapValue(
+  ref: Ref.Ref<Map<string, string>>,
+  key: string,
+  value: string
+): Effect.Effect<void> {
+  return Ref.update(ref, (current) => new Map([...current, [key, value]]));
+}
+
+function deleteMapValue(
+  ref: Ref.Ref<Map<string, string>>,
+  key: string
+): Effect.Effect<void> {
+  return Ref.update(ref, (current) => {
+    if (!current.has(key)) {
+      return current;
+    }
+    const next = new Map(current);
+    next.delete(key);
+    return next;
+  });
+}
+
+function buildCorrelationCacheKey(
+  repoPath: string,
+  correlationTag: string
+): string {
+  return `${repoPath}\0${correlationTag}`;
+}
+
+/** Thin `OrchestratorHarness` backed by T3 Code's native `t3 thread` CLI and local T3 MCP server. */
 export function t3CliHarnessLayer(
   config: T3CliAdapterConfig
 ): Layer.Layer<OrchestratorHarness, never, CommandRunner> {
@@ -444,6 +484,9 @@ export function t3CliHarnessLayer(
     OrchestratorHarness,
     Effect.gen(function* () {
       const runner = yield* CommandRunner;
+      const t3Mcp = createT3McpThreadControl(runner, config);
+      const reusableFailedSessions = yield* Ref.make(new Map<string, string>());
+      const expectedRunIds = yield* Ref.make(new Map<string, string>());
 
       function pollSessionOutcome(
         sessionRef: string,
@@ -479,9 +522,16 @@ export function t3CliHarnessLayer(
               })
             )
           );
+          const expectedRunId = (yield* Ref.get(expectedRunIds)).get(
+            sessionRef
+          );
+          const awaitingNewRun =
+            expectedRunId !== undefined &&
+            shown.thread.latestRunId !== expectedRunId;
           if (
-            (shown.thread.pendingRequestCount ?? 0) > 0 ||
-            isTerminalThreadStatus(shown.thread.status)
+            !awaitingNewRun &&
+            ((shown.thread.pendingRequestCount ?? 0) > 0 ||
+              isTerminalThreadStatus(shown.thread.status))
           ) {
             return yield* toShowOutcome(sessionRef, model, shown, job);
           }
@@ -523,30 +573,81 @@ export function t3CliHarnessLayer(
                 })
               )
             );
-            const candidates = threads.filter(
+            const correlationKey = buildCorrelationCacheKey(
+              repoPath,
+              correlationTag
+            );
+            const visibleMatching = threads.filter(
               (thread) =>
-                thread.title.includes(`[${correlationTag}]`) &&
-                mapThreadStatus(thread) !== "failed"
+                thread.archived !== true &&
+                thread.title.includes(`[${correlationTag}]`)
+            );
+            const candidates = visibleMatching.filter(
+              (thread) => mapThreadStatus(thread) !== "failed"
             );
             const matched =
               candidates.find(
                 (thread) => mapThreadStatus(thread) === "completed"
               ) ?? candidates[0];
-            if (matched === undefined) {
-              return null;
+            if (matched !== undefined) {
+              yield* deleteMapValue(reusableFailedSessions, correlationKey);
+              const firstPr = matched.pullRequests?.[0];
+              return {
+                headSha: null,
+                refNumber: firstPr?.number ?? null,
+                sessionId: matched.threadId,
+                status: mapThreadStatus(matched),
+                summary: `Reconciled T3 thread ${matched.link ?? matched.threadId}: ${matched.title}`,
+                threadRef: matched.link ?? matched.threadId,
+              };
             }
-            const firstPr = matched.pullRequests?.[0];
-            return {
-              headSha: null,
-              refNumber: firstPr?.number ?? null,
-              sessionId: matched.threadId,
-              status: mapThreadStatus(matched),
-              summary: `Reconciled T3 thread ${matched.link ?? matched.threadId}: ${matched.title}`,
-              threadRef: matched.link ?? matched.threadId,
-            };
+            const failedCandidate = visibleMatching.find(
+              (thread) => mapThreadStatus(thread) === "failed"
+            );
+            yield* failedCandidate === undefined
+              ? deleteMapValue(reusableFailedSessions, correlationKey)
+              : setMapValue(
+                  reusableFailedSessions,
+                  correlationKey,
+                  failedCandidate.threadId
+                );
+            return null;
           }),
         launchSession: (request) =>
           Effect.gen(function* () {
+            const correlationKey = buildCorrelationCacheKey(
+              request.repoPath,
+              request.correlationTag
+            );
+            const failedThreadId = yield* takeMapValue(
+              reusableFailedSessions,
+              correlationKey
+            );
+            if (failedThreadId !== undefined) {
+              const switched = yield* t3Mcp
+                .reconfigureAndSend({
+                  freshContext: true,
+                  message: request.prompt,
+                  model: request.model,
+                  threadId: failedThreadId,
+                })
+                .pipe(Effect.result);
+              if (Result.isSuccess(switched)) {
+                if (switched.success.runId !== null) {
+                  yield* setMapValue(
+                    expectedRunIds,
+                    failedThreadId,
+                    switched.success.runId
+                  );
+                }
+                return { threadRef: failedThreadId };
+              }
+              if (Predicate.isTagged(switched.failure, "QuotaLimitError")) {
+                return yield* Effect.fail(switched.failure);
+              }
+              // Best-effort archive so the stale failed thread leaves the sidebar before starting a replacement.
+              yield* Effect.ignore(t3Mcp.archiveThread(failedThreadId));
+            }
             const stdout = yield* runT3ThreadCommand(
               runner,
               config,
@@ -571,7 +672,7 @@ export function t3CliHarnessLayer(
             const deadline =
               (yield* Clock.currentTimeMillis) + config.maxWaitMs;
             return yield* pollSessionOutcome(sessionRef, model, deadline, job);
-          }),
+          }).pipe(Effect.ensuring(deleteMapValue(expectedRunIds, sessionRef))),
       });
     })
   );

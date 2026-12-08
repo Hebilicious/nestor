@@ -117,7 +117,7 @@ const McpTextContentSchema = Schema.Struct({
   type: Schema.String,
 });
 
-const McpCallResultSchema = Schema.Struct({
+export const McpCallResultSchema = Schema.Struct({
   content: Schema.optionalKey(Schema.Array(McpTextContentSchema)),
   isError: Schema.optionalKey(Schema.Boolean),
   structuredContent: Schema.optionalKey(Schema.Json),
@@ -174,7 +174,7 @@ function extractSseDataLine(bodyText: string): string {
   return lastData;
 }
 
-async function readMcpResponseText(response: Response): Promise<string> {
+export async function readMcpResponseText(response: Response): Promise<string> {
   const contentType = (
     response.headers.get("Content-Type") ?? ""
   ).toLowerCase();
@@ -184,7 +184,7 @@ async function readMcpResponseText(response: Response): Promise<string> {
     : bodyText;
 }
 
-function extractErrorText(
+export function extractErrorText(
   content: readonly { readonly text?: string | undefined }[] | undefined
 ): string | null {
   const firstText = content?.[0]?.text;

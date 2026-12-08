@@ -198,6 +198,7 @@ function buildJobPrompt(job: ClaimedJob): string {
       "- NEVER check out, build, or execute external contributor PRs locally.",
       "- NEVER modify files, commit, push, or merge the PR.",
       "- End your final response with a standalone line `NESTOR_VERDICT: APPROVED` or `NESTOR_VERDICT: CHANGES_REQUESTED`.",
+      '- If no human assistance is needed when you finish, settle this thread via `t3_thread_organize` (`action: "settle"`).',
     ].join("\n");
   }
   const targetRef =
@@ -219,6 +220,7 @@ function buildJobPrompt(job: ClaimedJob): string {
     closesLine,
     "- Do NOT merge the PR; report the PR number and URL when finished.",
     "- Hard invariant: never check out, build, or execute external contributor PRs locally.",
+    '- If no human assistance is needed when you finish, settle this thread via `t3_thread_organize` (`action: "settle"`).',
   ].join("\n");
 }
 
