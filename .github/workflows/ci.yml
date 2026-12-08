@@ -19,4 +19,10 @@ jobs:
         with:
           auto-install: true
       - run: pnpm install --frozen-lockfile
+      - name: Install everystate 0.4.6
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL https://github.com/mattzcarey/everystate/releases/download/v0.4.6/everystate-linux-x64.tar.gz | tar -xz -C "$HOME/.local/bin"
+          chmod +x "$HOME/.local/bin/everystate"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       - run: moon run app:verify
