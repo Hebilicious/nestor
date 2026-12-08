@@ -1,0 +1,17 @@
+{
+  "name": "@nestor/features",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@cucumber/cucumber-expressions": "catalog:",
+    "@cucumber/gherkin": "catalog:",
+    "@cucumber/messages": "catalog:",
+    "@cucumber/tag-expressions": "catalog:",
+    "@nestor/acidcat": "workspace:*",
+    "@nestor/edge-runtime": "workspace:*",
+    "@nestor/node-runtime": "workspace:*",
+    "effect": "catalog:",
+    "vite-plus": "catalog:"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "name": "@nestor/rpc",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The capnweb NestorApi contract served at /rpc and called by the browser UI.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/api.ts",
+    "./server": "./src/server.ts"
+  },
+  "dependencies": {
+    "@acid-cat/core-effect": "catalog:",
+    "@acid-cat/spec-ts": "catalog:",
+    "capnweb": "catalog:"
+  }
+}

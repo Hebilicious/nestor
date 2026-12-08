@@ -1,0 +1,19 @@
+{
+  "name": "@nestor/cli",
+  "version": "0.1.0",
+  "private": true,
+  "description": "nestor CLI derived from the AcidCat capability catalog.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": "./src/main.ts",
+    "./location": "./src/location.ts"
+  },
+  "dependencies": {
+    "@acid-cat/core-effect": "catalog:",
+    "@effect/platform-node": "catalog:",
+    "@nestor/acidcat": "workspace:*",
+    "@nestor/node-runtime": "workspace:*",
+    "effect": "catalog:"
+  }
+}

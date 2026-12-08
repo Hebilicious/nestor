@@ -1,0 +1,17 @@
+{
+  "name": "@nestor/api-worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@alchemy.run/cloudflare": "catalog:",
+    "@nestor/edge-runtime": "workspace:*",
+    "@nestor/rpc": "workspace:*",
+    "alchemy": "catalog:",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "catalog:",
+    "@effect/platform-node": "catalog:"
+  }
+}

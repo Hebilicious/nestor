@@ -1,0 +1,51 @@
+:root {
+  color-scheme: dark;
+  background: var(--palette-ink-950);
+  color: var(--palette-ink-50);
+  font-family: var(--font-family-body);
+  font-size: var(--typography_fluid-text-base);
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+.page {
+  display: grid;
+  gap: var(--spacing-size-6);
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: var(--spacing-size-8) var(--spacing-size-4) var(--spacing-size-12);
+}
+
+.header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--spacing-size-4);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--typography_fluid-text-2xl);
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.card {
+  display: grid;
+  gap: var(--spacing-size-3);
+  padding: var(--spacing-size-4);
+  border-radius: var(--corner-radius-large);
+  background: var(--palette-ink-800);
+}
+
+.muted {
+  color: var(--palette-ink-200);
+  font-size: var(--typography_fluid-text-sm);
+}

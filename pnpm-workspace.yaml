@@ -12,6 +12,10 @@ catalog:
   "@acid-cat/spec-ts": 0.27.2
   "@alchemy.run/cloudflare": 2.0.0-beta.88
   "@cloudflare/workers-types": 5.20261203.1
+  "@cucumber/cucumber-expressions": 20.2.0
+  "@cucumber/gherkin": 43.1.0
+  "@cucumber/messages": 35.0.0
+  "@cucumber/tag-expressions": 11.2.0
   "@effect/atom-vue": 4.2.0
   "@effect/platform-node": 4.2.0
   "@effect/tsgo": 0.76.0

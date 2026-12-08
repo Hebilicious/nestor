@@ -1,5 +1,16 @@
 projects:
   app: "."
+  web: "apps/web"
+  api: "workers/api"
+  acidcat: "packages/acidcat"
+  cli: "packages/cli"
+  nestor: "packages/nestor"
+  rpc: "packages/rpc"
+  node-runtime: "packages/node-runtime"
+  edge-runtime: "packages/edge-runtime"
+  browser-runtime: "packages/browser-runtime"
+  features: "features"
+  e2e: "e2e"
 
 defaultProject: "app"
 telemetry: false

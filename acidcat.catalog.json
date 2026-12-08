@@ -1,0 +1,2411 @@
+{
+  "acidcat": "0.1",
+  "title": "nestor",
+  "description": "Nestor personal open-source maintenance control plane for inventory, metrics, compliance, sweeps, job leases, and digests.",
+  "targets": {
+    "cli": {
+      "surfaces": [
+        "cli"
+      ]
+    },
+    "mcp": {
+      "surfaces": [
+        "mcp"
+      ]
+    },
+    "rpc": {
+      "surfaces": [
+        "nestor:capnweb"
+      ]
+    },
+    "web": {
+      "surfaces": [
+        "typescript",
+        "webmcp"
+      ]
+    }
+  },
+  "capabilities": {
+    "nestor.compliance.audit": {
+      "description": "Inspect Renovate, CodeRabbit, heb-release, skills, README, and blueprint compliance across repositories.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "onlyNonCompliant": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "compliance": {
+                  "additionalProperties": true,
+                  "properties": {
+                    "blueprintDrift": {
+                      "type": "boolean"
+                    },
+                    "coderabbit": {
+                      "type": "boolean"
+                    },
+                    "hebRelease": {
+                      "type": "boolean"
+                    },
+                    "readme": {
+                      "type": "boolean"
+                    },
+                    "renovate": {
+                      "type": "boolean"
+                    },
+                    "skills": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "blueprintDrift",
+                    "coderabbit",
+                    "hebRelease",
+                    "readme",
+                    "renovate",
+                    "skills"
+                  ],
+                  "type": "object"
+                },
+                "effectiveTier": {
+                  "enum": [
+                    "active",
+                    "wip",
+                    "maintenance",
+                    "unmaintained",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                "isMoonrepo": {
+                  "type": "boolean"
+                },
+                "repo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "compliance",
+                "effectiveTier",
+                "isMoonrepo",
+                "repo"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "nestor.config.get": {
+      "description": "Read runtime configuration values for schedules, models, classifier, and automerge.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "enum": [
+              "schedules",
+              "models",
+              "classifier",
+              "automerge"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "entries": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "key": {
+                  "enum": [
+                    "schedules",
+                    "models",
+                    "classifier",
+                    "automerge"
+                  ],
+                  "type": "string"
+                },
+                "updatedAt": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "object"
+                }
+              },
+              "required": [
+                "key",
+                "updatedAt",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "nestor.config.set": {
+      "description": "Update runtime configuration without redeploying the Worker.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "enum": [
+              "schedules",
+              "models",
+              "classifier",
+              "automerge"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "key": {
+            "enum": [
+              "schedules",
+              "models",
+              "classifier",
+              "automerge"
+            ],
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          },
+          "value": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "key",
+          "updatedAt",
+          "value"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "nestor.digest.ack": {
+      "description": "Mark per-project digest items as acknowledged.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "acknowledged": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "acknowledged"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "nestor.digest.get": {
+      "description": "Read the per-project digest grouped into shipped automatically, worth review, and blocked items.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "includeSeen": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "projects": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "blocked": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "headSha": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "implModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "issue",
+                          "pr",
+                          "review",
+                          "renovate",
+                          "tooling",
+                          "skills",
+                          "readme",
+                          "docs",
+                          "release"
+                        ],
+                        "type": "string"
+                      },
+                      "orchestratorRef": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "refNumber": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "repo": {
+                        "type": "string"
+                      },
+                      "reviewModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "shadowDecision": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "enum": [
+                          "queued",
+                          "claimed",
+                          "running",
+                          "needs_review",
+                          "automerged",
+                          "released",
+                          "done",
+                          "blocked",
+                          "failed"
+                        ],
+                        "type": "string"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "updatedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "id",
+                      "implModel",
+                      "kind",
+                      "orchestratorRef",
+                      "refNumber",
+                      "repo",
+                      "reviewModel",
+                      "shadowDecision",
+                      "status",
+                      "summary",
+                      "updatedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "repo": {
+                  "type": "string"
+                },
+                "shipped": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "headSha": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "implModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "issue",
+                          "pr",
+                          "review",
+                          "renovate",
+                          "tooling",
+                          "skills",
+                          "readme",
+                          "docs",
+                          "release"
+                        ],
+                        "type": "string"
+                      },
+                      "orchestratorRef": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "refNumber": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "repo": {
+                        "type": "string"
+                      },
+                      "reviewModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "shadowDecision": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "enum": [
+                          "queued",
+                          "claimed",
+                          "running",
+                          "needs_review",
+                          "automerged",
+                          "released",
+                          "done",
+                          "blocked",
+                          "failed"
+                        ],
+                        "type": "string"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "updatedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "id",
+                      "implModel",
+                      "kind",
+                      "orchestratorRef",
+                      "refNumber",
+                      "repo",
+                      "reviewModel",
+                      "shadowDecision",
+                      "status",
+                      "summary",
+                      "updatedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "worthReview": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "headSha": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "implModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "issue",
+                          "pr",
+                          "review",
+                          "renovate",
+                          "tooling",
+                          "skills",
+                          "readme",
+                          "docs",
+                          "release"
+                        ],
+                        "type": "string"
+                      },
+                      "orchestratorRef": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "refNumber": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "repo": {
+                        "type": "string"
+                      },
+                      "reviewModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "shadowDecision": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "enum": [
+                          "queued",
+                          "claimed",
+                          "running",
+                          "needs_review",
+                          "automerged",
+                          "released",
+                          "done",
+                          "blocked",
+                          "failed"
+                        ],
+                        "type": "string"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "updatedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "id",
+                      "implModel",
+                      "kind",
+                      "orchestratorRef",
+                      "refNumber",
+                      "repo",
+                      "reviewModel",
+                      "shadowDecision",
+                      "status",
+                      "summary",
+                      "updatedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "blocked",
+                "repo",
+                "shipped",
+                "worthReview"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "totalItems": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "projects",
+          "totalItems"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "nestor.inventory.list": {
+      "description": "List managed repositories, maintenance policies, and cached snapshot metadata.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "enabledOnly": {
+            "type": "boolean"
+          },
+          "tier": {
+            "enum": [
+              "active",
+              "wip",
+              "maintenance",
+              "unmaintained",
+              "archived"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "items": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "blueprint": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "heb-stack",
+                        "ts-lib",
+                        "rust-cli",
+                        "nuxt-module"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "docsRepo": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "effectiveTier": {
+                  "enum": [
+                    "active",
+                    "wip",
+                    "maintenance",
+                    "unmaintained",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "readmeTemplate": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "repo": {
+                  "type": "string"
+                },
+                "snapshot": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "properties": {
+                        "compliance": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "blueprintDrift": {
+                              "type": "boolean"
+                            },
+                            "coderabbit": {
+                              "type": "boolean"
+                            },
+                            "hebRelease": {
+                              "type": "boolean"
+                            },
+                            "readme": {
+                              "type": "boolean"
+                            },
+                            "renovate": {
+                              "type": "boolean"
+                            },
+                            "skills": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "blueprintDrift",
+                            "coderabbit",
+                            "hebRelease",
+                            "readme",
+                            "renovate",
+                            "skills"
+                          ],
+                          "type": "object"
+                        },
+                        "defaultBranch": {
+                          "type": "string"
+                        },
+                        "isArchived": {
+                          "type": "boolean"
+                        },
+                        "isMoonrepo": {
+                          "type": "boolean"
+                        },
+                        "latestRelease": {
+                          "anyOf": [
+                            {
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "openIssues": {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        "openPrs": {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        "packages": {
+                          "items": {
+                            "additionalProperties": true,
+                            "properties": {
+                              "dl30d": {
+                                "maximum": 9007199254740991,
+                                "minimum": -9007199254740991,
+                                "type": "integer"
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "path": {
+                                "type": "string"
+                              },
+                              "registry": {
+                                "enum": [
+                                  "npm",
+                                  "crates",
+                                  "pypi",
+                                  "jsr"
+                                ],
+                                "type": "string"
+                              },
+                              "version": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "dl30d",
+                              "name",
+                              "path",
+                              "registry",
+                              "version"
+                            ],
+                            "type": "object"
+                          },
+                          "type": "array"
+                        },
+                        "repo": {
+                          "type": "string"
+                        },
+                        "stars": {
+                          "maximum": 9007199254740991,
+                          "minimum": -9007199254740991,
+                          "type": "integer"
+                        },
+                        "syncedAt": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "compliance",
+                        "defaultBranch",
+                        "isArchived",
+                        "isMoonrepo",
+                        "latestRelease",
+                        "openIssues",
+                        "openPrs",
+                        "packages",
+                        "repo",
+                        "stars",
+                        "syncedAt"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "tier": {
+                  "enum": [
+                    "active",
+                    "wip",
+                    "maintenance",
+                    "unmaintained"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "blueprint",
+                "docsRepo",
+                "effectiveTier",
+                "enabled",
+                "readmeTemplate",
+                "repo",
+                "snapshot",
+                "tier"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "nestor.inventory.sync": {
+      "description": "Refresh repository snapshots and compliance flags from GitHub via the heb-release app.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "skippedArchived": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "syncedRepos": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "skippedArchived",
+          "syncedRepos"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorUpstreamError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorUpstreamError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "status": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "_tag",
+            "message",
+            "service",
+            "status"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "nestor.jobs.claim": {
+      "description": "Atomically claim the next queued job with a lease token and Worker-assigned model selection.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "exhaustedProviders": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "orchestrator": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "orchestrator"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "job": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "properties": {
+                  "assignedModel": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "properties": {
+                          "family": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "options": {
+                            "type": "object"
+                          },
+                          "provider": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "family",
+                          "model",
+                          "options",
+                          "provider"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "attempts": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "claimToken": {
+                    "type": "string"
+                  },
+                  "claimedUntil": {
+                    "type": "string"
+                  },
+                  "clientRequestId": {
+                    "type": "string"
+                  },
+                  "headSha": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "idempotencyKey": {
+                    "type": "string"
+                  },
+                  "implFamily": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "kind": {
+                    "enum": [
+                      "issue",
+                      "pr",
+                      "review",
+                      "renovate",
+                      "tooling",
+                      "skills",
+                      "readme",
+                      "docs",
+                      "release"
+                    ],
+                    "type": "string"
+                  },
+                  "refNumber": {
+                    "anyOf": [
+                      {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "repo": {
+                    "type": "string"
+                  },
+                  "reviewFamily": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reviewModel": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": true,
+                        "properties": {
+                          "family": {
+                            "type": "string"
+                          },
+                          "model": {
+                            "type": "string"
+                          },
+                          "options": {
+                            "type": "object"
+                          },
+                          "provider": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "family",
+                          "model",
+                          "options",
+                          "provider"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "round": {
+                    "maximum": 9007199254740991,
+                    "minimum": -9007199254740991,
+                    "type": "integer"
+                  },
+                  "summary": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "assignedModel",
+                  "attempts",
+                  "claimToken",
+                  "claimedUntil",
+                  "clientRequestId",
+                  "headSha",
+                  "id",
+                  "idempotencyKey",
+                  "implFamily",
+                  "kind",
+                  "refNumber",
+                  "repo",
+                  "reviewFamily",
+                  "reviewModel",
+                  "round",
+                  "summary"
+                ],
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "job"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorInvariantError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorInvariantError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false
+    },
+    "nestor.jobs.report": {
+      "description": "Report execution progress, pull request status, quota fallback, or completion for a claimed job.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "claimToken": {
+            "type": "string"
+          },
+          "classifierJson": {
+            "type": "object"
+          },
+          "exhaustedProvider": {
+            "type": "string"
+          },
+          "headSha": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "orchestratorRef": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "running",
+              "pr_opened",
+              "needs_review",
+              "changes_requested",
+              "approved",
+              "automerged",
+              "released",
+              "done",
+              "blocked",
+              "failed",
+              "quota_limit"
+            ],
+            "type": "string"
+          },
+          "refNumber": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "reviewFamily": {
+            "type": "string"
+          },
+          "reviewModel": {
+            "type": "string"
+          },
+          "shadowDecision": {
+            "type": "string"
+          },
+          "summary": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "claimToken",
+          "id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "nextJobId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "round": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "claimed",
+              "running",
+              "needs_review",
+              "automerged",
+              "released",
+              "done",
+              "blocked",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "nextJobId",
+          "round",
+          "status"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorInvariantError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorInvariantError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "NestorNotFoundError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorNotFoundError"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "id",
+            "resource"
+          ],
+          "type": "object"
+        },
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false
+    },
+    "nestor.metrics.collect": {
+      "description": "Collect daily and 30-day package download metrics into historical snapshots.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "repo": {
+            "type": "string"
+          },
+          "snapshotDate": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "collectedRepos": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "snapshotDate": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "collectedRepos",
+          "snapshotDate"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorUpstreamError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorUpstreamError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "status": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "_tag",
+            "message",
+            "service",
+            "status"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "nestor.metrics.overview": {
+      "description": "Read cached portfolio download totals, stars, and open-issue burndown series.",
+      "audience": [
+        "mcp",
+        "cli",
+        "web",
+        "rpc"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "days": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "repos": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "downloads30d": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "effectiveTier": {
+                  "enum": [
+                    "active",
+                    "wip",
+                    "maintenance",
+                    "unmaintained",
+                    "archived"
+                  ],
+                  "type": "string"
+                },
+                "openIssues": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "openPrs": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "packages": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "dl30d": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "path": {
+                        "type": "string"
+                      },
+                      "registry": {
+                        "enum": [
+                          "npm",
+                          "crates",
+                          "pypi",
+                          "jsr"
+                        ],
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "dl30d",
+                      "name",
+                      "path",
+                      "registry",
+                      "version"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "repo": {
+                  "type": "string"
+                },
+                "stars": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "downloads30d",
+                "effectiveTier",
+                "openIssues",
+                "openPrs",
+                "packages",
+                "repo",
+                "stars"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "series": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "clones1d": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "date": {
+                  "type": "string"
+                },
+                "downloads1d": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "downloads30d": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "openIssues": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "openPrs": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "stars": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                },
+                "views1d": {
+                  "maximum": 9007199254740991,
+                  "minimum": -9007199254740991,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "clones1d",
+                "date",
+                "downloads1d",
+                "downloads30d",
+                "openIssues",
+                "openPrs",
+                "stars",
+                "views1d"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "totals": {
+            "additionalProperties": true,
+            "properties": {
+              "activeRepos": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "automergedCount": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "downloads30d": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "openIssues": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              },
+              "stars": {
+                "maximum": 9007199254740991,
+                "minimum": -9007199254740991,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "activeRepos",
+              "automergedCount",
+              "downloads30d",
+              "openIssues",
+              "stars"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "repos",
+          "series",
+          "totals"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        }
+      },
+      "readOnly": true
+    },
+    "nestor.policy.set": {
+      "description": "Create or update a repository maintenance policy tier, pilot flag, or blueprint.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "blueprint": {
+            "anyOf": [
+              {
+                "enum": [
+                  "heb-stack",
+                  "ts-lib",
+                  "rust-cli",
+                  "nuxt-module"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "docsRepo": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "overrides": {
+            "type": "object"
+          },
+          "readmeTemplate": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "repo": {
+            "type": "string"
+          },
+          "tier": {
+            "enum": [
+              "active",
+              "wip",
+              "maintenance",
+              "unmaintained"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "repo",
+          "tier"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "policy": {
+            "additionalProperties": true,
+            "properties": {
+              "blueprint": {
+                "anyOf": [
+                  {
+                    "enum": [
+                      "heb-stack",
+                      "ts-lib",
+                      "rust-cli",
+                      "nuxt-module"
+                    ],
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "docsRepo": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "overrides": {
+                "type": "object"
+              },
+              "readmeTemplate": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "repo": {
+                "type": "string"
+              },
+              "tier": {
+                "enum": [
+                  "active",
+                  "wip",
+                  "maintenance",
+                  "unmaintained"
+                ],
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "blueprint",
+              "docsRepo",
+              "enabled",
+              "overrides",
+              "readmeTemplate",
+              "repo",
+              "tier",
+              "updatedAt"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "policy"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false,
+      "idempotent": true
+    },
+    "nestor.sweep.run": {
+      "description": "Run a maintenance sweep: recover expired leases, sync enabled repos, score PRs, verify releases, and queue jobs.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "dryRun": {
+            "type": "boolean"
+          },
+          "repo": {
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "automerged": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "expiredFailed": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "expiredRequeued": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "jobsEnqueued": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "needsReview": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "releasesVerified": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "shadowLogged": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          },
+          "sweptRepos": {
+            "maximum": 9007199254740991,
+            "minimum": -9007199254740991,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "automerged",
+          "expiredFailed",
+          "expiredRequeued",
+          "jobsEnqueued",
+          "needsReview",
+          "releasesVerified",
+          "shadowLogged",
+          "sweptRepos"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorInvariantError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorInvariantError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorUpstreamError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorUpstreamError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "service": {
+              "type": "string"
+            },
+            "status": {
+              "maximum": 9007199254740991,
+              "minimum": -9007199254740991,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "_tag",
+            "message",
+            "service",
+            "status"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false
+    }
+  }
+}

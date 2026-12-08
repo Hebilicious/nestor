@@ -1,0 +1,21 @@
+{
+  "name": "@nestor/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@effect/atom-vue": "catalog:",
+    "@hebilicious/cssforge": "catalog:",
+    "@hebilicious/cssforge-unplugin": "catalog:",
+    "@nestor/acidcat": "workspace:*",
+    "@nestor/browser-runtime": "workspace:*",
+    "effect": "catalog:",
+    "vue": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@vizejs/vite-plugin": "catalog:",
+    "vite-plus": "catalog:",
+    "vize": "catalog:"
+  }
+}

@@ -1,0 +1,16 @@
+language: "typescript"
+layer: "library"
+
+project:
+  title: "Browser runtime"
+  description: "Browser Layer providing remote capnweb RPC access and WebMCP discovery."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the browser runtime package."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]

@@ -1,0 +1,23 @@
+language: "typescript"
+layer: "application"
+
+project:
+  title: "CLI"
+  description: "nestor: the AcidCat catalog from a terminal over the Node host."
+
+toolchains:
+  default: ["javascript", "node", "pnpm"]
+
+tasks:
+  typecheck:
+    description: "Type-check the CLI package."
+    command: "tsc"
+    args: ["-p", "tsconfig.json"]
+    inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+
+  build:
+    description: "Bundle the command line into the standalone Node entry point."
+    command: "vp"
+    args: ["build"]
+    inputs: ["src/**/*.ts", "vite.config.ts", "package.json", "/packages/*/src/**/*.ts", "/packages/*/package.json"]
+    outputs: ["/.artifacts/cli/**/*"]
