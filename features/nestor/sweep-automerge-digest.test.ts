@@ -8,7 +8,9 @@ import type { PrAutomergeClassification } from "@nestor/acidcat/nestor-classifie
 import { DecisionClassifier } from "@nestor/acidcat/nestor-classifier";
 import {
   PackageVersionChecker,
+  emptyWorkspaceFileFetcherLayer,
   nestorControlPlaneLayer,
+  unconfiguredNpmDownloadsLayer,
 } from "@nestor/acidcat/nestor-control-plane";
 import { GitHubClient } from "@nestor/acidcat/nestor-github";
 import type {
@@ -182,7 +184,9 @@ function buildScenarioLayer(
     tokenGen,
     githubLayer,
     classifierLayer,
-    checkerLayer
+    checkerLayer,
+    emptyWorkspaceFileFetcherLayer,
+    unconfiguredNpmDownloadsLayer
   );
   return Layer.mergeAll(
     storeLayer,

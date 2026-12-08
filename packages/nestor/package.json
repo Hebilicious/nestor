@@ -17,11 +17,13 @@
     "./control-plane": "./src/control-plane.ts",
     "./digest": "./src/digest.ts",
     "./github": "./src/github.ts",
+    "./metrics": "./src/metrics.ts",
     "./queue": "./src/queue.ts",
     "./release-verify": "./src/release-verify.ts",
     "./runtime": "./src/runtime.ts",
     "./store": "./src/store.ts",
-    "./sweep": "./src/sweep.ts"
+    "./sweep": "./src/sweep.ts",
+    "./workspace-discovery": "./src/workspace-discovery.ts"
   },
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",
