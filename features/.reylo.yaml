@@ -1,0 +1,3 @@
+direct_url: sqlite:../packages/nestor/reylo/dev.db
+dir: ../packages/nestor/reylo
+sqlcommenter: false

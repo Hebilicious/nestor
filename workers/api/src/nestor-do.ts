@@ -3,9 +3,14 @@ import type { AcidCatServices } from "@nestor/acidcat";
 import { NestorStorageErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorStorageError } from "@nestor/acidcat/nestor";
 import {
+  nestorControlPlaneLayer,
+  unconfiguredDecisionClassifierLayer,
+  unconfiguredGitHubClientLayer,
+  unconfiguredPackageVersionCheckerLayer,
+} from "@nestor/acidcat/nestor-control-plane";
+import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
-  queueControlPlaneLayer,
   runScheduledLeaseReaper,
 } from "@nestor/acidcat/nestor-queue";
 import { durableObjectStoreLayer } from "@nestor/acidcat/nestor-store";
@@ -100,9 +105,12 @@ export const NestorDOLive = NestorDO.make(
       const runtimeLayer = Layer.mergeAll(
         storeLayer,
         alarmLayer,
-        randomUuidTokenLayer
+        randomUuidTokenLayer,
+        unconfiguredGitHubClientLayer,
+        unconfiguredDecisionClassifierLayer,
+        unconfiguredPackageVersionCheckerLayer
       );
-      const services: AcidCatServices = queueControlPlaneLayer.pipe(
+      const services: AcidCatServices = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)
       );
 

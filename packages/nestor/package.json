@@ -7,16 +7,21 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./automerge-policy": "./src/automerge-policy.ts",
     "./classifier": "./src/classifier.ts",
     "./classifier-clef": "./src/classifier-clef.ts",
     "./classifier-jev": "./src/classifier-jev.ts",
     "./classifier-ledger": "./src/classifier-ledger.ts",
     "./classifier-questions": "./src/classifier-questions.ts",
     "./contracts": "./src/contracts.ts",
+    "./control-plane": "./src/control-plane.ts",
+    "./digest": "./src/digest.ts",
     "./github": "./src/github.ts",
     "./queue": "./src/queue.ts",
+    "./release-verify": "./src/release-verify.ts",
     "./runtime": "./src/runtime.ts",
-    "./store": "./src/store.ts"
+    "./store": "./src/store.ts",
+    "./sweep": "./src/sweep.ts"
   },
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",

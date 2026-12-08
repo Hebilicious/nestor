@@ -1,0 +1,958 @@
+import { Clock, DateTime, Effect, Option, Predicate, Schema } from "effect";
+
+import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
+import {
+  evaluatePullRequestPolicy,
+  isHebReleaseAuthor,
+} from "./automerge-policy.ts";
+import { recordPrClassificationSync } from "./classifier-ledger.ts";
+import {
+  DecisionClassifier,
+  parseAutomergeConfig,
+  toClassifierJson,
+} from "./classifier.ts";
+import type {
+  AutomergeConfig,
+  AutomergeGateOutcome,
+  PrAutomergeClassification,
+} from "./classifier.ts";
+import type {
+  AgentLedgerRecord,
+  ComplianceAuditEntry,
+  ComplianceAuditInput,
+  ComplianceAuditOutput,
+  ComplianceFlags,
+  DerivedTier,
+  InventoryListInput,
+  InventoryListOutput,
+  InventorySyncInput,
+  InventorySyncOutput,
+  MaintenanceTier,
+  NestorInvariantError,
+  NestorStorageError,
+  NestorUpstreamError,
+  NestorValidationError,
+  PackageSnapshot,
+  PolicySetInput,
+  PolicySetOutput,
+  RepoInventoryEntry,
+  RepoSnapshotRecord,
+  SweepRunInput,
+  SweepRunOutput,
+} from "./contracts.ts";
+import {
+  NestorInvariantErrorSchema,
+  NestorValidationErrorSchema,
+} from "./contracts.ts";
+import { GitHubClient } from "./github.ts";
+import type {
+  GitHubPullRequestSummary,
+  GitHubRepoFilesSummary,
+  GitHubRepoSnapshot,
+} from "./github.ts";
+import { ClaimTokenGenerator, reapExpiredLeasesSync } from "./queue.ts";
+import {
+  PackageVersionChecker,
+  selectReleaseTargets,
+} from "./release-verify.ts";
+import { NestorStore } from "./store.ts";
+
+const RootPackageJsonSchema = Schema.fromJsonString(
+  Schema.Struct({
+    name: Schema.String,
+    private: Schema.optionalKey(Schema.Boolean),
+    version: Schema.optionalKey(Schema.String),
+  })
+);
+const decodeRootPackageJson = Schema.decodeUnknownOption(RootPackageJsonSchema);
+
+function nowIsoEffect(): Effect.Effect<string> {
+  return Clock.currentTimeMillis.pipe(
+    Effect.map((millis) => DateTime.formatIso(DateTime.makeUnsafe(millis)))
+  );
+}
+
+export function deriveEffectiveTier(
+  tier: MaintenanceTier,
+  isArchived: boolean
+): DerivedTier {
+  return isArchived ? "archived" : tier;
+}
+
+export function deriveComplianceFlags(
+  files: GitHubRepoFilesSummary
+): ComplianceFlags {
+  const hebRelease =
+    files.releaseWorkflowText !== null &&
+    files.releaseWorkflowText.includes("create-github-app-token") &&
+    !files.releaseWorkflowText.includes("secrets.GITHUB_TOKEN");
+
+  return {
+    blueprintDrift: false,
+    coderabbit: files.hasCodeRabbitConfig,
+    hebRelease,
+    readme: files.readmeText !== null && files.readmeText.trim().length > 0,
+    renovate: files.renovateConfigText !== null,
+    skills: files.hasSkillsDir && files.agentsMdText !== null,
+  };
+}
+
+function inferRootPackages(
+  files: GitHubRepoFilesSummary,
+  existing: readonly PackageSnapshot[]
+): readonly PackageSnapshot[] {
+  if (existing.length > 0) {
+    return existing;
+  }
+  if (files.packageJsonText === null) {
+    return [];
+  }
+  const parsed = decodeRootPackageJson(files.packageJsonText);
+  if (Option.isNone(parsed) || parsed.value.private === true) {
+    return [];
+  }
+  return [
+    {
+      dl30d: 0,
+      name: parsed.value.name,
+      path: "package.json",
+      registry: "npm",
+      version: parsed.value.version ?? "0.0.0",
+    },
+  ];
+}
+
+function buildSnapshotUpsertInput(
+  snapshot: GitHubRepoSnapshot,
+  existingSnapshot: RepoSnapshotRecord | null,
+  syncedAt: string
+) {
+  return {
+    compliance: deriveComplianceFlags(snapshot.files),
+    defaultBranch: snapshot.defaultBranch,
+    isArchived: snapshot.isArchived,
+    isMoonrepo: snapshot.files.moonWorkspaceText !== null,
+    latestRelease: snapshot.latestRelease,
+    openIssues: snapshot.openIssuesCount,
+    openPrs: snapshot.openPrsCount,
+    packages: inferRootPackages(
+      snapshot.files,
+      existingSnapshot?.packages ?? []
+    ),
+    repo: snapshot.repo,
+    stars: snapshot.stars,
+    syncedAt,
+  };
+}
+
+export function listRepoInventory(
+  input: InventoryListInput
+): Effect.Effect<InventoryListOutput, NestorStorageError, NestorStore> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const rows = yield* store.withSyncTx((tx) => {
+      const policies = tx.listRepoPolicies();
+      const snapshots = new Map(
+        tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
+      );
+      return { policies, snapshots };
+    });
+
+    const items: RepoInventoryEntry[] = [];
+    for (const policy of rows.policies) {
+      if (input.enabledOnly === true && !policy.enabled) {
+        continue;
+      }
+      const snapshot = rows.snapshots.get(policy.repo) ?? null;
+      const effectiveTier = deriveEffectiveTier(
+        policy.tier,
+        snapshot?.isArchived ?? false
+      );
+      if (input.tier !== undefined && effectiveTier !== input.tier) {
+        continue;
+      }
+      items.push({
+        blueprint: policy.blueprint,
+        docsRepo: policy.docsRepo,
+        effectiveTier,
+        enabled: policy.enabled,
+        readmeTemplate: policy.readmeTemplate,
+        repo: policy.repo,
+        snapshot,
+        tier: policy.tier,
+      });
+    }
+
+    return { items };
+  });
+}
+
+export function setRepoPolicy(
+  input: PolicySetInput
+): Effect.Effect<
+  PolicySetOutput,
+  NestorStorageError | NestorValidationError,
+  NestorStore
+> {
+  return Effect.gen(function* () {
+    const trimmedRepo = input.repo.trim();
+    if (!trimmedRepo.includes("/")) {
+      return yield* Effect.fail(
+        NestorValidationErrorSchema.make({
+          message: `Repository policy slug "${input.repo}" must be formatted as owner/name.`,
+        })
+      );
+    }
+
+    const store = yield* NestorStore;
+    const updatedAt = yield* nowIsoEffect();
+    const policy = yield* store.withSyncTx((tx) => {
+      const existing = tx.getRepoPolicy(trimmedRepo);
+      return tx.upsertRepoPolicy({
+        blueprint:
+          input.blueprint === undefined
+            ? (existing?.blueprint ?? null)
+            : input.blueprint,
+        docsRepo:
+          input.docsRepo === undefined
+            ? (existing?.docsRepo ?? null)
+            : input.docsRepo,
+        enabled: input.enabled ?? existing?.enabled ?? false,
+        overrides: input.overrides ?? existing?.overrides ?? {},
+        readmeTemplate:
+          input.readmeTemplate === undefined
+            ? (existing?.readmeTemplate ?? null)
+            : input.readmeTemplate,
+        repo: trimmedRepo,
+        tier: input.tier,
+        updatedAt,
+      });
+    });
+
+    return { policy };
+  });
+}
+
+function isFullyCompliant(flags: ComplianceFlags): boolean {
+  return (
+    flags.renovate &&
+    flags.coderabbit &&
+    flags.hebRelease &&
+    flags.skills &&
+    flags.readme &&
+    !flags.blueprintDrift
+  );
+}
+
+export function auditCompliance(
+  input: ComplianceAuditInput
+): Effect.Effect<ComplianceAuditOutput, NestorStorageError, NestorStore> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const data = yield* store.withSyncTx((tx) => ({
+      policies: tx.listRepoPolicies(),
+      snapshots: new Map(
+        tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
+      ),
+    }));
+
+    const items: ComplianceAuditEntry[] = [];
+    for (const policy of data.policies) {
+      if (input.repo !== undefined && policy.repo !== input.repo) {
+        continue;
+      }
+      const snapshot = data.snapshots.get(policy.repo);
+      if (snapshot === undefined) {
+        continue;
+      }
+      if (
+        input.onlyNonCompliant === true &&
+        isFullyCompliant(snapshot.compliance)
+      ) {
+        continue;
+      }
+      items.push({
+        compliance: snapshot.compliance,
+        effectiveTier: deriveEffectiveTier(policy.tier, snapshot.isArchived),
+        isMoonrepo: snapshot.isMoonrepo,
+        repo: policy.repo,
+      });
+    }
+
+    return { items };
+  });
+}
+
+function toInvariantOrUpstream(
+  cause: NestorUpstreamError | NestorValidationError
+): NestorUpstreamError | NestorInvariantError {
+  if (Predicate.isTagged(cause, "NestorUpstreamError")) {
+    return cause;
+  }
+  return NestorInvariantErrorSchema.make({ message: cause.message });
+}
+
+export function syncRepoInventory(
+  input: InventorySyncInput
+): Effect.Effect<
+  InventorySyncOutput,
+  NestorStorageError | NestorUpstreamError | NestorValidationError,
+  NestorStore | GitHubClient
+> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const github = yield* GitHubClient;
+    const syncedAt = yield* nowIsoEffect();
+
+    const policies = yield* store.withSyncTx((tx) => {
+      if (input.repo !== undefined) {
+        const single = tx.getRepoPolicy(input.repo);
+        return single === null ? [] : [single];
+      }
+      return tx.listRepoPolicies();
+    });
+
+    if (policies.length === 0) {
+      return { skippedArchived: 0, syncedRepos: 0 };
+    }
+
+    const snapshots = yield* github.fetchRepoSnapshots(
+      policies.map((entry) => entry.repo)
+    );
+
+    return yield* store.withSyncTx((tx) => {
+      let skippedArchived = 0;
+      let syncedRepos = 0;
+      for (const remote of snapshots) {
+        const existing = tx.getRepoSnapshot(remote.repo);
+        tx.upsertRepoSnapshot(
+          buildSnapshotUpsertInput(remote, existing, syncedAt)
+        );
+        syncedRepos += 1;
+        if (remote.isArchived) {
+          skippedArchived += 1;
+        }
+      }
+      return { skippedArchived, syncedRepos };
+    });
+  });
+}
+
+function hasApprovedCrossModelReview(
+  ledgerRows: readonly AgentLedgerRecord[],
+  repo: string,
+  prNumber: number
+): boolean {
+  const reviews = ledgerRows.filter(
+    (row) =>
+      row.repo === repo && row.kind === "review" && row.refNumber === prNumber
+  );
+  if (reviews.length === 0) {
+    return false;
+  }
+  const [latest] = reviews.toSorted((left, right) =>
+    right.updatedAt.localeCompare(left.updatedAt)
+  );
+  return (
+    latest !== undefined &&
+    latest.status === "done" &&
+    latest.implFamily !== null &&
+    latest.reviewFamily !== null &&
+    latest.implFamily !== latest.reviewFamily
+  );
+}
+
+interface SweepStats {
+  automerged: number;
+  jobsEnqueued: number;
+  needsReview: number;
+  releasesVerified: number;
+  shadowLogged: number;
+}
+
+function recordNonClassifiedPrSync(params: {
+  readonly automergeConfig: AutomergeConfig;
+  readonly existing: AgentLedgerRecord | null;
+  readonly id: string;
+  readonly nowIso: string;
+  readonly outcome: DeterministicPrPolicyOutcome;
+  readonly pr: GitHubPullRequestSummary;
+  readonly repo: string;
+  readonly stats: SweepStats;
+}) {
+  const { existing, outcome, pr, repo, stats } = params;
+  const idempotencyKey = `${repo}:${outcome.kind}:${pr.number}:${pr.headRefOid}`;
+  const isShadowRelease =
+    outcome.outcome === "deterministic_automerge_release" &&
+    params.automergeConfig.mode === "shadow";
+
+  if (outcome.outcome === "renovate_owns_security") {
+    return null;
+  }
+
+  if (isShadowRelease) {
+    stats.shadowLogged += 1;
+  } else {
+    stats.needsReview += 1;
+  }
+
+  const preservedStatus =
+    existing !== null &&
+    (existing.status === "claimed" || existing.status === "running")
+      ? existing.status
+      : ("needs_review" as const);
+
+  return {
+    ...leaseFieldsOrDefaults(existing),
+    classifierJson: {
+      deterministicOutcome: outcome.outcome,
+      mode: params.automergeConfig.mode,
+      prClass: outcome.prClass,
+      reason: outcome.reason,
+    },
+    createdAt: existing?.createdAt ?? params.nowIso,
+    headSha: pr.headRefOid,
+    id: existing?.id ?? params.id,
+    idempotencyKey,
+    kind: outcome.kind,
+    refNumber: pr.number,
+    repo,
+    shadowDecision: isShadowRelease ? "automerge" : null,
+    status: preservedStatus,
+    summary: `PR #${pr.number} (${outcome.prClass}): ${outcome.reason}`,
+    updatedAt: params.nowIso,
+  };
+}
+
+function leaseFieldsOrDefaults(existing: AgentLedgerRecord | null) {
+  if (existing === null) {
+    return {
+      attempts: 0,
+      claimToken: null,
+      claimedUntil: null,
+      digestSeenAt: null,
+      implFamily: null,
+      implModel: null,
+      orchestrator: null,
+      orchestratorRef: null,
+      reviewFamily: null,
+      reviewModel: null,
+      round: 1,
+    };
+  }
+  return {
+    attempts: existing.attempts,
+    claimToken: existing.claimToken,
+    claimedUntil: existing.claimedUntil,
+    digestSeenAt: existing.digestSeenAt,
+    implFamily: existing.implFamily,
+    implModel: existing.implModel,
+    orchestrator: existing.orchestrator,
+    orchestratorRef: existing.orchestratorRef,
+    reviewFamily: existing.reviewFamily,
+    reviewModel: existing.reviewModel,
+    round: existing.round,
+  };
+}
+
+function confirmAutoMergeOnGitHub(params: {
+  readonly classification: PrAutomergeClassification | null;
+  readonly dryRun: boolean;
+  readonly gate: AutomergeGateOutcome | null;
+  readonly id: string;
+  readonly idempotencyKey: string;
+  readonly kind: AgentLedgerRecord["kind"];
+  readonly nowIso: string;
+  readonly pr: GitHubPullRequestSummary;
+  readonly repo: string;
+  readonly stats: SweepStats;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  NestorStore | GitHubClient
+> {
+  return Effect.gen(function* () {
+    const github = yield* GitHubClient;
+    const store = yield* NestorStore;
+
+    if (params.dryRun) {
+      params.stats.shadowLogged += 1;
+      return;
+    }
+
+    if (!params.pr.autoMergeEnabled) {
+      yield* github
+        .enablePullRequestAutoMerge({
+          expectedHeadOid: params.pr.headRefOid,
+          pullRequestId: params.pr.id,
+        })
+        .pipe(Effect.mapError(toInvariantOrUpstream));
+    }
+
+    const classifierJson =
+      params.classification !== null && params.gate !== null
+        ? toClassifierJson(params.classification, params.gate)
+        : { deterministicOutcome: "deterministic_automerge_release" };
+
+    yield* store.withSyncTx((tx) => {
+      const existing = tx.getLedgerJobByKey(params.idempotencyKey);
+      tx.upsertLedgerObservation({
+        ...leaseFieldsOrDefaults(existing),
+        classifierJson,
+        createdAt: existing?.createdAt ?? params.nowIso,
+        headSha: params.pr.headRefOid,
+        id: existing?.id ?? params.id,
+        idempotencyKey: params.idempotencyKey,
+        kind: params.kind,
+        refNumber: params.pr.number,
+        repo: params.repo,
+        shadowDecision: null,
+        status: "automerged",
+        summary: `Auto-merge enabled for PR #${params.pr.number} (${params.pr.title})`,
+        updatedAt: params.nowIso,
+      });
+    });
+
+    params.stats.automerged += 1;
+  });
+}
+
+function handleSinglePullRequest(params: {
+  readonly automergeConfig: AutomergeConfig;
+  readonly dryRun: boolean;
+  readonly ledgerRows: readonly AgentLedgerRecord[];
+  readonly nowIso: string;
+  readonly pr: GitHubPullRequestSummary;
+  readonly repo: string;
+  readonly stats: SweepStats;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  NestorStore | GitHubClient | DecisionClassifier | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const classifier = yield* DecisionClassifier;
+    const tokenGen = yield* ClaimTokenGenerator;
+    const { automergeConfig, pr, repo, stats } = params;
+
+    const policyOutcome = evaluatePullRequestPolicy(pr, {
+      crossModelReviewApproved: hasApprovedCrossModelReview(
+        params.ledgerRows,
+        repo,
+        pr.number
+      ),
+      maxLoc: automergeConfig.maxLoc,
+    });
+
+    const generatedId = yield* tokenGen.nextToken();
+    const rowId = `job-${generatedId}`;
+
+    if (policyOutcome.outcome === "deterministic_automerge_release") {
+      if (automergeConfig.mode === "live") {
+        const key = `${repo}:release:${pr.number}:${pr.headRefOid}`;
+        yield* confirmAutoMergeOnGitHub({
+          classification: null,
+          dryRun: params.dryRun,
+          gate: null,
+          id: rowId,
+          idempotencyKey: key,
+          kind: "release",
+          nowIso: params.nowIso,
+          pr,
+          repo,
+          stats,
+        });
+        return;
+      }
+      yield* store.withSyncTx((tx) => {
+        const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
+        const existing = tx.getLedgerJobByKey(key);
+        const shadowObs = recordNonClassifiedPrSync({
+          automergeConfig,
+          existing,
+          id: rowId,
+          nowIso: params.nowIso,
+          outcome: policyOutcome,
+          pr,
+          repo,
+          stats,
+        });
+        if (shadowObs !== null) {
+          tx.upsertLedgerObservation(shadowObs);
+        }
+      });
+      return;
+    }
+
+    if (!policyOutcome.enqueueClassifier) {
+      yield* store.withSyncTx((tx) => {
+        const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
+        const existing = tx.getLedgerJobByKey(key);
+        const obs = recordNonClassifiedPrSync({
+          automergeConfig,
+          existing,
+          id: rowId,
+          nowIso: params.nowIso,
+          outcome: policyOutcome,
+          pr,
+          repo,
+          stats,
+        });
+        if (obs !== null) {
+          tx.upsertLedgerObservation(obs);
+        }
+      });
+      return;
+    }
+
+    const classification = yield* classifier
+      .classifyPr({
+        author: pr.authorLogin ?? "unknown",
+        body: pr.body,
+        changedFiles: pr.files,
+        diffLines: pr.additions + pr.deletions,
+        diffSummary: `${pr.changedFiles} files (+${pr.additions}/-${pr.deletions})`,
+        isExternalContributor: false,
+        isRenovate: policyOutcome.kind === "renovate",
+        labels: pr.labels,
+        number: pr.number,
+        repo,
+        title: pr.title,
+      })
+      .pipe(Effect.mapError(toInvariantOrUpstream));
+
+    const idempotencyKey = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
+    const recorded = yield* store.withSyncTx((tx) =>
+      recordPrClassificationSync({
+        automergeConfig,
+        input: {
+          classification,
+          diffLines: pr.additions + pr.deletions,
+          headSha: pr.headRefOid,
+          id: rowId,
+          idempotencyKey,
+          kind: policyOutcome.kind,
+          refNumber: pr.number,
+          repo,
+          statusWhenRecorded: "needs_review",
+          summary: `PR #${pr.number}: ${pr.title}`,
+        },
+        nowIso: params.nowIso,
+        tx,
+      })
+    );
+
+    if (recorded.gate.mode === "shadow") {
+      stats.shadowLogged += 1;
+      return;
+    }
+
+    if (recorded.gate.shouldEnableAutoMerge) {
+      yield* confirmAutoMergeOnGitHub({
+        classification,
+        dryRun: params.dryRun,
+        gate: recorded.gate,
+        id: recorded.record.id,
+        idempotencyKey,
+        kind: policyOutcome.kind,
+        nowIso: params.nowIso,
+        pr,
+        repo,
+        stats,
+      });
+      return;
+    }
+
+    stats.needsReview += 1;
+  });
+}
+
+function verifyLatestReleaseEffect(params: {
+  readonly latestRelease: string | null;
+  readonly nowIso: string;
+  readonly packages: readonly PackageSnapshot[];
+  readonly repo: string;
+  readonly stats: SweepStats;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError,
+  NestorStore | PackageVersionChecker | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const { latestRelease } = params;
+    if (latestRelease === null) {
+      return;
+    }
+    const targets = selectReleaseTargets(params.packages, latestRelease);
+    if (targets.length === 0) {
+      return;
+    }
+
+    const checker = yield* PackageVersionChecker;
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+
+    const releaseKey = `${params.repo}:release:0:${latestRelease}`;
+    const alreadyRecorded = yield* store.withSyncTx(
+      (tx) => tx.getLedgerJobByKey(releaseKey) !== null
+    );
+    if (alreadyRecorded) {
+      return;
+    }
+
+    let allPublished = true;
+    for (const target of targets) {
+      const check = yield* checker.verifyPublished(target);
+      if (!check.published) {
+        allPublished = false;
+        break;
+      }
+    }
+    if (!allPublished) {
+      return;
+    }
+
+    const token = yield* tokenGen.nextToken();
+    yield* store.withSyncTx((tx) => {
+      tx.upsertLedgerObservation({
+        attempts: 0,
+        claimToken: null,
+        claimedUntil: null,
+        classifierJson: {
+          packages: targets.map((t) => `${t.name}@${t.expectedVersion}`),
+          verifiedRelease: latestRelease,
+        },
+        createdAt: params.nowIso,
+        digestSeenAt: null,
+        headSha: latestRelease,
+        id: `job-${token}`,
+        idempotencyKey: releaseKey,
+        implFamily: null,
+        implModel: null,
+        kind: "release",
+        orchestrator: null,
+        orchestratorRef: null,
+        refNumber: 0,
+        repo: params.repo,
+        reviewFamily: null,
+        reviewModel: null,
+        round: 1,
+        shadowDecision: null,
+        status: "released",
+        summary: `Verified published release ${latestRelease} (${targets.map((t) => `${t.name}@${t.expectedVersion}`).join(", ")})`,
+        updatedAt: params.nowIso,
+      });
+    });
+
+    params.stats.releasesVerified += 1;
+  });
+}
+
+function isTrustedIssueAuthor(
+  repo: string,
+  authorLogin: string | null
+): boolean {
+  if (authorLogin === null) {
+    return false;
+  }
+  const [owner] = repo.split("/");
+  return authorLogin === owner || isHebReleaseAuthor(authorLogin);
+}
+
+function enqueueTrustedIssues(params: {
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly snapshot: GitHubRepoSnapshot;
+  readonly stats: SweepStats;
+}): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
+  return Effect.gen(function* () {
+    if (params.dryRun || params.snapshot.issues.length === 0) {
+      return;
+    }
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+    for (const issue of params.snapshot.issues) {
+      const key = `${params.snapshot.repo}:issue:${issue.number}:${params.snapshot.defaultBranch}`;
+      const generated = yield* tokenGen.nextToken();
+      const trusted = isTrustedIssueAuthor(
+        params.snapshot.repo,
+        issue.authorLogin
+      );
+      const outcome = yield* store.withSyncTx((tx) => {
+        if (tx.getLedgerJobByKey(key) !== null) {
+          return "existing" as const;
+        }
+        tx.enqueueLedgerJob({
+          attempts: 0,
+          claimToken: null,
+          claimedUntil: null,
+          classifierJson: trusted
+            ? null
+            : {
+                externalAuthor: issue.authorLogin,
+                reason: "External issue requires human confirmation",
+              },
+          createdAt: params.nowIso,
+          digestSeenAt: null,
+          headSha: params.snapshot.defaultBranch,
+          id: `job-${generated}`,
+          idempotencyKey: key,
+          implFamily: null,
+          implModel: null,
+          kind: "issue",
+          orchestrator: null,
+          orchestratorRef: null,
+          refNumber: issue.number,
+          repo: params.snapshot.repo,
+          reviewFamily: null,
+          reviewModel: null,
+          round: 1,
+          shadowDecision: null,
+          status: trusted ? "queued" : "needs_review",
+          summary: `Issue #${issue.number}: ${issue.title}`,
+          updatedAt: params.nowIso,
+        });
+        return trusted ? ("queued" as const) : ("needs_review" as const);
+      });
+      if (outcome === "queued") {
+        params.stats.jobsEnqueued += 1;
+      } else if (outcome === "needs_review") {
+        params.stats.needsReview += 1;
+      }
+    }
+  });
+}
+
+/**
+ * Execute one Nestor maintenance sweep:
+ * 1) Reap expired claim leases synchronously
+ * 2) Sync enabled non-archived repositories from GitHub
+ * 3) Evaluate deterministic preconditions BEFORE System One DecisionClassifier
+ * 4) Isolate external contributor PRs as remote-only `needs_review` (never queued locally)
+ * 5) Execute guarded native `enablePullRequestAutoMerge` only when `mode === "live"` and `!dryRun`
+ * 6) Verify published npm package versions for Changesets releases and enqueue open issues
+ */
+export function runMaintenanceSweep(
+  input: SweepRunInput
+): Effect.Effect<
+  SweepRunOutput,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  | NestorStore
+  | GitHubClient
+  | DecisionClassifier
+  | PackageVersionChecker
+  | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const github = yield* GitHubClient;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+    const dryRun = input.dryRun === true;
+
+    const initial = yield* store.withSyncTx((tx) => {
+      const recovery = reapExpiredLeasesSync(tx, nowMs);
+      const policies = tx
+        .listRepoPolicies()
+        .filter(
+          (policy) =>
+            policy.enabled &&
+            (input.repo === undefined || policy.repo === input.repo)
+        );
+      const cachedSnapshots = new Map(
+        tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
+      );
+      const automergeConfig = parseAutomergeConfig(
+        tx.getRuntimeConfig("automerge")?.value ?? null
+      );
+      const targetPolicies = policies.filter(
+        (policy) => cachedSnapshots.get(policy.repo)?.isArchived !== true
+      );
+      const ledgerRows = tx.listLedgerJobs();
+      return { automergeConfig, ledgerRows, recovery, targetPolicies };
+    });
+
+    if (initial.targetPolicies.length === 0) {
+      return {
+        automerged: 0,
+        expiredFailed: initial.recovery.failedIds.length,
+        expiredRequeued: initial.recovery.requeuedIds.length,
+        jobsEnqueued: 0,
+        needsReview: 0,
+        releasesVerified: 0,
+        shadowLogged: 0,
+        sweptRepos: 0,
+      };
+    }
+
+    const remoteSnapshots = yield* github
+      .fetchRepoSnapshots(initial.targetPolicies.map((entry) => entry.repo))
+      .pipe(Effect.mapError(toInvariantOrUpstream));
+
+    const persistedSnapshots = yield* store.withSyncTx((tx) => {
+      const saved: {
+        readonly remote: GitHubRepoSnapshot;
+        readonly stored: RepoSnapshotRecord;
+      }[] = [];
+      for (const remote of remoteSnapshots) {
+        const existing = tx.getRepoSnapshot(remote.repo);
+        const stored = tx.upsertRepoSnapshot(
+          buildSnapshotUpsertInput(remote, existing, nowIso)
+        );
+        if (!remote.isArchived) {
+          saved.push({ remote, stored });
+        }
+      }
+      return saved;
+    });
+
+    const stats: SweepStats = {
+      automerged: 0,
+      jobsEnqueued: 0,
+      needsReview: 0,
+      releasesVerified: 0,
+      shadowLogged: 0,
+    };
+
+    for (const { remote, stored } of persistedSnapshots) {
+      for (const pr of remote.pullRequests) {
+        yield* handleSinglePullRequest({
+          automergeConfig: initial.automergeConfig,
+          dryRun,
+          ledgerRows: initial.ledgerRows,
+          nowIso,
+          pr,
+          repo: remote.repo,
+          stats,
+        });
+      }
+
+      yield* verifyLatestReleaseEffect({
+        latestRelease: remote.latestRelease,
+        nowIso,
+        packages: stored.packages,
+        repo: remote.repo,
+        stats,
+      });
+
+      yield* enqueueTrustedIssues({
+        dryRun,
+        nowIso,
+        snapshot: remote,
+        stats,
+      });
+    }
+
+    return {
+      automerged: stats.automerged,
+      expiredFailed: initial.recovery.failedIds.length,
+      expiredRequeued: initial.recovery.requeuedIds.length,
+      jobsEnqueued: stats.jobsEnqueued,
+      needsReview: stats.needsReview,
+      releasesVerified: stats.releasesVerified,
+      shadowLogged: stats.shadowLogged,
+      sweptRepos: persistedSnapshots.length,
+    };
+  });
+}
