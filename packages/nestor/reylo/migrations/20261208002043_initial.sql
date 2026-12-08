@@ -74,3 +74,5 @@ create index idx_metric_snapshots_date
   ON metric_snapshots (snapshot_date);
 create index idx_repo_policies_tier
   ON repo_policies (tier);
+create unique index idx_agent_ledger_dedup
+  ON agent_ledger (repo, kind, ref_number, head_sha);

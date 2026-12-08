@@ -19,7 +19,7 @@ tasks:
   db-lock:
     description: "Verify or update reylo migrations lockfile against reylo/schema.sql."
     command: "reylo"
-    args: ["migrate", "dev", "--name", "initial"]
+    args: ["migrate", "dev"]
     options:
       cache: false
       runInCI: "skip"

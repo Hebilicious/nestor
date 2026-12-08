@@ -32,10 +32,10 @@ import {
   runAckAllDigestJobs,
   runAckDigestJob,
   runAckDigestJobsByRepo,
-  runClaimNextQueuedJob,
-  runClaimNextQueuedJobByRepo,
   runEnqueueLedgerJob,
   runFailExpiredLeases,
+  runFindNextQueuedJob,
+  runFindNextQueuedJobByRepo,
   runGetLedgerJob,
   runGetLedgerJobByKey,
   runGetRepoPolicy,
@@ -182,6 +182,7 @@ export interface UpdateLedgerJobReportInput {
   readonly claimToken: string | null;
   readonly claimedUntil: string | null;
   readonly classifierJson: JsonRecord | null;
+  readonly expectedClaimToken: string;
   readonly headSha: string | null;
   readonly id: string;
   readonly orchestratorRef: string | null;
@@ -440,8 +441,8 @@ export function createSyncStoreTx(
     findNextQueuedJob: (repo) => {
       const row =
         repo === undefined
-          ? runClaimNextQueuedJob(client)
-          : runClaimNextQueuedJobByRepo(client, repo);
+          ? runFindNextQueuedJob(client)
+          : runFindNextQueuedJobByRepo(client, repo);
       return row === null ? null : mapAgentLedgerRow(row);
     },
     getLedgerJob: (id) => {
@@ -506,6 +507,7 @@ export function createSyncStoreTx(
           input.classifierJson === null
             ? null
             : JSON.stringify(input.classifierJson),
+        expected_claim_token: input.expectedClaimToken,
         head_sha: input.headSha,
         id: input.id,
         orchestrator_ref: input.orchestratorRef,
@@ -667,6 +669,7 @@ export function migrateDurableObjectStorage(
 export function ensureDurableObjectSchema(
   storage: DurableObjectSqlStorage
 ): void {
+  storage.sql.exec("PRAGMA foreign_keys = ON;");
   storage.transactionSync(() => {
     if (!hasAgentLedgerTableDo(storage.sql)) {
       storage.sql.exec(INITIAL_SCHEMA_SQL);
@@ -679,6 +682,7 @@ export function durableObjectStoreLayer(
   storage: DurableObjectSqlStorage,
   options: DurableObjectStoreOptions = {}
 ): Layer.Layer<NestorStore> {
+  storage.sql.exec("PRAGMA foreign_keys = ON;");
   if (options.useBundledMigrations === true) {
     migrateDurableObjectStorage(storage);
   } else {

@@ -3,10 +3,10 @@ import type { SyncClientFor } from "reylo";
 import ackAllDigestJobsQuery from "./sql/ack_all_digest_jobs.sql";
 import ackDigestJobQuery from "./sql/ack_digest_job.sql";
 import ackDigestJobsByRepoQuery from "./sql/ack_digest_jobs_by_repo.sql";
-import claimNextQueuedJobQuery from "./sql/claim_next_queued_job.sql";
-import claimNextQueuedJobByRepoQuery from "./sql/claim_next_queued_job_by_repo.sql";
 import enqueueLedgerJobQuery from "./sql/enqueue_ledger_job.sql";
 import failExpiredLeasesQuery from "./sql/fail_expired_leases.sql";
+import findNextQueuedJobQuery from "./sql/find_next_queued_job.sql";
+import findNextQueuedJobByRepoQuery from "./sql/find_next_queued_job_by_repo.sql";
 import getLedgerJobQuery from "./sql/get_ledger_job.sql";
 import getLedgerJobByKeyQuery from "./sql/get_ledger_job_by_key.sql";
 import getRepoPolicyQuery from "./sql/get_repo_policy.sql";
@@ -189,6 +189,7 @@ export interface UpdateLedgerJobReportSqlParams {
   readonly claim_token: string | null;
   readonly claimed_until: string | null;
   readonly classifier_json: string | null;
+  readonly expected_claim_token: string;
   readonly head_sha: string | null;
   readonly id: string;
   readonly orchestrator_ref: string | null;
@@ -317,17 +318,17 @@ export function runListUnseenDigestJobs(
   return listUnseenDigestJobsQuery.runSync(client);
 }
 
-export function runClaimNextQueuedJob(
+export function runFindNextQueuedJob(
   client: SyncClientFor<"sqlite">
 ): AgentLedgerRow | null {
-  return claimNextQueuedJobQuery.runSync(client);
+  return findNextQueuedJobQuery.runSync(client);
 }
 
-export function runClaimNextQueuedJobByRepo(
+export function runFindNextQueuedJobByRepo(
   client: SyncClientFor<"sqlite">,
   repo: string
 ): AgentLedgerRow | null {
-  return claimNextQueuedJobByRepoQuery.runSync(client, { repo });
+  return findNextQueuedJobByRepoQuery.runSync(client, { repo });
 }
 
 export function runMarkJobClaimed(

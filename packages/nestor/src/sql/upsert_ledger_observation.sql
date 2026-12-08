@@ -49,6 +49,10 @@ INSERT INTO agent_ledger (
 )
 ON CONFLICT(idempotency_key) DO UPDATE SET
   status = excluded.status,
+  ref_number = excluded.ref_number,
+  head_sha = excluded.head_sha,
+  round = excluded.round,
+  orchestrator_ref = excluded.orchestrator_ref,
   classifier_json = excluded.classifier_json,
   shadow_decision = excluded.shadow_decision,
   summary = excluded.summary,

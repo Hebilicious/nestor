@@ -13,7 +13,7 @@ SET
   shadow_decision = :shadow_decision,
   summary = :summary,
   updated_at = :updated_at
-WHERE id = :id
+WHERE id = :id AND claim_token = :expected_claim_token
 RETURNING
   id,
   idempotency_key,

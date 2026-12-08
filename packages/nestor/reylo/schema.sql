@@ -83,3 +83,6 @@ CREATE INDEX IF NOT EXISTS idx_repo_policies_tier
 
 CREATE INDEX IF NOT EXISTS idx_metric_snapshots_date
   ON metric_snapshots (snapshot_date);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_ledger_dedup
+  ON agent_ledger (repo, kind, ref_number, head_sha);
