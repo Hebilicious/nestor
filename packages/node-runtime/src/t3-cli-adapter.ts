@@ -31,7 +31,7 @@ const DEFAULT_T3_BIN_PATH = "/home/heb/GitHub/t3code/apps/server/src/bin.ts";
 const DEFAULT_POLL_INTERVAL_MS = 10_000;
 const DEFAULT_MAX_WAIT_MS = 1_500_000;
 const QUOTA_ERROR_PATTERN =
-  /quota|rate[ -]?limit|usage[ -]?limit|capacity|too many requests|\b429\b/iu;
+  /quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
 
 const T3PullRequestSchema = Schema.Struct({
   number: Schema.Number,
@@ -161,29 +161,31 @@ function buildT3CommandRequest(
     : { args, command, cwd: config.t3Cwd };
 }
 
+const FAILED_THREAD_STATUSES = new Set([
+  "error",
+  "failed",
+  "cancelled",
+  "interrupted",
+  "rolled_back",
+]);
+
 function mapThreadStatus(
   thread: typeof T3ThreadSummarySchema.Type
 ): ExistingOrchestratorRef["status"] {
   if ((thread.pendingRequestCount ?? 0) > 0) {
     return "blocked";
   }
-  if (thread.status === "running" || thread.status === "pending") {
-    return "running";
-  }
-  if (
-    thread.status === "error" ||
-    thread.status === "failed" ||
-    thread.status === "cancelled" ||
-    thread.status === "interrupted" ||
-    thread.status === "rolled_back"
-  ) {
+  if (FAILED_THREAD_STATUSES.has(thread.status)) {
     return "failed";
   }
-  return "completed";
+  if (thread.status === "completed") {
+    return "completed";
+  }
+  return "running";
 }
 
-function isRunningThreadStatus(status: string): boolean {
-  return status === "running" || status === "pending";
+function isTerminalThreadStatus(status: string): boolean {
+  return status === "completed" || FAILED_THREAD_STATUSES.has(status);
 }
 
 function summarizeAssistantReply(
@@ -411,7 +413,7 @@ export function t3CliHarnessLayer(
           );
           if (
             (shown.thread.pendingRequestCount ?? 0) > 0 ||
-            !isRunningThreadStatus(shown.thread.status)
+            isTerminalThreadStatus(shown.thread.status)
           ) {
             return yield* toShowOutcome(sessionRef, model, shown);
           }

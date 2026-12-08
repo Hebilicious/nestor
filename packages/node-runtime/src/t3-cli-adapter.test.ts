@@ -210,6 +210,10 @@ testEffect(
         }
         if (request.args[1] === "thread" && request.args[2] === "show") {
           showCalls += 1;
+          const statuses = ["preparing", "starting", "completed"] as const;
+          const status =
+            statuses[Math.min(showCalls - 1, statuses.length - 1)] ??
+            "completed";
           return {
             exitCode: 0,
             stderr: "",
@@ -219,8 +223,8 @@ testEffect(
               thread: {
                 link: "https://app.t3.codes/threads/env/thread-new-1",
                 pendingRequestCount: 0,
-                pullRequests: showCalls < 2 ? [] : [{ number: 42 }],
-                status: showCalls < 2 ? "running" : "idle",
+                pullRequests: showCalls < 3 ? [] : [{ number: 42 }],
+                status,
                 threadId: "thread-new-1",
                 title: "t3 thread",
               },
@@ -259,7 +263,7 @@ testEffect(
       assert.ok(startCall.args.includes("effort=medium"));
       assert.ok(startCall.args.includes("/home/heb/GitHub/gommage"));
 
-      assert.equal(showCalls, 2);
+      assert.equal(showCalls, 3);
       assert.equal(cp.reports[0]?.outcome, "running");
       assert.equal(cp.reports[0]?.orchestratorRef, "thread-new-1");
       assert.equal(cp.reports[1]?.outcome, "pr_opened");
@@ -343,6 +347,66 @@ testEffect(
         cpThread.reports[0]?.orchestratorRef,
         "https://app.t3.codes/threads/env/existing-thread-99"
       );
+
+      const blockedJob = makeClaimedJob({
+        clientRequestId: "nestor:gommage:issue:105:r1",
+        id: "job-blocked-pending-input",
+      });
+      const cpBlocked = makeControlPlaneMock(blockedJob);
+      let blockedShowCalls = 0;
+      const blockedRunner = makeFakeCommandRunner((request) => {
+        if (request.command === "gh" || request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "[]",
+          };
+        }
+        if (request.args[2] === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              projectId: "proj-1",
+              runId: "run-blocked",
+              threadId: "thread-blocked-1",
+            }),
+          };
+        }
+        if (request.args[2] === "show") {
+          blockedShowCalls += 1;
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                { role: "assistant", text: "Need confirmation to continue." },
+              ],
+              thread: {
+                link: "https://app.t3.codes/threads/env/thread-blocked-1",
+                pendingRequestCount: 1,
+                pullRequests: [],
+                status: "running",
+                threadId: "thread-blocked-1",
+                title: "blocked thread",
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected", stdout: "" };
+      });
+
+      const blockedCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(makeLiveStackLayer(blockedRunner.layer, cpBlocked.layer))
+      );
+      assert.equal(blockedShowCalls, 1);
+      assert.equal(blockedCycle.action, "dispatched");
+      if (blockedCycle.action === "dispatched") {
+        assert.equal(blockedCycle.outcome, "blocked");
+      }
     })
 );
 
