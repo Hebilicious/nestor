@@ -1,0 +1,493 @@
+import { NestorControlPlane } from "@nestor/acidcat/nestor";
+import type {
+  ClaimedJob,
+  JobOutcome,
+  JobsClaimInput,
+  JobsReportInput,
+  ModelCandidate,
+  NestorError,
+} from "@nestor/acidcat/nestor";
+import { Context, Effect, Predicate, Result, Schema } from "effect";
+
+export const OrchestratorAdapterErrorSchema = Schema.TaggedStruct(
+  "OrchestratorAdapterError",
+  {
+    message: Schema.String,
+  }
+);
+export type OrchestratorAdapterError =
+  typeof OrchestratorAdapterErrorSchema.Type;
+
+export const QuotaLimitErrorSchema = Schema.TaggedStruct("QuotaLimitError", {
+  message: Schema.String,
+  provider: Schema.String,
+});
+export type QuotaLimitError = typeof QuotaLimitErrorSchema.Type;
+
+export interface ExistingOrchestratorRef {
+  readonly headSha: string | null;
+  readonly refNumber: number | null;
+  readonly status: "running" | "completed" | "blocked" | "failed";
+  readonly summary: string | null;
+  readonly threadRef: string;
+}
+
+export interface ExistingPullRequestRef {
+  readonly headSha: string;
+  readonly isExternalContributor?: boolean;
+  readonly number: number;
+  readonly threadRef: string | null;
+  readonly title: string;
+}
+
+export interface WorktreeLaunchRequest {
+  readonly clientRequestId: string;
+  readonly job: ClaimedJob;
+  readonly model: ModelCandidate;
+  readonly prompt: string;
+}
+
+export interface ThreadLaunchResult {
+  readonly threadRef: string;
+}
+
+export interface ThreadExecutionOutcome {
+  readonly headSha: string | null;
+  readonly outcome: Exclude<JobOutcome, "quota_limit">;
+  readonly refNumber: number | null;
+  readonly summary: string;
+}
+
+/** Swappable laptop orchestrator adapter (implemented for T3 Code or alternative local runners). */
+export class LaptopOrchestratorPort extends Context.Service<
+  LaptopOrchestratorPort,
+  {
+    readonly findExistingPrByClientRequestId: (
+      repo: string,
+      clientRequestId: string
+    ) => Effect.Effect<ExistingPullRequestRef | null, OrchestratorAdapterError>;
+    readonly findExistingThreadByClientRequestId: (
+      clientRequestId: string
+    ) => Effect.Effect<
+      ExistingOrchestratorRef | null,
+      OrchestratorAdapterError
+    >;
+    readonly launchWorktreeThread: (
+      request: WorktreeLaunchRequest
+    ) => Effect.Effect<
+      ThreadLaunchResult,
+      OrchestratorAdapterError | QuotaLimitError
+    >;
+    readonly readThreadOutcome: (
+      threadRef: string
+    ) => Effect.Effect<
+      ThreadExecutionOutcome,
+      OrchestratorAdapterError | QuotaLimitError
+    >;
+    readonly verifyPullRequestIsInternal: (
+      repo: string,
+      refNumber: number
+    ) => Effect.Effect<boolean, OrchestratorAdapterError>;
+  }
+>()("nestor/LaptopOrchestratorPort") {}
+
+export interface PullCycleOptions {
+  readonly exhaustedProviders?: readonly string[];
+  readonly isExternalContributorPr?: (
+    job: ClaimedJob
+  ) => Effect.Effect<boolean, OrchestratorAdapterError>;
+  readonly orchestratorName: string;
+  readonly repo?: string;
+}
+
+export type PullCycleResult =
+  | { readonly action: "idle" }
+  | { readonly action: "blocked_external_pr"; readonly jobId: string }
+  | { readonly action: "blocked_no_model"; readonly jobId: string }
+  | {
+      readonly action: "reconciled_existing_pr";
+      readonly jobId: string;
+      readonly nextJobId: string | null;
+      readonly refNumber: number;
+    }
+  | {
+      readonly action: "reconciled_existing_thread";
+      readonly jobId: string;
+      readonly nextJobId: string | null;
+      readonly threadRef: string;
+    }
+  | {
+      readonly action: "quota_limit";
+      readonly exhaustedProvider: string;
+      readonly jobId: string;
+      readonly nextJobId: string | null;
+    }
+  | {
+      readonly action: "dispatched";
+      readonly jobId: string;
+      readonly nextJobId: string | null;
+      readonly outcome: Exclude<JobOutcome, "quota_limit">;
+      readonly threadRef: string;
+    };
+
+function isExternalMarkerPresent(job: ClaimedJob): boolean {
+  const summary = job.summary ?? "";
+  return summary.includes("[external-pr]") || summary.includes("cross-repo");
+}
+
+function checkIsExternalPrJob(
+  job: ClaimedJob,
+  adapter: LaptopOrchestratorPort["Service"],
+  override?: (
+    job: ClaimedJob
+  ) => Effect.Effect<boolean, OrchestratorAdapterError>
+): Effect.Effect<boolean, OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    if (isExternalMarkerPresent(job)) {
+      return true;
+    }
+    if (override !== undefined && (yield* override(job))) {
+      return true;
+    }
+    if (
+      (job.kind === "pr" || job.kind === "review") &&
+      job.refNumber !== null
+    ) {
+      const isInternal = yield* adapter.verifyPullRequestIsInternal(
+        job.repo,
+        job.refNumber
+      );
+      return !isInternal;
+    }
+    return false;
+  });
+}
+
+function buildBlockedExternalReportInput(job: ClaimedJob): JobsReportInput {
+  const summary =
+    "Blocked: external contributor PRs must never be checked out or executed locally.";
+  if (job.refNumber === null) {
+    return {
+      claimToken: job.claimToken,
+      id: job.id,
+      outcome: "blocked",
+      summary,
+    };
+  }
+  return {
+    claimToken: job.claimToken,
+    id: job.id,
+    outcome: "blocked",
+    refNumber: job.refNumber,
+    summary,
+  };
+}
+
+function buildJobPrompt(job: ClaimedJob): string {
+  const targetRef =
+    job.refNumber === null ? job.id : `${job.kind} #${String(job.refNumber)}`;
+  return [
+    `Repository: ${job.repo}`,
+    `Task: ${targetRef} (id: ${job.id}, round: ${String(job.round)})`,
+    `ClientRequestId: ${job.clientRequestId}`,
+    `Summary: ${job.summary ?? "Execute maintenance task."}`,
+    "Hard invariant: never check out, build, or execute external contributor PRs locally.",
+  ].join("\n");
+}
+
+function buildOutcomeReportInput(
+  job: ClaimedJob,
+  threadRef: string,
+  outcome: ThreadExecutionOutcome
+): JobsReportInput {
+  if (outcome.headSha !== null && outcome.refNumber !== null) {
+    return {
+      claimToken: job.claimToken,
+      headSha: outcome.headSha,
+      id: job.id,
+      orchestratorRef: threadRef,
+      outcome: outcome.outcome,
+      refNumber: outcome.refNumber,
+      summary: outcome.summary,
+    };
+  }
+  if (outcome.headSha !== null) {
+    return {
+      claimToken: job.claimToken,
+      headSha: outcome.headSha,
+      id: job.id,
+      orchestratorRef: threadRef,
+      outcome: outcome.outcome,
+      summary: outcome.summary,
+    };
+  }
+  if (outcome.refNumber !== null) {
+    return {
+      claimToken: job.claimToken,
+      id: job.id,
+      orchestratorRef: threadRef,
+      outcome: outcome.outcome,
+      refNumber: outcome.refNumber,
+      summary: outcome.summary,
+    };
+  }
+  return {
+    claimToken: job.claimToken,
+    id: job.id,
+    orchestratorRef: threadRef,
+    outcome: outcome.outcome,
+    summary: outcome.summary,
+  };
+}
+
+function reconcileExistingPr(
+  cp: NestorControlPlane["Service"],
+  job: ClaimedJob,
+  existingPr: ExistingPullRequestRef
+) {
+  if (existingPr.isExternalContributor === true) {
+    return cp
+      .jobsReport({
+        claimToken: job.claimToken,
+        id: job.id,
+        outcome: "blocked",
+        refNumber: existingPr.number,
+        summary:
+          "Blocked: existing PR belongs to an external contributor and cannot run locally.",
+      })
+      .pipe(
+        Effect.as<PullCycleResult>({
+          action: "blocked_external_pr",
+          jobId: job.id,
+        })
+      );
+  }
+  return cp
+    .jobsReport({
+      claimToken: job.claimToken,
+      headSha: existingPr.headSha,
+      id: job.id,
+      orchestratorRef:
+        existingPr.threadRef ?? `pr:${job.repo}#${String(existingPr.number)}`,
+      outcome: "pr_opened",
+      refNumber: existingPr.number,
+      summary: `Reconciled existing PR #${String(existingPr.number)}: ${existingPr.title}`,
+    })
+    .pipe(
+      Effect.map((report): PullCycleResult => ({
+        action: "reconciled_existing_pr",
+        jobId: job.id,
+        nextJobId: report.nextJobId,
+        refNumber: existingPr.number,
+      }))
+    );
+}
+
+function reconcileExistingThread(
+  cp: NestorControlPlane["Service"],
+  job: ClaimedJob,
+  existingThread: ExistingOrchestratorRef
+) {
+  if (existingThread.status === "running") {
+    return cp
+      .jobsReport({
+        claimToken: job.claimToken,
+        id: job.id,
+        orchestratorRef: existingThread.threadRef,
+        outcome: "running",
+        summary:
+          existingThread.summary ??
+          `Reconciled active thread ${existingThread.threadRef}`,
+      })
+      .pipe(
+        Effect.map((report): PullCycleResult => ({
+          action: "reconciled_existing_thread",
+          jobId: job.id,
+          nextJobId: report.nextJobId,
+          threadRef: existingThread.threadRef,
+        }))
+      );
+  }
+  const settledOutcome: ThreadExecutionOutcome = {
+    headSha: existingThread.headSha,
+    outcome:
+      existingThread.status === "completed" ? "done" : existingThread.status,
+    refNumber: existingThread.refNumber,
+    summary:
+      existingThread.summary ?? `Reconciled thread ${existingThread.threadRef}`,
+  };
+  return cp
+    .jobsReport(
+      buildOutcomeReportInput(job, existingThread.threadRef, settledOutcome)
+    )
+    .pipe(
+      Effect.map((report): PullCycleResult => ({
+        action: "reconciled_existing_thread",
+        jobId: job.id,
+        nextJobId: report.nextJobId,
+        threadRef: existingThread.threadRef,
+      }))
+    );
+}
+
+function dispatchAndReport(
+  cp: NestorControlPlane["Service"],
+  adapter: LaptopOrchestratorPort["Service"],
+  job: ClaimedJob,
+  model: ModelCandidate
+): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    const launchedResult = yield* adapter
+      .launchWorktreeThread({
+        clientRequestId: job.clientRequestId,
+        job,
+        model,
+        prompt: buildJobPrompt(job),
+      })
+      .pipe(Effect.result);
+
+    if (Result.isFailure(launchedResult)) {
+      if (Predicate.isTagged(launchedResult.failure, "QuotaLimitError")) {
+        const quotaReport = yield* cp.jobsReport({
+          claimToken: job.claimToken,
+          exhaustedProvider: launchedResult.failure.provider,
+          id: job.id,
+          outcome: "quota_limit",
+          summary: `Quota exhausted for ${launchedResult.failure.provider}: ${launchedResult.failure.message}`,
+        });
+        return {
+          action: "quota_limit",
+          exhaustedProvider: launchedResult.failure.provider,
+          jobId: job.id,
+          nextJobId: quotaReport.nextJobId,
+        };
+      }
+      return yield* Effect.fail(launchedResult.failure);
+    }
+
+    const { threadRef } = launchedResult.success;
+    yield* cp.jobsReport({
+      claimToken: job.claimToken,
+      id: job.id,
+      orchestratorRef: threadRef,
+      outcome: "running",
+      summary: `Launched isolated worktree thread ${threadRef}`,
+    });
+
+    const outcomeResult = yield* adapter
+      .readThreadOutcome(threadRef)
+      .pipe(Effect.result);
+
+    if (Result.isFailure(outcomeResult)) {
+      if (Predicate.isTagged(outcomeResult.failure, "QuotaLimitError")) {
+        const quotaReport = yield* cp.jobsReport({
+          claimToken: job.claimToken,
+          exhaustedProvider: outcomeResult.failure.provider,
+          id: job.id,
+          orchestratorRef: threadRef,
+          outcome: "quota_limit",
+          summary: `Quota exhausted for ${outcomeResult.failure.provider}: ${outcomeResult.failure.message}`,
+        });
+        return {
+          action: "quota_limit",
+          exhaustedProvider: outcomeResult.failure.provider,
+          jobId: job.id,
+          nextJobId: quotaReport.nextJobId,
+        };
+      }
+      return yield* Effect.fail(outcomeResult.failure);
+    }
+
+    const finalReport = yield* cp.jobsReport(
+      buildOutcomeReportInput(job, threadRef, outcomeResult.success)
+    );
+    return {
+      action: "dispatched",
+      jobId: job.id,
+      nextJobId: finalReport.nextJobId,
+      outcome: outcomeResult.success.outcome,
+      threadRef,
+    };
+  });
+}
+
+function buildClaimInput(options: PullCycleOptions): JobsClaimInput {
+  if (options.exhaustedProviders !== undefined && options.repo !== undefined) {
+    return {
+      exhaustedProviders: options.exhaustedProviders,
+      orchestrator: options.orchestratorName,
+      repo: options.repo,
+    };
+  }
+  if (options.exhaustedProviders !== undefined) {
+    return {
+      exhaustedProviders: options.exhaustedProviders,
+      orchestrator: options.orchestratorName,
+    };
+  }
+  if (options.repo !== undefined) {
+    return {
+      orchestrator: options.orchestratorName,
+      repo: options.repo,
+    };
+  }
+  return { orchestrator: options.orchestratorName };
+}
+
+/** Execute one Claim -> Safety Guard -> Reconcile -> Dispatch -> Report cycle. */
+export function runPullCycle(
+  options: PullCycleOptions
+): Effect.Effect<
+  PullCycleResult,
+  NestorError | OrchestratorAdapterError,
+  NestorControlPlane | LaptopOrchestratorPort
+> {
+  return Effect.gen(function* () {
+    const cp = yield* NestorControlPlane;
+    const adapter = yield* LaptopOrchestratorPort;
+
+    const claim = yield* cp.jobsClaim(buildClaimInput(options));
+    const { job } = claim;
+    if (job === null) {
+      return { action: "idle" };
+    }
+
+    const isExternalPr = yield* checkIsExternalPrJob(
+      job,
+      adapter,
+      options.isExternalContributorPr
+    );
+    if (isExternalPr) {
+      yield* cp.jobsReport(buildBlockedExternalReportInput(job));
+      return { action: "blocked_external_pr", jobId: job.id };
+    }
+
+    const existingPr = yield* adapter.findExistingPrByClientRequestId(
+      job.repo,
+      job.clientRequestId
+    );
+    if (existingPr !== null) {
+      return yield* reconcileExistingPr(cp, job, existingPr);
+    }
+
+    const existingThread = yield* adapter.findExistingThreadByClientRequestId(
+      job.clientRequestId
+    );
+    if (existingThread !== null) {
+      return yield* reconcileExistingThread(cp, job, existingThread);
+    }
+
+    const model = job.assignedModel;
+    if (model === null) {
+      yield* cp.jobsReport({
+        claimToken: job.claimToken,
+        id: job.id,
+        outcome: "blocked",
+        summary: "Blocked: Worker returned no eligible model candidate.",
+      });
+      return { action: "blocked_no_model", jobId: job.id };
+    }
+
+    return yield* dispatchAndReport(cp, adapter, job, model);
+  });
+}

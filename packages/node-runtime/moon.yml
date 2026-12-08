@@ -14,3 +14,9 @@ tasks:
     command: "tsc"
     args: ["-p", "tsconfig.json"]
     inputs: ["src/**/*.ts", "tsconfig.json", "package.json", "/tsconfig.base.json"]
+
+  test:
+    description: "Run Node runtime MCP client and orchestrator adapter tests."
+    command: "vp"
+    args: ["test", "run"]
+    inputs: ["src/**/*.ts", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]

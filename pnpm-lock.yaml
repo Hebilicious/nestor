@@ -577,6 +577,10 @@ importers:
       vite-plus:
         specifier: 'catalog:'
         version: 1.9.0(@types/node@26.6.11)(@vitest/ui@5.1.2)(oxlint-tsgolint@7.0.2009)(playwright@1.65.2)(typescript@7.1.0-beta)(yaml@2.9.1)
+    devDependencies:
+      '@nestor/edge-runtime':
+        specifier: workspace:*
+        version: link:../edge-runtime
 
   packages/rpc:
     dependencies:
