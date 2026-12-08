@@ -232,7 +232,8 @@ function makeFakeT3McpFetch(
   onToolCall: (
     toolName: string,
     toolArgs: Schema.JsonObject | undefined
-  ) => Schema.JsonObject
+  ) => Schema.JsonObject,
+  onInitialized?: () => Response
 ) {
   const calls: RecordedT3McpCall[] = [];
   const fetchFn: typeof globalThis.fetch = async (input, init) => {
@@ -274,7 +275,7 @@ function makeFakeT3McpFetch(
       );
     }
     if (parsed.method === "notifications/initialized") {
-      return new Response("", { status: 202 });
+      return onInitialized?.() ?? new Response("", { status: 202 });
     }
     const toolResult = onToolCall(
       parsed.params?.name ?? "",
@@ -1523,9 +1524,19 @@ testEffect(
       );
       assert.equal(
         archiveRunner.calls.filter(
+          (call) => call.args[1] === "auth" && call.args[3] === "issue"
+        ).length,
+        1
+      );
+      assert.equal(
+        archiveRunner.calls.filter(
           (call) => call.args[1] === "auth" && call.args[3] === "revoke"
         ).length,
-        2
+        1
+      );
+      assert.equal(
+        archiveMcp.calls.filter((call) => call.method === "DELETE").length,
+        1
       );
 
       const quotaSendJob = makeClaimedJob({
@@ -1775,5 +1786,305 @@ testEffect(
         insecureRunner.calls.filter((call) => call.args[2] === "start").length,
         1
       );
+
+      const createReviewFallbackRunner = (params: {
+        readonly failedThreadId: string;
+        readonly newRunId: string;
+        readonly newThreadId: string;
+        readonly refNumber: number;
+        readonly sessionId: string;
+        readonly sha: string;
+        readonly tag: string;
+      }) =>
+        makeFakeCommandRunner((request) => {
+          if (
+            request.command === "gh" &&
+            request.args[0] === "api" &&
+            request.args[1] ===
+              `repos/Hebilicious/gommage/pulls/${String(params.refNumber)}`
+          ) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                author_association: "OWNER",
+                base: { repo: { full_name: "Hebilicious/gommage" } },
+                body: null,
+                head: {
+                  repo: { full_name: "Hebilicious/gommage" },
+                  sha: params.sha,
+                },
+                number: params.refNumber,
+                title: `Fallback scenario ${String(params.refNumber)}`,
+                user: { login: "Hebilicious" },
+              }),
+            };
+          }
+          if (request.command === "gh" && request.args[0] === "api") {
+            return { exitCode: 0, stderr: "", stdout: "[]" };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "list") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify([
+                {
+                  archived: false,
+                  latestRunId: "run:1",
+                  link: `https://app.t3.codes/threads/env/${params.failedThreadId}`,
+                  pendingRequestCount: 0,
+                  pullRequests: [],
+                  status: "failed",
+                  threadId: params.failedThreadId,
+                  title: `Hebilicious/gommage review #${String(params.refNumber)} [${params.tag}]`,
+                },
+              ]),
+            };
+          }
+          if (
+            request.args[1] === "auth" &&
+            request.args[2] === "mcp" &&
+            request.args[3] === "issue"
+          ) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: `Issued MCP client session ${params.sessionId} (full-access), expires 2026-12-09T00:05:00Z.\nToken: tok-${params.sessionId}\n`,
+            };
+          }
+          if (
+            request.args[1] === "auth" &&
+            request.args[2] === "session" &&
+            request.args[3] === "revoke"
+          ) {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: `Revoked session ${params.sessionId}.\n`,
+            };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "start") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                projectId: "proj-1",
+                runId: params.newRunId,
+                threadId: params.newThreadId,
+              }),
+            };
+          }
+          if (request.args[1] === "thread" && request.args[2] === "show") {
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                error: null,
+                messages: [
+                  {
+                    role: "assistant",
+                    text: "Approved.\nNESTOR_VERDICT: APPROVED",
+                  },
+                ],
+                thread: {
+                  latestRunId: params.newRunId,
+                  link: `https://app.t3.codes/threads/env/${params.newThreadId}`,
+                  pendingRequestCount: 0,
+                  pullRequests: [],
+                  status: "completed",
+                  threadId: params.newThreadId,
+                  title: `Hebilicious/gommage review #${String(params.refNumber)} [${params.tag}]`,
+                },
+              }),
+            };
+          }
+          return { exitCode: 1, stderr: "unexpected call", stdout: "" };
+        });
+
+      const missingRunJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-missing-run-id-25",
+        headSha: "sha-pr-25",
+        id: "job-missing-run-25",
+        kind: "review",
+        refNumber: 25,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const cpMissingRun = makeControlPlaneMock(missingRunJob);
+      const missingRunRunner = createReviewFallbackRunner({
+        failedThreadId: "failed-codex-25",
+        newRunId: "run-fresh-25",
+        newThreadId: "replacement-missing-run-25",
+        refNumber: 25,
+        sessionId: "sess-missing-25",
+        sha: "sha-pr-25",
+        tag: buildCorrelationTag(missingRunJob.clientRequestId),
+      });
+      const missingRunMcp = makeFakeT3McpFetch((toolName) => {
+        if (toolName === "t3_thread_configure") {
+          return { isError: false, structuredContent: { sequence: 1 } };
+        }
+        if (toolName === "t3_thread_send") {
+          return { isError: false, structuredContent: { status: "started" } };
+        }
+        if (toolName === "t3_thread_organize") {
+          return { isError: false, structuredContent: { sequence: 2 } };
+        }
+        return {
+          isError: true,
+          structuredContent: { message: "unexpected tool" },
+        };
+      });
+      const missingRunCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(missingRunRunner.layer, cpMissingRun.layer, {
+            fetch: missingRunMcp.fetchFn,
+            mcpUrl: "http://127.0.0.1:41234",
+          })
+        )
+      );
+      assert.equal(missingRunCycle.action, "dispatched");
+      if (missingRunCycle.action === "dispatched") {
+        assert.equal(missingRunCycle.threadRef, "replacement-missing-run-25");
+        assert.equal(missingRunCycle.outcome, "approved");
+      }
+      assert.equal(
+        missingRunMcp.calls.filter((call) => call.name === "t3_thread_organize")
+          .length,
+        1
+      );
+      assert.equal(
+        missingRunRunner.calls.filter(
+          (call) => call.args[1] === "auth" && call.args[3] === "revoke"
+        ).length,
+        1
+      );
+
+      const initFailJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-initialized-500-26",
+        headSha: "sha-pr-26",
+        id: "job-init-fail-26",
+        kind: "review",
+        refNumber: 26,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const cpInitFail = makeControlPlaneMock(initFailJob);
+      const initFailRunner = createReviewFallbackRunner({
+        failedThreadId: "failed-codex-26",
+        newRunId: "run-fresh-26",
+        newThreadId: "replacement-init-fail-26",
+        refNumber: 26,
+        sessionId: "sess-init-26",
+        sha: "sha-pr-26",
+        tag: buildCorrelationTag(initFailJob.clientRequestId),
+      });
+      const initFailMcp = makeFakeT3McpFetch(
+        () => ({ isError: true, structuredContent: { message: "unused" } }),
+        () => new Response("init notification failed", { status: 500 })
+      );
+      const initFailCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(initFailRunner.layer, cpInitFail.layer, {
+            fetch: initFailMcp.fetchFn,
+            mcpUrl: "http://127.0.0.1:41234",
+          })
+        )
+      );
+      assert.equal(initFailCycle.action, "dispatched");
+      if (initFailCycle.action === "dispatched") {
+        assert.equal(initFailCycle.threadRef, "replacement-init-fail-26");
+      }
+      assert.equal(
+        initFailMcp.calls.filter((call) => call.method === "DELETE").length,
+        1
+      );
+      assert.equal(
+        initFailRunner.calls.filter(
+          (call) => call.args[1] === "auth" && call.args[3] === "revoke"
+        ).length,
+        1
+      );
+
+      const nonLoopbackStateJob = makeClaimedJob({
+        assignedModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+        clientRequestId: "req-non-loopback-https-27",
+        headSha: "sha-pr-27",
+        id: "job-non-loopback-27",
+        kind: "review",
+        refNumber: 27,
+        reviewModel: {
+          family: "google",
+          model: "gemini-4-neon",
+          options: { thought_level: "low" },
+          provider: "antigravity",
+        },
+      });
+      const cpNonLoopback = makeControlPlaneMock(nonLoopbackStateJob);
+      const nonLoopbackRunner = createReviewFallbackRunner({
+        failedThreadId: "failed-codex-27",
+        newRunId: "run-fresh-27",
+        newThreadId: "safe-non-loopback-27",
+        refNumber: 27,
+        sessionId: "sess-never-issued",
+        sha: "sha-pr-27",
+        tag: buildCorrelationTag(nonLoopbackStateJob.clientRequestId),
+      });
+      let nonLoopbackFetchCalls = 0;
+      const nonLoopbackCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(nonLoopbackRunner.layer, cpNonLoopback.layer, {
+            fetch: async () => {
+              nonLoopbackFetchCalls += 1;
+              return await Promise.resolve(new Response("ok", { status: 200 }));
+            },
+            readRuntimeStateFile: () =>
+              Effect.succeed(
+                JSON.stringify({ origin: "https://evil.example.com" })
+              ),
+          })
+        )
+      );
+      assert.equal(nonLoopbackFetchCalls, 0);
+      assert.equal(
+        nonLoopbackRunner.calls.filter((call) => call.args[1] === "auth")
+          .length,
+        0
+      );
+      assert.equal(nonLoopbackCycle.action, "dispatched");
+      if (nonLoopbackCycle.action === "dispatched") {
+        assert.equal(nonLoopbackCycle.threadRef, "safe-non-loopback-27");
+      }
     })
 );

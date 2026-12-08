@@ -2,13 +2,14 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ModelCandidate } from "@nestor/acidcat/nestor";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Predicate, Result, Schema } from "effect";
 
 import type { CommandRunRequest, CommandRunner } from "./command-runner.ts";
 import {
   McpCallResultSchema,
-  extractErrorText,
+  firstTextContent,
   isAllowedMcpEndpoint,
+  isLoopbackMcpEndpoint,
   mcpEndpointUrl,
   readMcpResponseText,
 } from "./mcp-client.ts";
@@ -30,6 +31,7 @@ export interface T3CliCommandOptions {
 
 export interface T3McpClientConfig extends T3CliCommandOptions {
   readonly fetch?: typeof globalThis.fetch;
+  readonly mcpTimeoutMs?: number;
   readonly mcpUrl?: string;
   readonly readRuntimeStateFile?: (
     filePath: string
@@ -44,18 +46,17 @@ export interface T3ReconfigureAndSendInput {
 }
 
 export interface T3McpThreadControl {
-  readonly archiveThread: (
-    threadId: string
-  ) => Effect.Effect<void, OrchestratorAdapterError>;
   readonly reconfigureAndSend: (
     input: T3ReconfigureAndSendInput
   ) => Effect.Effect<
-    { readonly runId: string | null },
+    { readonly runId: string },
     OrchestratorAdapterError | QuotaLimitError
   >;
 }
 
 const DEFAULT_T3_MCP_PROTOCOL_VERSION = "2025-06-18";
+const DEFAULT_MCP_TIMEOUT_MS = 15_000;
+const DEFAULT_DELETE_TIMEOUT_MS = 5000;
 const QUOTA_ERROR_PATTERN =
   /quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
 const SESSION_ID_PATTERN = /^Issued MCP client session (?<sessionId>\S+)/mu;
@@ -107,6 +108,7 @@ interface InitializedT3McpSession {
   readonly fetchFn: typeof globalThis.fetch;
   readonly mcpSessionId: string | null;
   readonly protocolVersion: string;
+  readonly rpcTimeoutMs: number;
   readonly token: IssuedMcpSession;
 }
 
@@ -157,10 +159,14 @@ const defaultReadRuntimeStateFile = (
 
 function validateT3McpEndpoint(
   rawUrl: string,
+  requireLoopback: boolean,
   source: string
 ): Effect.Effect<string, OrchestratorAdapterError> {
   const endpoint = mcpEndpointUrl(rawUrl);
-  if (!isAllowedMcpEndpoint(endpoint)) {
+  const valid = requireLoopback
+    ? isLoopbackMcpEndpoint(endpoint)
+    : isAllowedMcpEndpoint(endpoint);
+  if (!valid) {
     return Effect.fail(
       adapterError(`Refusing insecure T3 MCP endpoint from ${source}.`)
     );
@@ -172,7 +178,7 @@ const resolveT3McpEndpoint = Effect.fnUntraced(function* (
   config: T3McpClientConfig
 ): Effect.fn.Return<string, OrchestratorAdapterError> {
   if (config.mcpUrl !== undefined) {
-    return yield* validateT3McpEndpoint(config.mcpUrl, "mcpUrl");
+    return yield* validateT3McpEndpoint(config.mcpUrl, false, "mcpUrl");
   }
   const runtimeStatePath = path.join(
     config.baseDir,
@@ -186,12 +192,13 @@ const resolveT3McpEndpoint = Effect.fnUntraced(function* (
   const runtimeState = yield* Schema.decodeUnknownEffect(
     ServerRuntimeStateJsonSchema
   )(rawState).pipe(
-    Effect.mapError((cause) =>
-      adapterError(`Invalid T3 server-runtime.json: ${String(cause)}`)
+    Effect.mapError(() =>
+      adapterError("Invalid T3 server-runtime.json payload.")
     )
   );
   return yield* validateT3McpEndpoint(
     runtimeState.origin,
+    true,
     "server-runtime.json"
   );
 });
@@ -268,7 +275,8 @@ const sendJsonRpc = Effect.fnUntraced(function* (
   endpoint: string,
   headers: Headers,
   payload: JsonRpcPayload,
-  expectResult: boolean
+  expectResult: boolean,
+  timeoutMs: number
 ): Effect.fn.Return<
   {
     readonly mcpSessionId: string | null;
@@ -286,6 +294,8 @@ const sendJsonRpc = Effect.fnUntraced(function* (
         body: JSON.stringify(payload),
         headers,
         method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const mcpSessionId = response.headers.get("mcp-session-id");
       const bodyText = await readMcpResponseText(response);
@@ -309,10 +319,8 @@ const sendJsonRpc = Effect.fnUntraced(function* (
   const envelope = yield* Schema.decodeUnknownEffect(
     T3JsonRpcEnvelopeFromStringSchema
   )(raw.bodyText).pipe(
-    Effect.mapError((cause) =>
-      adapterError(
-        `Invalid T3 MCP response (${payload.method}): ${String(cause)}`
-      )
+    Effect.mapError(() =>
+      adapterError(`Invalid T3 MCP response schema (${payload.method}).`)
     )
   );
   if (envelope.error !== undefined) {
@@ -336,10 +344,11 @@ function buildDeleteHeaders(session: InitializedT3McpSession): Headers {
   return headers;
 }
 
-const initializeT3McpSession = Effect.fnUntraced(function* (
+const openT3McpSession = Effect.fnUntraced(function* (
   endpoint: string,
   fetchFn: typeof globalThis.fetch,
-  token: IssuedMcpSession
+  token: IssuedMcpSession,
+  rpcTimeoutMs: number
 ): Effect.fn.Return<InitializedT3McpSession, OrchestratorAdapterError> {
   const initHeaders = buildSessionHeaders(
     token.bearerToken,
@@ -360,7 +369,8 @@ const initializeT3McpSession = Effect.fnUntraced(function* (
         protocolVersion: DEFAULT_T3_MCP_PROTOCOL_VERSION,
       },
     },
-    true
+    true,
+    rpcTimeoutMs
   );
 
   // BOUNDARY: Untrusted T3 initialize response result decoded via Effect Schema.
@@ -370,30 +380,14 @@ const initializeT3McpSession = Effect.fnUntraced(function* (
   const protocolVersion = Option.isSome(initParsed)
     ? (initParsed.value.protocolVersion ?? DEFAULT_T3_MCP_PROTOCOL_VERSION)
     : DEFAULT_T3_MCP_PROTOCOL_VERSION;
-  const session: InitializedT3McpSession = {
+  return {
     endpoint,
     fetchFn,
     mcpSessionId: initialized.mcpSessionId,
     protocolVersion,
+    rpcTimeoutMs,
     token,
   };
-
-  yield* sendJsonRpc(
-    fetchFn,
-    endpoint,
-    buildSessionHeaders(
-      token.bearerToken,
-      session.mcpSessionId,
-      protocolVersion
-    ),
-    {
-      jsonrpc: "2.0",
-      method: "notifications/initialized",
-    },
-    false
-  );
-
-  return session;
 });
 
 function extractT3ToolFailureText(
@@ -408,7 +402,7 @@ function extractT3ToolFailureText(
       return parsed.value.message;
     }
   }
-  return extractErrorText(callResult.content) ?? "T3 MCP tool call failed.";
+  return firstTextContent(callResult.content) ?? "T3 MCP tool call failed.";
 }
 
 function invokeT3McpTool<FailError>(
@@ -439,14 +433,15 @@ function invokeT3McpTool<FailError>(
           name,
         },
       },
-      true
+      true,
+      session.rpcTimeoutMs
     );
     // BOUNDARY: Untrusted T3 MCP tools/call result decoded via Effect Schema.
     const callResult = yield* Schema.decodeUnknownEffect(McpCallResultSchema)(
       response.result
     ).pipe(
-      Effect.mapError((cause) =>
-        adapterError(`Invalid T3 MCP result (${name}): ${String(cause)}`)
+      Effect.mapError(() =>
+        adapterError(`Invalid T3 MCP result schema (${name}).`)
       )
     );
     if (callResult.isError === true) {
@@ -491,31 +486,40 @@ function callT3McpToolWithQuota(
 
 function decodeSendRunId(
   callResult: typeof McpCallResultSchema.Type
-): string | null {
+): Effect.Effect<string, OrchestratorAdapterError> {
   if (callResult.structuredContent !== undefined) {
     // BOUNDARY: Untrusted t3_thread_send structuredContent decoded via Effect Schema.
     const parsed = Schema.decodeUnknownOption(T3ThreadSendResultSchema)(
       callResult.structuredContent
     );
-    if (Option.isSome(parsed)) {
-      return parsed.value.runId ?? null;
+    const runId = Option.isSome(parsed)
+      ? parsed.value.runId?.trim()
+      : undefined;
+    if (runId !== undefined && runId.length > 0) {
+      return Effect.succeed(runId);
     }
   }
-  const text = extractErrorText(callResult.content);
+  const text = firstTextContent(callResult.content);
   if (text !== null) {
     // BOUNDARY: Untrusted t3_thread_send text JSON fallback decoded via Effect Schema.
     const parsedText = Schema.decodeUnknownOption(
       T3ThreadSendResultFromStringSchema
     )(text);
-    if (Option.isSome(parsedText)) {
-      return parsedText.value.runId ?? null;
+    const runId = Option.isSome(parsedText)
+      ? parsedText.value.runId?.trim()
+      : undefined;
+    if (runId !== undefined && runId.length > 0) {
+      return Effect.succeed(runId);
     }
   }
-  return null;
+  return Effect.fail(
+    adapterError("t3_thread_send returned no runId for switched thread.")
+  );
 }
 
 function closeT3McpSession(
-  session: InitializedT3McpSession
+  session: InitializedT3McpSession,
+  deleteTimeoutMs: number
 ): Effect.Effect<void> {
   if (session.mcpSessionId === null) {
     return Effect.void;
@@ -526,6 +530,8 @@ function closeT3McpSession(
       const response = await session.fetchFn(session.endpoint, {
         headers: buildDeleteHeaders(session),
         method: "DELETE",
+        redirect: "error",
+        signal: AbortSignal.timeout(deleteTimeoutMs),
       });
       await response.text();
       return null;
@@ -539,6 +545,8 @@ function withT3McpSession<Value, Error>(
   useSession: (session: InitializedT3McpSession) => Effect.Effect<Value, Error>
 ): Effect.Effect<Value, Error | OrchestratorAdapterError> {
   const fetchFn = config.fetch ?? globalThis.fetch;
+  const rpcTimeoutMs = config.mcpTimeoutMs ?? DEFAULT_MCP_TIMEOUT_MS;
+  const deleteTimeoutMs = Math.min(rpcTimeoutMs, DEFAULT_DELETE_TIMEOUT_MS);
   return Effect.scoped(
     Effect.gen(function* () {
       const endpoint = yield* resolveT3McpEndpoint(config);
@@ -559,8 +567,23 @@ function withT3McpSession<Value, Error>(
             .pipe(Effect.ignore)
       );
       const session = yield* Effect.acquireRelease(
-        initializeT3McpSession(endpoint, fetchFn, token),
-        closeT3McpSession
+        openT3McpSession(endpoint, fetchFn, token, rpcTimeoutMs),
+        (opened) => closeT3McpSession(opened, deleteTimeoutMs)
+      );
+      yield* sendJsonRpc(
+        session.fetchFn,
+        session.endpoint,
+        buildSessionHeaders(
+          session.token.bearerToken,
+          session.mcpSessionId,
+          session.protocolVersion
+        ),
+        {
+          jsonrpc: "2.0",
+          method: "notifications/initialized",
+        },
+        false,
+        rpcTimeoutMs
       );
       return yield* useSession(session);
     })
@@ -573,50 +596,58 @@ export function createT3McpThreadControl(
   config: T3McpClientConfig
 ): T3McpThreadControl {
   return {
-    archiveThread: (threadId) =>
-      withT3McpSession(runner, config, (session) =>
-        callT3McpTool(session, 2, "t3_thread_organize", {
-          action: "archive",
-          threadId,
-        }).pipe(Effect.asVoid)
-      ),
     reconfigureAndSend: (input) =>
       withT3McpSession(runner, config, (session) =>
         Effect.gen(function* () {
-          const hasOptions = Object.keys(input.model.options).length > 0;
-          const modelSelection = hasOptions
-            ? {
-                instanceId: input.model.provider,
-                model: input.model.model,
-                options: input.model.options,
-              }
-            : {
-                instanceId: input.model.provider,
-                model: input.model.model,
-              };
-          yield* callT3McpToolWithQuota(
-            session,
-            2,
-            "t3_thread_configure",
-            {
-              modelSelection,
+          const outcome = yield* Effect.gen(function* () {
+            const hasOptions = Object.keys(input.model.options).length > 0;
+            const modelSelection = hasOptions
+              ? {
+                  instanceId: input.model.provider,
+                  model: input.model.model,
+                  options: input.model.options,
+                }
+              : {
+                  instanceId: input.model.provider,
+                  model: input.model.model,
+                };
+            yield* callT3McpToolWithQuota(
+              session,
+              2,
+              "t3_thread_configure",
+              {
+                modelSelection,
+                threadId: input.threadId,
+              },
+              input.model.provider
+            );
+            const sentResult = yield* callT3McpToolWithQuota(
+              session,
+              3,
+              "t3_thread_send",
+              {
+                freshContext: input.freshContext,
+                message: input.message,
+                mode: "auto",
+                threadId: input.threadId,
+              },
+              input.model.provider
+            );
+            return yield* decodeSendRunId(sentResult);
+          }).pipe(Effect.result);
+
+          if (Result.isFailure(outcome)) {
+            if (Predicate.isTagged(outcome.failure, "QuotaLimitError")) {
+              return yield* Effect.fail(outcome.failure);
+            }
+            yield* callT3McpTool(session, 4, "t3_thread_organize", {
+              action: "archive",
               threadId: input.threadId,
-            },
-            input.model.provider
-          );
-          const sentResult = yield* callT3McpToolWithQuota(
-            session,
-            3,
-            "t3_thread_send",
-            {
-              freshContext: input.freshContext,
-              message: input.message,
-              mode: "auto",
-              threadId: input.threadId,
-            },
-            input.model.provider
-          );
-          return { runId: decodeSendRunId(sentResult) };
+            }).pipe(Effect.ignore);
+            return yield* Effect.fail(outcome.failure);
+          }
+
+          return { runId: outcome.success };
         })
       ),
   };

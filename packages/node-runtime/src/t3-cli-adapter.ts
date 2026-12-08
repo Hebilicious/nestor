@@ -633,20 +633,16 @@ export function t3CliHarnessLayer(
                 })
                 .pipe(Effect.result);
               if (Result.isSuccess(switched)) {
-                if (switched.success.runId !== null) {
-                  yield* setMapValue(
-                    expectedRunIds,
-                    failedThreadId,
-                    switched.success.runId
-                  );
-                }
+                yield* setMapValue(
+                  expectedRunIds,
+                  failedThreadId,
+                  switched.success.runId
+                );
                 return { threadRef: failedThreadId };
               }
               if (Predicate.isTagged(switched.failure, "QuotaLimitError")) {
                 return yield* Effect.fail(switched.failure);
               }
-              // Best-effort archive so the stale failed thread leaves the sidebar before starting a replacement.
-              yield* Effect.ignore(t3Mcp.archiveThread(failedThreadId));
             }
             const stdout = yield* runT3ThreadCommand(
               runner,
