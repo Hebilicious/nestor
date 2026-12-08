@@ -21,7 +21,9 @@ import {
   GitHubAppJwtSigner,
   GitHubClient,
   githubClientLayer,
+  githubWorkspaceFileFetcherLayer,
 } from "./github.ts";
+import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
 
 const nodeJwtSignerLayer = Layer.succeed(
   GitHubAppJwtSigner,
@@ -523,5 +525,162 @@ testEffect(
           assert.equal(graphQlError.status, 422);
         }
       }).pipe(Effect.provide(clientLayer));
+    })
+);
+
+testEffect(
+  "githubWorkspaceFileFetcherLayer discovers filtered workspace manifests via git trees + GraphQL and handles empty repos",
+  () =>
+    Effect.gen(function* () {
+      const pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      const capturedRequests: string[] = [];
+      const mockHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          capturedRequests.push(`${request.method} ${request.url}`);
+
+          if (
+            request.method === "POST" &&
+            request.url.endsWith("/app/installations/77/access_tokens")
+          ) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    expires_at: new Date(
+                      Date.now() + 60 * 60 * 1000
+                    ).toISOString(),
+                    token: "ghs_tree_token",
+                  },
+                  { status: 201 }
+                )
+              )
+            );
+          }
+
+          if (
+            request.method === "GET" &&
+            request.url.includes(
+              "/repos/Hebilicious/gommage/git/trees/main?recursive=1"
+            )
+          ) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    tree: [
+                      { path: "packages/core", type: "tree" },
+                      { path: ".moon/workspace.yml", type: "blob" },
+                      { path: "packages/core/package.json", type: "blob" },
+                      { path: "apps/cli/package.json", type: "blob" },
+                      { path: "node_modules/pkg/package.json", type: "blob" },
+                      { path: "fixtures/demo/package.json", type: "blob" },
+                      { path: "README.md", type: "blob" },
+                    ],
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+
+          if (
+            request.method === "GET" &&
+            request.url.includes("/repos/Hebilicious/empty-repo/git/trees/")
+          ) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                new Response("Git Repository is empty.", { status: 409 })
+              )
+            );
+          }
+
+          if (request.method === "POST" && request.url.endsWith("/graphql")) {
+            const payload = decodeCapturedGraphQl(
+              JSON.parse(requestBodyText(request))
+            );
+            assert.equal(payload.variables.owner, "Hebilicious");
+            assert.equal(payload.variables.name, "gommage");
+            assert.equal(payload.variables.e0, "main:.moon/workspace.yml");
+            assert.equal(payload.variables.e1, "main:apps/cli/package.json");
+            assert.equal(
+              payload.variables.e2,
+              "main:packages/core/package.json"
+            );
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    data: {
+                      repository: {
+                        f0: {
+                          text: "projects:\n  - 'packages/*'\n  - 'apps/*'\n",
+                        },
+                        f1: {
+                          text: '{"name":"@gommage/cli","version":"0.1.0"}',
+                        },
+                        f2: {
+                          text: '{"name":"@gommage/core","version":"0.1.0"}',
+                        },
+                      },
+                    },
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response("Not found", { status: 404 })
+            )
+          );
+        })
+      );
+
+      const fetcherLayer = githubWorkspaceFileFetcherLayer({
+        apiBaseUrl: "https://api.github.test",
+        appId: "42",
+        installationId: "77",
+        privateKeyPem: pair.privateKey,
+      }).pipe(Layer.provide(Layer.mergeAll(mockHttpLayer, nodeJwtSignerLayer)));
+
+      yield* Effect.gen(function* () {
+        const fetcher = yield* WorkspaceFileFetcher;
+        const manifests = yield* fetcher.listPackageManifests(
+          "Hebilicious/gommage",
+          "main"
+        );
+        assert.deepEqual(
+          manifests.map((entry) => entry.path),
+          [
+            ".moon/workspace.yml",
+            "apps/cli/package.json",
+            "packages/core/package.json",
+          ]
+        );
+        assert.equal(manifests[1]?.content.includes("@gommage/cli"), true);
+        assert.equal(
+          capturedRequests.some((line) => line.includes("empty-repo")),
+          false
+        );
+
+        const emptyRepo = yield* fetcher.listPackageManifests(
+          "Hebilicious/empty-repo",
+          "main"
+        );
+        assert.deepEqual(emptyRepo, []);
+      }).pipe(Effect.provide(fetcherLayer));
     })
 );

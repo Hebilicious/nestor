@@ -3,6 +3,7 @@ export {
   GitHubClient,
   encodeBase64Url,
   githubClientLayer,
+  githubWorkspaceFileFetcherLayer,
   mintGitHubAppJwt,
   pemToPkcs8Der,
 } from "@nestor/nestor/github";

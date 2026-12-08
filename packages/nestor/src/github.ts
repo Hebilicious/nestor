@@ -1,4 +1,13 @@
-import { Clock, Context, Effect, Layer, Ref, Schema, Semaphore } from "effect";
+import {
+  Clock,
+  Context,
+  Effect,
+  Layer,
+  Predicate,
+  Ref,
+  Schema,
+  Semaphore,
+} from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type {
@@ -10,6 +19,8 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import { GitHubAppJwtSigner, mintGitHubAppJwt } from "./github-auth.ts";
+import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
+import type { DiscoveredManifestFile } from "./workspace-discovery.ts";
 
 export {
   GitHubAppJwtSigner,
@@ -21,7 +32,29 @@ export type { MintJwtOptions } from "./github-auth.ts";
 
 const DEFAULT_API_BASE_URL = "https://api.github.com";
 const GRAPHQL_BATCH_SIZE = 5;
+const MAX_WORKSPACE_MANIFESTS = 40;
 const TOKEN_REFRESH_BUFFER_MS = 60_000;
+
+const IGNORED_MANIFEST_SEGMENTS = new Set([
+  "node_modules",
+  ".git",
+  "dist",
+  "target",
+  ".tmp",
+  ".worktrees",
+  "fixtures",
+  "__fixtures__",
+  "test",
+  "tests",
+]);
+
+const WORKSPACE_MANIFEST_BASENAMES = new Set([
+  "package.json",
+  "Cargo.toml",
+  "pyproject.toml",
+  "jsr.json",
+  "pnpm-workspace.yaml",
+]);
 
 export interface GitHubAppConfig {
   readonly apiBaseUrl?: string;
@@ -324,6 +357,29 @@ const EnableAutoMergeResponseSchema = Schema.Struct({
   errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
 });
 
+const GitTreeEntrySchema = Schema.Struct({
+  path: Schema.String,
+  type: Schema.String,
+});
+
+const GitTreeResponseSchema = Schema.Struct({
+  tree: Schema.Array(GitTreeEntrySchema),
+  truncated: Schema.optionalKey(Schema.Boolean),
+});
+
+const RawManifestBlobsResponseSchema = Schema.Struct({
+  data: Schema.optionalKey(
+    Schema.Struct({
+      repository: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Record(Schema.String, Schema.NullOr(BlobObjectSchema))
+        )
+      ),
+    })
+  ),
+  errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
+});
+
 const REPO_SNAPSHOT_FRAGMENT = `
   fragment NestorRepoFields on Repository {
     nameWithOwner
@@ -589,6 +645,264 @@ function makePostRequest(
   );
 }
 
+function makeGetRequest(
+  url: string,
+  token: string
+): HttpClientRequest.HttpClientRequest {
+  return HttpClientRequest.get(url).pipe(
+    HttpClientRequest.bearerToken(token),
+    HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+    HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
+  );
+}
+
+interface AuthorizedGitHubRequester {
+  readonly baseUrl: string;
+  readonly getInstallationToken: Effect.Effect<string, NestorUpstreamError>;
+  readonly sendAuthorizedJson: <A, I>(
+    buildRequest: (
+      token: string
+    ) => Effect.Effect<
+      HttpClientRequest.HttpClientRequest,
+      NestorUpstreamError
+    >,
+    schema: Schema.Codec<A, I>
+  ) => Effect.Effect<A, NestorUpstreamError>;
+  readonly sendAuthorizedOptionalJson: <A, I>(
+    buildRequest: (
+      token: string
+    ) => Effect.Effect<
+      HttpClientRequest.HttpClientRequest,
+      NestorUpstreamError
+    >,
+    schema: Schema.Codec<A, I>,
+    emptyStatuses: ReadonlySet<number>
+  ) => Effect.Effect<A | null, NestorUpstreamError>;
+}
+
+function createAuthorizedGitHubRequester(
+  config: GitHubAppConfig
+): Effect.Effect<
+  AuthorizedGitHubRequester,
+  never,
+  HttpClient.HttpClient | GitHubAppJwtSigner
+> {
+  const baseUrl = (config.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(
+    /\/+$/u,
+    ""
+  );
+  return Effect.gen(function* () {
+    const http = yield* HttpClient.HttpClient;
+    const jwtSigner = yield* GitHubAppJwtSigner;
+    const tokenRef = yield* Ref.make<CachedInstallationToken | null>(null);
+    const tokenSemaphore = yield* Semaphore.make(1);
+
+    function executeOptionalJsonRequest<A, I>(
+      request: HttpClientRequest.HttpClientRequest,
+      schema: Schema.Codec<A, I>,
+      emptyStatuses: ReadonlySet<number>
+    ): Effect.Effect<A | null, NestorUpstreamError> {
+      return http.execute(request).pipe(
+        Effect.mapError((cause) =>
+          upstreamError(
+            502,
+            `GitHub request transport failed: ${cause.message}`
+          )
+        ),
+        Effect.flatMap((response) => {
+          if (emptyStatuses.has(response.status)) {
+            return Effect.succeed(null);
+          }
+          if (response.status < 200 || response.status >= 300) {
+            return response.text.pipe(
+              Effect.orElseSucceed(() => ""),
+              Effect.flatMap((bodyText) =>
+                Effect.fail(
+                  upstreamError(
+                    response.status,
+                    `GitHub returned HTTP ${response.status}: ${bodyText}`
+                  )
+                )
+              )
+            );
+          }
+          // BOUNDARY: Decode GitHub HTTP JSON response with Effect Schema.
+          return HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+            Effect.mapError((cause) =>
+              upstreamError(
+                502,
+                `GitHub returned unexpected response payload: ${cause.message}`
+              )
+            )
+          );
+        })
+      );
+    }
+
+    const NO_EMPTY_STATUSES = new Set<number>();
+
+    const getInstallationToken: Effect.Effect<string, NestorUpstreamError> =
+      tokenSemaphore.withPermits(1)(
+        Effect.gen(function* () {
+          const nowMs = yield* Clock.currentTimeMillis;
+          const cached = yield* Ref.get(tokenRef);
+          if (
+            cached !== null &&
+            cached.expiresAtMs - nowMs > TOKEN_REFRESH_BUFFER_MS
+          ) {
+            return cached.token;
+          }
+          const appJwt = yield* mintGitHubAppJwt({
+            appId: config.appId,
+            nowMillis: nowMs,
+            privateKeyPem: config.privateKeyPem,
+          }).pipe(
+            Effect.provideService(GitHubAppJwtSigner, jwtSigner),
+            Effect.mapError((cause) =>
+              upstreamError(
+                500,
+                `Failed to sign heb-release JWT: ${cause.message}`
+              )
+            )
+          );
+          const request = HttpClientRequest.post(
+            `${baseUrl}/app/installations/${config.installationId}/access_tokens`
+          ).pipe(
+            HttpClientRequest.bearerToken(appJwt),
+            HttpClientRequest.setHeader(
+              "Accept",
+              "application/vnd.github+json"
+            ),
+            HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
+          );
+          const issued = yield* executeOptionalJsonRequest(
+            request,
+            InstallationTokenResponseSchema,
+            NO_EMPTY_STATUSES
+          );
+          if (issued === null) {
+            return yield* Effect.fail(
+              upstreamError(
+                502,
+                "GitHub installation token request unexpectedly returned empty."
+              )
+            );
+          }
+          const parsedExpiryMs = Date.parse(issued.expires_at);
+          if (!Number.isFinite(parsedExpiryMs)) {
+            return yield* Effect.fail(
+              upstreamError(
+                502,
+                `GitHub installation token returned invalid expires_at "${issued.expires_at}".`
+              )
+            );
+          }
+          yield* Ref.set(tokenRef, {
+            expiresAtMs: parsedExpiryMs,
+            token: issued.token,
+          });
+          return issued.token;
+        })
+      );
+
+    return {
+      baseUrl,
+      getInstallationToken,
+      sendAuthorizedJson: (buildRequest, schema) =>
+        getInstallationToken.pipe(
+          Effect.flatMap(buildRequest),
+          Effect.flatMap((request) =>
+            executeOptionalJsonRequest(request, schema, NO_EMPTY_STATUSES)
+          ),
+          Effect.flatMap((decoded) =>
+            decoded === null
+              ? Effect.fail(
+                  upstreamError(502, "GitHub JSON response unexpectedly empty.")
+                )
+              : Effect.succeed(decoded)
+          )
+        ),
+      sendAuthorizedOptionalJson: (buildRequest, schema, emptyStatuses) =>
+        getInstallationToken.pipe(
+          Effect.flatMap(buildRequest),
+          Effect.flatMap((request) =>
+            executeOptionalJsonRequest(request, schema, emptyStatuses)
+          )
+        ),
+    };
+  });
+}
+
+function isWorkspaceManifestPath(path: string): boolean {
+  if (path === ".moon/workspace.yml") {
+    return true;
+  }
+  const segments = path.split("/");
+  const basename = segments.at(-1);
+  if (basename === undefined || !WORKSPACE_MANIFEST_BASENAMES.has(basename)) {
+    return false;
+  }
+  const dirSegments = segments.slice(0, -1);
+  return !dirSegments.some((segment) => IGNORED_MANIFEST_SEGMENTS.has(segment));
+}
+
+function selectManifestPaths(
+  entries: readonly (typeof GitTreeEntrySchema.Type)[]
+): readonly string[] {
+  return entries
+    .filter(
+      (entry) => entry.type === "blob" && isWorkspaceManifestPath(entry.path)
+    )
+    .map((entry) => entry.path)
+    .toSorted(
+      (left, right) =>
+        left.split("/").length - right.split("/").length ||
+        left.localeCompare(right)
+    )
+    .slice(0, MAX_WORKSPACE_MANIFESTS);
+}
+
+interface ManifestBlobsQuery {
+  readonly aliases: readonly {
+    readonly alias: string;
+    readonly path: string;
+  }[];
+  readonly query: string;
+  readonly variables: Record<string, string>;
+}
+
+function buildManifestBlobsQuery(
+  owner: string,
+  name: string,
+  branch: string,
+  paths: readonly string[]
+): ManifestBlobsQuery {
+  const variableDecls: string[] = ["$owner: String!", "$name: String!"];
+  const fields: string[] = [];
+  const aliases: { readonly alias: string; readonly path: string }[] = [];
+  const variableEntries: [string, string][] = [
+    ["name", name],
+    ["owner", owner],
+  ];
+
+  for (const [index, path] of paths.entries()) {
+    const alias = `f${index}`;
+    const varName = `e${index}`;
+    aliases.push({ alias, path });
+    variableDecls.push(`$${varName}: String!`);
+    fields.push(
+      `${alias}: object(expression: $${varName}) { ... on Blob { text } }`
+    );
+    variableEntries.push([varName, `${branch}:${path}`]);
+  }
+
+  return {
+    aliases,
+    query: `query NestorManifestBlobs(${variableDecls.join(", ")}) {\n  repository(owner: $owner, name: $name) {\n    ${fields.join("\n    ")}\n  }\n}`,
+    variables: Object.fromEntries(variableEntries),
+  };
+}
+
 /** GitHub App client service for batched GraphQL reads and release/PR writes. */
 export class GitHubClient extends Context.Service<
   GitHubClient,
@@ -625,126 +939,11 @@ export function githubClientLayer(
   never,
   HttpClient.HttpClient | GitHubAppJwtSigner
 > {
-  const baseUrl = (config.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(
-    /\/+$/u,
-    ""
-  );
-
   return Layer.effect(
     GitHubClient,
     Effect.gen(function* () {
-      const http = yield* HttpClient.HttpClient;
-      const jwtSigner = yield* GitHubAppJwtSigner;
-      const tokenRef = yield* Ref.make<CachedInstallationToken | null>(null);
-      const tokenSemaphore = yield* Semaphore.make(1);
-
-      function executeJsonRequest<A, I>(
-        request: HttpClientRequest.HttpClientRequest,
-        schema: Schema.Codec<A, I>
-      ): Effect.Effect<A, NestorUpstreamError> {
-        return http.execute(request).pipe(
-          Effect.mapError((cause) =>
-            upstreamError(
-              502,
-              `GitHub request transport failed: ${cause.message}`
-            )
-          ),
-          Effect.flatMap((response) => {
-            if (response.status < 200 || response.status >= 300) {
-              return response.text.pipe(
-                Effect.orElseSucceed(() => ""),
-                Effect.flatMap((bodyText) =>
-                  Effect.fail(
-                    upstreamError(
-                      response.status,
-                      `GitHub returned HTTP ${response.status}: ${bodyText}`
-                    )
-                  )
-                )
-              );
-            }
-            // BOUNDARY: Decode GitHub HTTP JSON response with Effect Schema.
-            return HttpClientResponse.schemaBodyJson(schema)(response).pipe(
-              Effect.mapError((cause) =>
-                upstreamError(
-                  502,
-                  `GitHub returned unexpected response payload: ${cause.message}`
-                )
-              )
-            );
-          })
-        );
-      }
-
-      const getInstallationToken: Effect.Effect<string, NestorUpstreamError> =
-        tokenSemaphore.withPermits(1)(
-          Effect.gen(function* () {
-            const nowMs = yield* Clock.currentTimeMillis;
-            const cached = yield* Ref.get(tokenRef);
-            if (
-              cached !== null &&
-              cached.expiresAtMs - nowMs > TOKEN_REFRESH_BUFFER_MS
-            ) {
-              return cached.token;
-            }
-            const appJwt = yield* mintGitHubAppJwt({
-              appId: config.appId,
-              nowMillis: nowMs,
-              privateKeyPem: config.privateKeyPem,
-            }).pipe(
-              Effect.provideService(GitHubAppJwtSigner, jwtSigner),
-              Effect.mapError((cause) =>
-                upstreamError(
-                  500,
-                  `Failed to sign heb-release JWT: ${cause.message}`
-                )
-              )
-            );
-            const request = HttpClientRequest.post(
-              `${baseUrl}/app/installations/${config.installationId}/access_tokens`
-            ).pipe(
-              HttpClientRequest.bearerToken(appJwt),
-              HttpClientRequest.setHeader(
-                "Accept",
-                "application/vnd.github+json"
-              ),
-              HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
-            );
-            const issued = yield* executeJsonRequest(
-              request,
-              InstallationTokenResponseSchema
-            );
-            const parsedExpiryMs = Date.parse(issued.expires_at);
-            if (!Number.isFinite(parsedExpiryMs)) {
-              return yield* Effect.fail(
-                upstreamError(
-                  502,
-                  `GitHub installation token returned invalid expires_at "${issued.expires_at}".`
-                )
-              );
-            }
-            yield* Ref.set(tokenRef, {
-              expiresAtMs: parsedExpiryMs,
-              token: issued.token,
-            });
-            return issued.token;
-          })
-        );
-
-      function sendAuthorizedJson<A, I>(
-        buildRequest: (
-          token: string
-        ) => Effect.Effect<
-          HttpClientRequest.HttpClientRequest,
-          NestorUpstreamError
-        >,
-        schema: Schema.Codec<A, I>
-      ): Effect.Effect<A, NestorUpstreamError> {
-        return getInstallationToken.pipe(
-          Effect.flatMap(buildRequest),
-          Effect.flatMap((request) => executeJsonRequest(request, schema))
-        );
-      }
+      const { baseUrl, sendAuthorizedJson } =
+        yield* createAuthorizedGitHubRequester(config);
 
       return GitHubClient.of({
         addIssueComment: (input) =>
@@ -879,6 +1078,88 @@ export function githubClientLayer(
               }
             }
             return results;
+          }),
+      });
+    })
+  );
+}
+
+const TREE_EMPTY_STATUSES = new Set([404, 409]);
+
+/** Live GitHub API implementation of `WorkspaceFileFetcher` using git trees + batched GraphQL blob reads. */
+export function githubWorkspaceFileFetcherLayer(
+  config: GitHubAppConfig
+): Layer.Layer<
+  WorkspaceFileFetcher,
+  never,
+  HttpClient.HttpClient | GitHubAppJwtSigner
+> {
+  return Layer.effect(
+    WorkspaceFileFetcher,
+    Effect.gen(function* () {
+      const { baseUrl, sendAuthorizedJson, sendAuthorizedOptionalJson } =
+        yield* createAuthorizedGitHubRequester(config);
+
+      return WorkspaceFileFetcher.of({
+        listPackageManifests: (repo, defaultBranch) =>
+          Effect.gen(function* () {
+            const { name, owner } = yield* splitOwnerRepo(repo);
+            const branch = defaultBranch.trim();
+            if (branch.length === 0) {
+              return [];
+            }
+            const treeUrl = `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
+            const treeResponse = yield* sendAuthorizedOptionalJson(
+              (token) => Effect.succeed(makeGetRequest(treeUrl, token)),
+              GitTreeResponseSchema,
+              TREE_EMPTY_STATUSES
+            );
+            if (treeResponse === null) {
+              return [];
+            }
+            const manifestPaths = selectManifestPaths(treeResponse.tree);
+            if (manifestPaths.length === 0) {
+              return [];
+            }
+
+            const { aliases, query, variables } = buildManifestBlobsQuery(
+              owner,
+              name,
+              branch,
+              manifestPaths
+            );
+            const blobsPayload = yield* sendAuthorizedJson(
+              (token) =>
+                makePostRequest(`${baseUrl}/graphql`, token, {
+                  query,
+                  variables,
+                }),
+              RawManifestBlobsResponseSchema
+            );
+            if (
+              blobsPayload.errors !== undefined &&
+              blobsPayload.errors.length > 0
+            ) {
+              return yield* Effect.fail(
+                upstreamError(
+                  502,
+                  blobsPayload.errors.map((entry) => entry.message).join("; ")
+                )
+              );
+            }
+            const repoBlobs = blobsPayload.data?.repository ?? null;
+            if (repoBlobs === null) {
+              return [];
+            }
+
+            const manifests: DiscoveredManifestFile[] = [];
+            for (const { alias, path } of aliases) {
+              const text = repoBlobs[alias]?.text;
+              if (Predicate.isString(text)) {
+                manifests.push({ content: text, path });
+              }
+            }
+            return manifests;
           }),
       });
     })

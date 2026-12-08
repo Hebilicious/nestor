@@ -25,6 +25,7 @@ node_modules/
 # Local secrets and dev databases
 .env
 .env.*
+!.env.schema
 .dev.vars
 *.db
 *.db-shm

@@ -21,6 +21,7 @@
     "./queue": "./src/queue.ts",
     "./release-verify": "./src/release-verify.ts",
     "./runtime": "./src/runtime.ts",
+    "./seed": "./src/seed.ts",
     "./store": "./src/store.ts",
     "./sweep": "./src/sweep.ts",
     "./workspace-discovery": "./src/workspace-discovery.ts"

@@ -78,3 +78,13 @@ export {
   unconfiguredControlPlaneLayer,
   type NestorError,
 } from "@nestor/nestor/runtime";
+export {
+  INITIAL_ARCHIVED_REPOS,
+  INITIAL_PORTFOLIO_SEEDS,
+  PILOT_RUNTIME_CONFIG,
+  seedInitialPortfolio,
+} from "@nestor/nestor/seed";
+export type {
+  SeedPortfolioOptions,
+  SeedPortfolioResult,
+} from "@nestor/nestor/seed";

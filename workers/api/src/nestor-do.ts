@@ -2,14 +2,19 @@ import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { AcidCatServices } from "@nestor/acidcat";
 import { NestorStorageErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorStorageError } from "@nestor/acidcat/nestor";
+import { clefClassifierLayer } from "@nestor/acidcat/nestor-classifier";
 import {
   emptyWorkspaceFileFetcherLayer,
   nestorControlPlaneLayer,
+  npmDownloadsHttpLayer,
+  npmPackageVersionCheckerLayer,
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,
-  unconfiguredNpmDownloadsLayer,
-  unconfiguredPackageVersionCheckerLayer,
 } from "@nestor/acidcat/nestor-control-plane";
+import {
+  githubClientLayer,
+  githubWorkspaceFileFetcherLayer,
+} from "@nestor/acidcat/nestor-github";
 import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
@@ -17,11 +22,26 @@ import {
 } from "@nestor/acidcat/nestor-queue";
 import { durableObjectStoreLayer } from "@nestor/acidcat/nestor-store";
 import type { DurableObjectSqlStorage } from "@nestor/acidcat/nestor-store";
+import {
+  createJwksCache,
+  webCryptoGitHubJwtSignerLayer,
+  workersAiRunnerLayer,
+} from "@nestor/edge-runtime";
 import type * as Alchemy from "alchemy";
 import { Effect, Layer } from "effect";
+import { FetchHttpClient } from "effect/http";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
+import {
+  extractGitHubAppConfig,
+  extractWorkersAiBinding,
+} from "./env-bindings.ts";
 import { serveRequest, workerAuthConfigFromEnv } from "./routes.ts";
+
+export {
+  extractGitHubAppConfig,
+  extractWorkersAiBinding,
+} from "./env-bindings.ts";
 
 export type RawDurableObjectStorage =
   Cloudflare.DurableObjectState["Service"]["raw"]["storage"];
@@ -83,16 +103,19 @@ export function createDurableObjectAlarmSchedulerLayer(
   );
 }
 
-/** Singleton Nestor Durable Object holding SQLite storage and alarm scheduling. */
 export class NestorDO extends Cloudflare.DurableObject<
   NestorDO,
   NestorDOEndpoints
 >()("NestorDO") {}
 
 async function notFoundAssetResponse(): Promise<Response> {
-  return await Promise.resolve(new Response("Not found", { status: 404 }));
+  return await Promise.resolve(new Response("Not Found", { status: 404 }));
 }
 
+/**
+ * Live Durable Object hosting Nestor's single-writer SQLite state, dynamic alarm loop,
+ * Workers AI Clef classifier, heb-release GitHub client, and registry collectors.
+ */
 export const NestorDOLive = NestorDO.make(
   Effect.gen(function* () {
     const doState = yield* Cloudflare.DurableObjectState;
@@ -104,20 +127,55 @@ export const NestorDOLive = NestorDO.make(
       const alarmLayer = createDurableObjectAlarmSchedulerLayer(
         doState.raw.storage
       );
-      // Fail-closed 503 external ports here until NEST-14 binds live env.AI, heb-release, and FetchHttpClient.
+
+      const aiBinding = extractWorkersAiBinding(env);
+      const classifierLayer =
+        aiBinding === null
+          ? unconfiguredDecisionClassifierLayer
+          : clefClassifierLayer().pipe(
+              Layer.provide(workersAiRunnerLayer(aiBinding))
+            );
+
+      const githubConfig = extractGitHubAppConfig(env);
+      const githubDepsLayer = Layer.mergeAll(
+        FetchHttpClient.layer,
+        webCryptoGitHubJwtSignerLayer
+      );
+      const githubClient =
+        githubConfig === null
+          ? unconfiguredGitHubClientLayer
+          : githubClientLayer(githubConfig).pipe(
+              Layer.provide(githubDepsLayer)
+            );
+      const workspaceFetcher =
+        githubConfig === null
+          ? emptyWorkspaceFileFetcherLayer
+          : githubWorkspaceFileFetcherLayer(githubConfig).pipe(
+              Layer.provide(githubDepsLayer)
+            );
+
+      const packageVersionChecker = npmPackageVersionCheckerLayer.pipe(
+        Layer.provide(FetchHttpClient.layer)
+      );
+      const npmDownloads = npmDownloadsHttpLayer.pipe(
+        Layer.provide(FetchHttpClient.layer)
+      );
+
       const runtimeLayer = Layer.mergeAll(
         storeLayer,
         alarmLayer,
         randomUuidTokenLayer,
-        unconfiguredGitHubClientLayer,
-        unconfiguredDecisionClassifierLayer,
-        unconfiguredPackageVersionCheckerLayer,
-        emptyWorkspaceFileFetcherLayer,
-        unconfiguredNpmDownloadsLayer
+        githubClient,
+        classifierLayer,
+        packageVersionChecker,
+        workspaceFetcher,
+        npmDownloads
       );
       const services: AcidCatServices = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)
       );
+      const jwksCache = createJwksCache();
+      const auth = workerAuthConfigFromEnv(env);
 
       const endpoints = {
         alarm: () =>
@@ -134,7 +192,7 @@ export const NestorDOLive = NestorDO.make(
               await serveRequest(
                 request,
                 { fetch: notFoundAssetResponse },
-                { auth: workerAuthConfigFromEnv(env), services }
+                { auth, authOptions: { jwksCache }, services }
               )
           );
           return HttpServerResponse.fromWeb(response);
