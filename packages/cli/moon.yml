@@ -21,3 +21,12 @@ tasks:
     args: ["build"]
     inputs: ["src/**/*.ts", "vite.config.ts", "package.json", "/packages/*/src/**/*.ts", "/packages/*/package.json"]
     outputs: ["/.artifacts/cli/**/*"]
+
+  pull:
+    description: "Run one external Nestor pull cycle outside T3 using the configured orchestrator harness."
+    command: "node"
+    args: ["../../.artifacts/cli/pull.js"]
+    deps: ["build"]
+    options:
+      cache: false
+      runInCI: "skip"

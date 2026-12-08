@@ -8,8 +8,12 @@
   "exports": {
     ".": "./src/index.ts",
     "./bundle": "./src/bundle.ts",
+    "./command-runner": "./src/command-runner.ts",
+    "./github-cli-inspector": "./src/github-cli-inspector.ts",
+    "./harness": "./src/harness.ts",
     "./mcp-client": "./src/mcp-client.ts",
-    "./orchestrator-adapter": "./src/orchestrator-adapter.ts"
+    "./orchestrator-adapter": "./src/orchestrator-adapter.ts",
+    "./t3-cli-adapter": "./src/t3-cli-adapter.ts"
   },
   "dependencies": {
     "@nestor/acidcat": "workspace:*",

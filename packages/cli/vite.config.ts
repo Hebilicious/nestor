@@ -6,6 +6,7 @@ export default adapterBundleConfig({
   entry: {
     main: "src/main.ts",
     "mcp-stdio": "src/mcp-stdio.ts",
+    pull: "src/pull.ts",
   },
   outDir: `../../${CLI_BUNDLE_DIRECTORY}`,
 });
