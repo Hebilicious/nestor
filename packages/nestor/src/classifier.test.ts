@@ -508,6 +508,20 @@ testEffect(
       assert.equal(
         isRenovateMajorPr({
           ...baseRenovatePr,
+          title: "chore(deps): apply non-major updates",
+        }),
+        false
+      );
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
+          title: "chore(deps): major update to v2",
+        }),
+        true
+      );
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
           title: "chore(deps): update typescript to v7 (major)",
         }),
         true

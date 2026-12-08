@@ -438,10 +438,15 @@ testEffect(
       const settledReviewThread: ExistingOrchestratorRef = {
         headSha: null,
         refNumber: 33,
+        sessionId: "settled-review-33",
         status: "completed",
         summary: "Completed review thread before disconnect",
-        threadRef: "t3-thread://settled-review-33",
+        threadRef: "https://app.t3.codes/threads/env/settled-review-33",
       };
+      const readReviewCalls: {
+        readonly jobId: string | undefined;
+        readonly ref: string;
+      }[] = [];
       const adapterLayer4 = Layer.succeed(
         LaptopOrchestratorPort,
         LaptopOrchestratorPort.of({
@@ -452,7 +457,16 @@ testEffect(
             ),
           launchWorktreeThread: () =>
             Effect.die("unexpected duplicate review launch"),
-          readThreadOutcome: () => Effect.die("unexpected read"),
+          readThreadOutcome: (ref, jobArg) =>
+            Effect.sync(() => {
+              readReviewCalls.push({ jobId: jobArg?.id, ref });
+              return {
+                headSha: "sha-pr-33",
+                outcome: "approved",
+                refNumber: 33,
+                summary: "Recovered standalone APPROVED verdict",
+              };
+            }),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -463,7 +477,53 @@ testEffect(
       if (cycle4.action === "reconciled_existing_thread") {
         assert.equal(cycle4.nextJobId, null);
       }
-      assert.equal(mock4.reports[0]?.outcome, "blocked");
+      assert.deepEqual(readReviewCalls, [
+        { jobId: "job-review-33", ref: "settled-review-33" },
+      ]);
+      assert.equal(mock4.reports[0]?.outcome, "approved");
+
+      const missingVerdictReviewJob = makeClaimedJob({
+        clientRequestId: "req-existing-review-missing",
+        headSha: "sha-pr-34",
+        id: "job-review-34",
+        kind: "review",
+        refNumber: 34,
+      });
+      const mock5 = createMockMcpControlPlane({ job: missingVerdictReviewJob });
+      const mcpLayer5 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock5.layer
+      );
+      const adapterLayer5 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () =>
+            Effect.succeed({
+              headSha: null,
+              refNumber: 34,
+              sessionId: "settled-review-34",
+              status: "completed",
+              summary: "Completed without verdict line",
+              threadRef: "https://app.t3.codes/threads/env/settled-review-34",
+            }),
+          launchWorktreeThread: () =>
+            Effect.die("unexpected duplicate review launch"),
+          readThreadOutcome: () =>
+            Effect.succeed({
+              headSha: "sha-pr-34",
+              outcome: "blocked",
+              refNumber: 34,
+              summary: "Review thread finished without NESTOR_VERDICT",
+            }),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle5 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer5, adapterLayer5))
+      );
+      assert.equal(cycle5.action, "reconciled_existing_thread");
+      assert.equal(mock5.reports[0]?.outcome, "blocked");
     })
 );
 

@@ -305,23 +305,34 @@ function runT3ThreadCommandAdapterOnly(
 }
 
 const REVIEW_VERDICT_PATTERN =
-  /NESTOR_VERDICT:\s*(?<verdict>APPROVED|CHANGES_REQUESTED)\b/iu;
+  /^\s*NESTOR_VERDICT:\s*(?<verdict>APPROVED|CHANGES_REQUESTED)\s*$/gmu;
 
 function extractReviewVerdict(
   messages: readonly (typeof T3ThreadShowMessageSchema.Type)[]
 ): "approved" | "changes_requested" | null {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const entry = messages[index];
-    if (entry !== undefined && entry.role === "assistant") {
-      const match = REVIEW_VERDICT_PATTERN.exec(entry.text);
-      const verdict = match?.groups?.verdict?.toUpperCase();
-      if (verdict === "APPROVED") {
-        return "approved";
-      }
-      if (verdict === "CHANGES_REQUESTED") {
-        return "changes_requested";
+    if (entry === undefined || entry.role !== "assistant") {
+      continue;
+    }
+    const verdicts = new Set<string>();
+    for (const match of entry.text.matchAll(REVIEW_VERDICT_PATTERN)) {
+      const verdict = match.groups?.verdict;
+      if (verdict !== undefined) {
+        verdicts.add(verdict);
       }
     }
+    if (verdicts.size !== 1) {
+      return null;
+    }
+    const [single] = verdicts;
+    if (single === "APPROVED") {
+      return "approved";
+    }
+    if (single === "CHANGES_REQUESTED") {
+      return "changes_requested";
+    }
+    return null;
   }
   return null;
 }
@@ -528,6 +539,7 @@ export function t3CliHarnessLayer(
             return {
               headSha: null,
               refNumber: firstPr?.number ?? null,
+              sessionId: matched.threadId,
               status: mapThreadStatus(matched),
               summary: `Reconciled T3 thread ${matched.link ?? matched.threadId}: ${matched.title}`,
               threadRef: matched.link ?? matched.threadId,

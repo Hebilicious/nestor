@@ -27,6 +27,7 @@ export type QuotaLimitError = typeof QuotaLimitErrorSchema.Type;
 export interface ExistingOrchestratorRef {
   readonly headSha: string | null;
   readonly refNumber: number | null;
+  readonly sessionId?: string;
   readonly status: "running" | "completed" | "blocked" | "failed";
   readonly summary: string | null;
   readonly threadRef: string;
@@ -80,7 +81,8 @@ export class LaptopOrchestratorPort extends Context.Service<
       OrchestratorAdapterError | QuotaLimitError
     >;
     readonly readThreadOutcome: (
-      threadRef: string
+      threadRef: string,
+      job?: ClaimedJob
     ) => Effect.Effect<
       ThreadExecutionOutcome,
       OrchestratorAdapterError | QuotaLimitError
@@ -328,8 +330,59 @@ function resolveReconciledThreadOutcome(
   return resolveCompletedThreadOutcome(job.kind, existingThread.refNumber);
 }
 
+function recoverCompletedReviewOutcome(
+  cp: NestorControlPlane["Service"],
+  adapter: LaptopOrchestratorPort["Service"],
+  job: ClaimedJob,
+  existingThread: ExistingOrchestratorRef
+): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    const outcomeResult = yield* adapter
+      .readThreadOutcome(
+        existingThread.sessionId ?? existingThread.threadRef,
+        job
+      )
+      .pipe(Effect.result);
+
+    if (Result.isFailure(outcomeResult)) {
+      if (Predicate.isTagged(outcomeResult.failure, "QuotaLimitError")) {
+        const quotaReport = yield* cp.jobsReport({
+          claimToken: job.claimToken,
+          exhaustedProvider: outcomeResult.failure.provider,
+          id: job.id,
+          orchestratorRef: existingThread.threadRef,
+          outcome: "quota_limit",
+          summary: `Quota exhausted for ${outcomeResult.failure.provider}: ${outcomeResult.failure.message}`,
+        });
+        return {
+          action: "quota_limit",
+          exhaustedProvider: outcomeResult.failure.provider,
+          jobId: job.id,
+          nextJobId: quotaReport.nextJobId,
+        };
+      }
+      return yield* Effect.fail(outcomeResult.failure);
+    }
+
+    const report = yield* cp.jobsReport(
+      buildOutcomeReportInput(
+        job,
+        existingThread.threadRef,
+        outcomeResult.success
+      )
+    );
+    return {
+      action: "reconciled_existing_thread",
+      jobId: job.id,
+      nextJobId: report.nextJobId,
+      threadRef: existingThread.threadRef,
+    };
+  });
+}
+
 function reconcileExistingThread(
   cp: NestorControlPlane["Service"],
+  adapter: LaptopOrchestratorPort["Service"],
   job: ClaimedJob,
   existingThread: ExistingOrchestratorRef
 ) {
@@ -352,6 +405,9 @@ function reconcileExistingThread(
           threadRef: existingThread.threadRef,
         }))
       );
+  }
+  if (job.kind === "review" && existingThread.status === "completed") {
+    return recoverCompletedReviewOutcome(cp, adapter, job, existingThread);
   }
   const settledOutcome: ThreadExecutionOutcome = {
     headSha: existingThread.headSha,
@@ -419,7 +475,7 @@ function dispatchAndReport(
     });
 
     const outcomeResult = yield* adapter
-      .readThreadOutcome(threadRef)
+      .readThreadOutcome(threadRef, job)
       .pipe(Effect.result);
 
     if (Result.isFailure(outcomeResult)) {
@@ -519,7 +575,7 @@ export function runPullCycle(
       job.clientRequestId
     );
     if (existingThread !== null) {
-      return yield* reconcileExistingThread(cp, job, existingThread);
+      return yield* reconcileExistingThread(cp, adapter, job, existingThread);
     }
 
     const model = job.assignedModel;

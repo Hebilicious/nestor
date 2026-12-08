@@ -547,25 +547,68 @@ testEffect(
   () =>
     Effect.gen(function* () {
       const scenarios: readonly {
-        readonly assistantText: string;
         readonly expectedOutcome: "approved" | "blocked" | "changes_requested";
         readonly id: string;
+        readonly messages: readonly {
+          readonly role: string;
+          readonly text: string;
+        }[];
       }[] = [
         {
-          assistantText: "Reviewed diff carefully.\nNESTOR_VERDICT: APPROVED",
           expectedOutcome: "approved",
           id: "job-review-approved",
+          messages: [
+            {
+              role: "assistant",
+              text: "Reviewed diff carefully.\nNESTOR_VERDICT: APPROVED",
+            },
+          ],
         },
         {
-          assistantText:
-            "Missing error guard.\nNESTOR_VERDICT: CHANGES_REQUESTED",
           expectedOutcome: "changes_requested",
           id: "job-review-changes",
+          messages: [
+            {
+              role: "assistant",
+              text: "Missing error guard.\nNESTOR_VERDICT: CHANGES_REQUESTED",
+            },
+          ],
         },
         {
-          assistantText: "Looks fine overall.",
           expectedOutcome: "blocked",
           id: "job-review-missing",
+          messages: [{ role: "assistant", text: "Looks fine overall." }],
+        },
+        {
+          expectedOutcome: "blocked",
+          id: "job-review-inline-prose",
+          messages: [
+            {
+              role: "assistant",
+              text: "I will not emit NESTOR_VERDICT: APPROVED because of a bug.",
+            },
+          ],
+        },
+        {
+          expectedOutcome: "blocked",
+          id: "job-review-conflicting",
+          messages: [
+            {
+              role: "assistant",
+              text: "NESTOR_VERDICT: APPROVED\nNESTOR_VERDICT: CHANGES_REQUESTED",
+            },
+          ],
+        },
+        {
+          expectedOutcome: "blocked",
+          id: "job-review-stale-earlier",
+          messages: [
+            {
+              role: "assistant",
+              text: "Initial pass\nNESTOR_VERDICT: APPROVED",
+            },
+            { role: "assistant", text: "Wait, still checking one edge case." },
+          ],
         },
       ];
 
@@ -628,7 +671,7 @@ testEffect(
               stderr: "",
               stdout: JSON.stringify({
                 error: null,
-                messages: [{ role: "assistant", text: scenario.assistantText }],
+                messages: scenario.messages,
                 thread: {
                   link: `https://app.t3.codes/threads/env/thread-${scenario.id}`,
                   pendingRequestCount: 0,
@@ -852,5 +895,107 @@ testEffect(
         1
       );
       assert.equal(cpRetry.reports.at(-1)?.outcome, "approved");
+
+      const reconcileReviewJob = makeClaimedJob({
+        clientRequestId: "req-reconcile-completed-review",
+        headSha: "sha-reconcile-rev-14",
+        id: "job-reconcile-review",
+        kind: "review",
+        refNumber: 14,
+      });
+      const reconcileReviewTag = buildCorrelationTag(
+        reconcileReviewJob.clientRequestId
+      );
+      const cpReconcileReview = makeControlPlaneMock(reconcileReviewJob);
+      const reconcileReviewRunner = makeFakeCommandRunner((request) => {
+        if (
+          request.command === "gh" &&
+          request.args[0] === "api" &&
+          request.args[1] === "repos/Hebilicious/gommage/pulls/14"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              base: { repo: { full_name: "Hebilicious/gommage" } },
+              body: null,
+              head: {
+                repo: { full_name: "Hebilicious/gommage" },
+                sha: "sha-reconcile-rev-14",
+              },
+              number: 14,
+              title: "Completed review target",
+              user: { login: "Hebilicious" },
+            }),
+          };
+        }
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify([
+              {
+                link: "https://app.t3.codes/threads/env/completed-review-14",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "completed-review-14",
+                title: `Hebilicious/gommage review #14 [${reconcileReviewTag}]`,
+              },
+            ]),
+          };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                {
+                  role: "assistant",
+                  text: "Diff looks solid.\nNESTOR_VERDICT: APPROVED",
+                },
+              ],
+              thread: {
+                link: "https://app.t3.codes/threads/env/completed-review-14",
+                pendingRequestCount: 0,
+                pullRequests: [],
+                status: "completed",
+                threadId: "completed-review-14",
+                title: `Hebilicious/gommage review #14 [${reconcileReviewTag}]`,
+              },
+            }),
+          };
+        }
+        return { exitCode: 1, stderr: "unexpected start call", stdout: "" };
+      });
+
+      const reconcileReviewCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(
+            reconcileReviewRunner.layer,
+            cpReconcileReview.layer
+          )
+        )
+      );
+      assert.equal(reconcileReviewCycle.action, "reconciled_existing_thread");
+      assert.equal(
+        reconcileReviewRunner.calls.filter((call) => call.args[2] === "start")
+          .length,
+        0
+      );
+      assert.equal(
+        reconcileReviewRunner.calls.filter((call) => call.args[2] === "show")
+          .length,
+        1
+      );
+      assert.equal(cpReconcileReview.reports.at(-1)?.outcome, "approved");
     })
 );

@@ -282,6 +282,28 @@ interface LaunchedSessionContext {
   readonly model: ModelCandidate;
 }
 
+function resolveSessionModel(
+  harnessName: string,
+  sessionContext: LaunchedSessionContext | null,
+  job?: ClaimedJob
+): ModelCandidate {
+  if (sessionContext !== null) {
+    return sessionContext.model;
+  }
+  if (job?.kind === "review" && job.reviewModel !== null) {
+    return job.reviewModel;
+  }
+  if (job?.assignedModel !== null && job?.assignedModel !== undefined) {
+    return job.assignedModel;
+  }
+  return {
+    family: "unknown",
+    model: "unknown",
+    options: {},
+    provider: harnessName,
+  };
+}
+
 /** Compose any `OrchestratorHarness` with `PullRequestInspector` (`gh`) into `LaptopOrchestratorPort`. */
 export function laptopOrchestratorFromHarnessLayer(
   options: HarnessComposerOptions
@@ -356,7 +378,7 @@ export function laptopOrchestratorFromHarnessLayer(
             );
             return result;
           }),
-        readThreadOutcome: (threadRef) =>
+        readThreadOutcome: (threadRef, explicitJob) =>
           Effect.gen(function* () {
             const sessionContext = yield* Ref.modify(
               launchedSessions,
@@ -367,13 +389,12 @@ export function laptopOrchestratorFromHarnessLayer(
                 return [existing ?? null, next] as const;
               }
             );
-            const model: ModelCandidate = sessionContext?.model ?? {
-              family: "unknown",
-              model: "unknown",
-              options: {},
-              provider: harness.name,
-            };
-            const job = sessionContext?.job;
+            const job = sessionContext?.job ?? explicitJob;
+            const model = resolveSessionModel(
+              harness.name,
+              sessionContext,
+              job
+            );
             const outcome = yield* harness.waitForSessionOutcome(
               threadRef,
               model,

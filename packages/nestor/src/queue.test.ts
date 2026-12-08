@@ -537,7 +537,7 @@ testEffect(
 );
 
 testEffect(
-  "claimNextJob uses 2-minute handshake lease that extends on running, and reaps stale claimed rows",
+  "claimNextJob uses 2-minute handshake lease that extends on running, while explicit leaseDurationMs is honored on reap",
   () =>
     Effect.gen(function* () {
       const db = new DatabaseSync(":memory:");
@@ -549,60 +549,94 @@ testEffect(
         const store = yield* NestorStore;
         yield* store.withSyncTx((tx) => {
           tx.enqueueLedgerJob({
-            attempts: 1,
-            claimToken: "legacy-claimed-tok",
-            claimedUntil: "2099-01-01T00:00:00.000Z",
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
             classifierJson: null,
             createdAt: "2026-12-08T00:00:00.000Z",
             digestSeenAt: null,
             headSha: "main",
-            id: "job-legacy-claimed",
+            id: "job-handshake-default",
             idempotencyKey: "Hebilicious/gommage:issue:50:main",
-            implFamily: "anthropic",
-            implModel: "claude-opus-5-5",
+            implFamily: null,
+            implModel: null,
             kind: "issue",
-            orchestrator: "t3",
+            orchestrator: null,
             orchestratorRef: null,
             refNumber: 50,
             repo: "Hebilicious/gommage",
-            reviewFamily: "openai",
-            reviewModel: "gpt-6.2-sol",
+            reviewFamily: null,
+            reviewModel: null,
             round: 1,
             shadowDecision: null,
-            status: "claimed",
-            summary: "Legacy stale claimed job",
+            status: "queued",
+            summary: "Default handshake lease job",
             updatedAt: "2026-12-08T00:00:00.000Z",
+          });
+          tx.enqueueLedgerJob({
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
+            classifierJson: null,
+            createdAt: "2026-12-08T00:01:00.000Z",
+            digestSeenAt: null,
+            headSha: "main",
+            id: "job-explicit-lease",
+            idempotencyKey: "Hebilicious/gommage:issue:51:main",
+            implFamily: null,
+            implModel: null,
+            kind: "issue",
+            orchestrator: null,
+            orchestratorRef: null,
+            refNumber: 51,
+            repo: "Hebilicious/gommage",
+            reviewFamily: null,
+            reviewModel: null,
+            round: 1,
+            shadowDecision: null,
+            status: "queued",
+            summary: "Explicit 10-minute lease job",
+            updatedAt: "2026-12-08T00:01:00.000Z",
           });
         });
 
-        const claimNowMs = Date.parse("2026-12-08T01:00:00.000Z");
-        const reapedBeforeClaim = yield* store.withSyncTx((tx) =>
-          reapExpiredLeasesSync(tx, claimNowMs)
-        );
-        assert.deepEqual(reapedBeforeClaim.requeuedIds, ["job-legacy-claimed"]);
-
         const claimedAtMs = yield* Clock.currentTimeMillis;
-        const claimed = yield* claimNextJob({ orchestrator: "t3" });
-        assert.ok(claimed.job !== null);
-        const claimedJob = claimed.job;
-        const claimedUntilMs = Date.parse(claimedJob.claimedUntil);
+        const defaultClaim = yield* claimNextJob({ orchestrator: "t3" });
+        assert.ok(defaultClaim.job !== null);
+        const defaultJob = defaultClaim.job;
+        const defaultUntilMs = Date.parse(defaultJob.claimedUntil);
         assert.ok(
-          claimedUntilMs - claimedAtMs <= DEFAULT_CLAIM_HANDSHAKE_MS + 5000
+          defaultUntilMs - claimedAtMs <= DEFAULT_CLAIM_HANDSHAKE_MS + 5000
         );
         assert.ok(
-          claimedUntilMs - claimedAtMs >= DEFAULT_CLAIM_HANDSHAKE_MS - 5000
+          defaultUntilMs - claimedAtMs >= DEFAULT_CLAIM_HANDSHAKE_MS - 5000
         );
 
-        const running = yield* reportJobOutcome({
-          claimToken: claimedJob.claimToken,
-          id: claimedJob.id,
-          orchestratorRef: "t3-thread://handshake-1",
+        const explicitClaim = yield* claimNextJob(
+          { orchestrator: "t3" },
+          { leaseDurationMs: 10 * 60 * 1000 }
+        );
+        assert.ok(explicitClaim.job !== null);
+        assert.equal(explicitClaim.job.id, "job-explicit-lease");
+
+        const afterThreeMinutes = yield* store.withSyncTx((tx) =>
+          reapExpiredLeasesSync(tx, claimedAtMs + 3 * 60 * 1000)
+        );
+        assert.deepEqual(afterThreeMinutes.requeuedIds, [
+          "job-handshake-default",
+        ]);
+        assert.deepEqual(afterThreeMinutes.failedIds, []);
+
+        const explicitRunning = yield* reportJobOutcome({
+          claimToken: explicitClaim.job.claimToken,
+          id: explicitClaim.job.id,
+          orchestratorRef: "t3-thread://handshake-explicit",
           outcome: "running",
         });
-        assert.equal(running.status, "running");
+        assert.equal(explicitRunning.status, "running");
 
         const runningRecord = yield* store.withSyncTx((tx) =>
-          tx.getLedgerJob(claimedJob.id)
+          tx.getLedgerJob("job-explicit-lease")
         );
         assert.ok(
           runningRecord?.claimedUntil !== null &&
