@@ -49,6 +49,8 @@ tasks:
       - "api:test"
       - "features:typecheck"
       - "features:test"
+      - "e2e:typecheck"
+      - "e2e:test"
 
   lint:
     description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."

@@ -25,7 +25,7 @@ const port = Number(process.env.NESTOR_PORT);
 const origin = `http://localhost:${String(port)}`;
 
 export default defineConfig({
-  expect: { timeout: 60_000 },
+  expect: { timeout: 30_000 },
   forbidOnly: true,
   fullyParallel: false,
   outputDir: "../.artifacts/playwright",
@@ -42,19 +42,19 @@ export default defineConfig({
   retries: 0,
   testDir: ".",
   testMatch: "**/*.e2e.ts",
-  timeout: 5 * 60_000,
+  timeout: 60_000,
   use: {
-    actionTimeout: 60_000,
+    actionTimeout: 15_000,
     baseURL: origin,
-    navigationTimeout: 60_000,
+    navigationTimeout: 15_000,
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "moon run api:dev -- --stage e2e",
-    cwd: "../workers/api",
-    env: { NESTOR_PORT: String(port) },
+    command: "node fixture-server.ts",
+    cwd: import.meta.dirname,
+    env: { ...process.env, NESTOR_PORT: String(port) },
     reuseExistingServer: false,
-    timeout: 5 * 60_000,
-    url: `${origin}/`,
+    timeout: 30_000,
+    url: `${origin}/healthz`,
   },
 });

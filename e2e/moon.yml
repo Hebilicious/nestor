@@ -23,10 +23,22 @@ tasks:
       - target: "web:build"
         cacheStrategy: "outputs"
       - "browser-install"
-    inputs: ["**/*.ts", "playwright.config.ts", "/workers/api/src/**/*.ts", "/workers/api/alchemy.run.ts", "/apps/web/dist/**/*"]
+    inputs: ["**/*.ts", "playwright.config.ts", "package.json", "/apps/web/dist/**/*", "/packages/edge-runtime/src/**/*.ts", "/packages/rpc/src/**/*.ts"]
 
   browser-install:
     description: "Install Chromium for Playwright."
     command: "playwright"
     args: ["install", "chromium"]
     inputs: ["/pnpm-workspace.yaml"]
+
+  demo:
+    description: "Serve the built Vue Vapor web UI locally with mocked portfolio, charts, and digest data."
+    command: "node"
+    args: ["fixture-server.ts"]
+    deps:
+      - target: "web:build"
+        cacheStrategy: "outputs"
+    preset: "server"
+    options:
+      cache: false
+      runInCI: "skip"
