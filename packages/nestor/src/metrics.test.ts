@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
@@ -42,14 +42,14 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
 }
 
 testEffect(
-  "workspace discovery maps Moonrepo multi-package repos and skips private workspaces",
+  "workspace discovery maps mixed-registry workspaces (Moon/pnpm/npm/Cargo/PyPI/JSR) and skips private workspaces",
   () =>
     Effect.sync(() => {
       const packages = discoverWorkspacePackages({
         manifests: [
           {
-            content: "projects:\n  - 'packages/*'\n  - 'apps/*'\n",
-            path: ".moon/workspace.yml",
+            content: "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
+            path: "pnpm-workspace.yaml",
           },
           {
             content: JSON.stringify({
@@ -71,8 +71,27 @@ testEffect(
             path: "apps/cli/package.json",
           },
           {
-            content: '[package]\nname = "gommage-native"\nversion = "0.2.1"\n',
-            path: "packages/native/Cargo.toml",
+            content: JSON.stringify({
+              name: "@hebilicious/outside-glob",
+              version: "0.1.0",
+            }),
+            path: "examples/ignored/package.json",
+          },
+          {
+            content: JSON.stringify({
+              name: "@hebilicious/jsr-pkg",
+              version: "0.3.0",
+            }),
+            path: "packages/jsr-pkg/jsr.json",
+          },
+          {
+            content:
+              '[workspace.package]\nversion = "9.9.9"\n[package]\nname = "gommage-native"\nversion = "0.2.1"\n',
+            path: "crates/native/Cargo.toml",
+          },
+          {
+            content: '[project]\nname = "py-helper"\nversion = "0.4.0"\n',
+            path: "python/py-helper/pyproject.toml",
           },
         ],
         repoFiles: emptyFiles(),
@@ -83,22 +102,38 @@ testEffect(
           name: entry.name,
           path: entry.path,
           registry: entry.registry,
+          version: entry.version,
         })),
         [
           {
             name: "@gommage/cli",
             path: "apps/cli/package.json",
             registry: "npm",
+            version: "0.1.0",
+          },
+          {
+            name: "gommage-native",
+            path: "crates/native/Cargo.toml",
+            registry: "crates",
+            version: "0.2.1",
           },
           {
             name: "@gommage/core",
             path: "packages/core/package.json",
             registry: "npm",
+            version: "0.1.0",
           },
           {
-            name: "gommage-native",
-            path: "packages/native/Cargo.toml",
-            registry: "crates",
+            name: "@hebilicious/jsr-pkg",
+            path: "packages/jsr-pkg/jsr.json",
+            registry: "jsr",
+            version: "0.3.0",
+          },
+          {
+            name: "py-helper",
+            path: "python/py-helper/pyproject.toml",
+            registry: "pypi",
+            version: "0.4.0",
           },
         ]
       );
@@ -327,6 +362,13 @@ testEffect(
         const githubCallsBeforeOverview = liveGitHubCalls;
         const npmCallsBeforeOverview = liveNpmCalls;
 
+        const badDateResult = yield* cp
+          .metricsCollect({
+            snapshotDate: "2026-99-99",
+          })
+          .pipe(Effect.result);
+        assert.ok(Result.isFailure(badDateResult));
+
         const overview = yield* cp.metricsOverview({ days: 30 });
         assert.equal(liveGitHubCalls, githubCallsBeforeOverview);
         assert.equal(liveNpmCalls, npmCallsBeforeOverview);
@@ -334,7 +376,7 @@ testEffect(
         assert.equal(overview.totals.activeRepos, 1);
         assert.equal(overview.totals.automergedCount, 1);
         assert.equal(overview.totals.stars, 258);
-        assert.equal(overview.totals.openIssues, 40);
+        assert.equal(overview.totals.openIssues, 2);
         assert.equal(overview.totals.downloads30d, 3220);
 
         const archivedEntry = overview.repos.find(
@@ -343,6 +385,8 @@ testEffect(
         assert.ok(archivedEntry !== undefined);
         assert.equal(archivedEntry.effectiveTier, "archived");
         assert.equal(archivedEntry.downloads30d, 1500);
+        assert.equal(archivedEntry.openIssues, 38);
+        assert.equal(archivedEntry.series?.length, 1);
 
         const gommageEntry = overview.repos.find(
           (entry) => entry.repo === "Hebilicious/gommage"
@@ -350,12 +394,21 @@ testEffect(
         assert.ok(gommageEntry !== undefined);
         assert.equal(gommageEntry.packages.length, 2);
         assert.equal(gommageEntry.downloads30d, 1720);
+        assert.equal(gommageEntry.series?.length, 2);
 
         assert.equal(overview.series.length, 2);
         assert.equal(overview.series[0]?.date, "2026-12-07");
         assert.equal(overview.series[0]?.openIssues, 5);
         assert.equal(overview.series[1]?.date, "2026-12-08");
-        assert.equal(overview.series[1]?.openIssues, 40);
+        assert.equal(overview.series[1]?.openIssues, 2);
+
+        const singleRepoWindow = yield* cp.metricsOverview({
+          days: 1,
+          repo: "Hebilicious/gommage",
+        });
+        assert.equal(singleRepoWindow.repos.length, 1);
+        assert.equal(singleRepoWindow.series.length, 1);
+        assert.equal(singleRepoWindow.series[0]?.date, "2026-12-08");
       }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
     })
 );

@@ -1,8 +1,17 @@
-import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect";
+import {
+  Clock,
+  Context,
+  DateTime,
+  Effect,
+  Layer,
+  Option,
+  Schema,
+} from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type {
   AgentLedgerRecord,
+  DerivedTier,
   MetricPoint,
   MetricSnapshotRecord,
   MetricsCollectInput,
@@ -17,7 +26,10 @@ import type {
   RepoPolicyRecord,
   RepoSnapshotRecord,
 } from "./contracts.ts";
-import { NestorUpstreamErrorSchema } from "./contracts.ts";
+import {
+  NestorUpstreamErrorSchema,
+  NestorValidationErrorSchema,
+} from "./contracts.ts";
 import { GitHubClient } from "./github.ts";
 import { NestorStore } from "./store.ts";
 import { deriveComplianceFlags, deriveEffectiveTier } from "./sweep.ts";
@@ -89,6 +101,7 @@ function fetchPointCount(
       );
     }
 
+    // BOUNDARY: Untrusted npm downloads API payload decoded via Effect Schema.
     const decoded = yield* HttpClientResponse.schemaBodyJson(
       NpmDownloadsPointSchema
     )(response).pipe(
@@ -126,18 +139,37 @@ export const unconfiguredNpmDownloadsLayer: Layer.Layer<NpmDownloadsClient> =
     NpmDownloadsClient,
     NpmDownloadsClient.of({
       fetchPackageDownloads: () =>
-        Effect.succeed({ downloads1d: 0, downloads30d: 0 }),
+        Effect.fail(
+          npmUpstreamError(503, "NpmDownloadsClient is not configured.")
+        ),
     })
   );
+
+const SNAPSHOT_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
 
 function resolveSnapshotDate(
   explicitDate: string | undefined,
   nowMs: number
-): string {
-  if (explicitDate !== undefined) {
-    return explicitDate;
+): Effect.Effect<string, NestorValidationError> {
+  if (explicitDate === undefined) {
+    return Effect.succeed(
+      DateTime.formatIso(DateTime.makeUnsafe(nowMs)).slice(0, 10)
+    );
   }
-  return DateTime.formatIso(DateTime.makeUnsafe(nowMs)).slice(0, 10);
+  const parsed = SNAPSHOT_DATE_PATTERN.test(explicitDate)
+    ? DateTime.make(`${explicitDate}T00:00:00Z`)
+    : Option.none();
+  if (
+    Option.isNone(parsed) ||
+    DateTime.formatIso(parsed.value).slice(0, 10) !== explicitDate
+  ) {
+    return Effect.fail(
+      NestorValidationErrorSchema.make({
+        message: `Expected valid YYYY-MM-DD snapshotDate, got "${explicitDate}".`,
+      })
+    );
+  }
+  return Effect.succeed(explicitDate);
 }
 
 interface PackageBreakdownResult {
@@ -177,6 +209,7 @@ function collectRepoPackageDownloads(
           },
         ]);
       } else {
+        total30d += pkg.dl30d;
         updatedPackages.push(pkg);
         breakdownEntries.push([
           pkg.name,
@@ -219,7 +252,7 @@ export function collectPortfolioMetrics(
     const downloadsClient = yield* NpmDownloadsClient;
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-    const snapshotDate = resolveSnapshotDate(input.snapshotDate, nowMs);
+    const snapshotDate = yield* resolveSnapshotDate(input.snapshotDate, nowMs);
 
     const policies = yield* store.withSyncTx((tx) => {
       if (input.repo !== undefined) {
@@ -325,10 +358,76 @@ function computeRepoDownloads30d(
   return snapshot.packages.reduce((sum, pkg) => sum + pkg.dl30d, 0);
 }
 
+function toMetricPoint(row: MetricSnapshotRecord): MetricPoint {
+  return {
+    clones1d: row.clones1d,
+    date: row.snapshotDate,
+    downloads1d: row.downloads1d,
+    downloads30d: row.downloads30d,
+    openIssues: row.openIssues,
+    openPrs: row.openPrs,
+    stars: row.stars,
+    views1d: row.views1d,
+  };
+}
+
+function windowCutoffDate(
+  metricRows: readonly MetricSnapshotRecord[],
+  daysLimit: number
+): string | null {
+  let latestDate: string | null = null;
+  for (const row of metricRows) {
+    if (latestDate === null || row.snapshotDate > latestDate) {
+      latestDate = row.snapshotDate;
+    }
+  }
+  if (latestDate === null) {
+    return null;
+  }
+  const latestUtc = DateTime.make(`${latestDate}T00:00:00Z`);
+  if (Option.isNone(latestUtc)) {
+    return null;
+  }
+  const cutoffMs =
+    DateTime.toEpochMillis(latestUtc.value) - (daysLimit - 1) * 86_400_000;
+  return DateTime.formatIso(DateTime.makeUnsafe(cutoffMs)).slice(0, 10);
+}
+
+function buildRepoSeriesByRepo(
+  metricRows: readonly MetricSnapshotRecord[],
+  cutoffDate: string | null
+): ReadonlyMap<string, readonly MetricPoint[]> {
+  const byRepo = new Map<string, MetricSnapshotRecord[]>();
+  for (const row of metricRows) {
+    if (cutoffDate !== null && row.snapshotDate < cutoffDate) {
+      continue;
+    }
+    const existing = byRepo.get(row.repo);
+    if (existing === undefined) {
+      byRepo.set(row.repo, [row]);
+    } else {
+      existing.push(row);
+    }
+  }
+  const result = new Map<string, readonly MetricPoint[]>();
+  for (const [repo, rows] of byRepo) {
+    result.set(
+      repo,
+      rows
+        .toSorted((left, right) =>
+          left.snapshotDate.localeCompare(right.snapshotDate)
+        )
+        .map(toMetricPoint)
+    );
+  }
+  return result;
+}
+
 function buildRepoSummary(
   policy: RepoPolicyRecord,
   snapshot: RepoSnapshotRecord | undefined,
-  latestMetric: MetricSnapshotRecord | undefined
+  latestMetric: MetricSnapshotRecord | undefined,
+  series: readonly MetricPoint[]
 ): RepoMetricsSummary {
   return {
     downloads30d: computeRepoDownloads30d(snapshot, latestMetric),
@@ -340,13 +439,16 @@ function buildRepoSummary(
     openPrs: latestMetric?.openPrs ?? snapshot?.openPrs ?? 0,
     packages: snapshot?.packages ?? [],
     repo: policy.repo,
+    series,
     stars: latestMetric?.stars ?? snapshot?.stars ?? 0,
   };
 }
 
 function aggregateSeries(
   metricRows: readonly MetricSnapshotRecord[],
-  daysLimit: number
+  cutoffDate: string | null,
+  tiersByRepo: ReadonlyMap<string, DerivedTier>,
+  includeArchivedBurndown: boolean
 ): readonly MetricPoint[] {
   const byDate = new Map<
     string,
@@ -362,6 +464,9 @@ function aggregateSeries(
   >();
 
   for (const row of metricRows) {
+    if (cutoffDate !== null && row.snapshotDate < cutoffDate) {
+      continue;
+    }
     let bucket = byDate.get(row.snapshotDate);
     if (bucket === undefined) {
       bucket = {
@@ -375,16 +480,19 @@ function aggregateSeries(
       };
       byDate.set(row.snapshotDate, bucket);
     }
+    const isArchived = tiersByRepo.get(row.repo) === "archived";
     bucket.downloads1d += row.downloads1d;
     bucket.downloads30d += row.downloads30d;
     bucket.stars += row.stars;
-    bucket.openIssues += row.openIssues;
-    bucket.openPrs += row.openPrs;
+    if (includeArchivedBurndown || !isArchived) {
+      bucket.openIssues += row.openIssues;
+      bucket.openPrs += row.openPrs;
+    }
     bucket.views1d += row.views1d;
     bucket.clones1d += row.clones1d;
   }
 
-  const ordered = [...byDate.entries()]
+  return [...byDate.entries()]
     .toSorted(([leftDate], [rightDate]) => leftDate.localeCompare(rightDate))
     .map(([date, totals]) => ({
       clones1d: totals.clones1d,
@@ -396,11 +504,6 @@ function aggregateSeries(
       stars: totals.stars,
       views1d: totals.views1d,
     }));
-
-  if (ordered.length <= daysLimit) {
-    return ordered;
-  }
-  return ordered.slice(ordered.length - daysLimit);
 }
 
 function countAutomergedJobs(
@@ -420,7 +523,7 @@ function countAutomergedJobs(
 }
 
 /**
- * Compute portfolio totals, per-repo multi-package summaries, and chronological download +
+ * Compute portfolio totals, per-repo multi-package summaries + series, and chronological download +
  * open-issue burndown series directly from DO SQLite with zero live external API calls.
  */
 export function getMetricsOverview(
@@ -449,26 +552,46 @@ export function getMetricsOverview(
     });
 
     const latestByRepo = buildLatestMetricByRepo(data.metricRows);
+    const cutoffDate = windowCutoffDate(data.metricRows, daysLimit);
+    const repoSeries = buildRepoSeriesByRepo(data.metricRows, cutoffDate);
+
     const repos = data.policies
       .map((policy) =>
         buildRepoSummary(
           policy,
           data.snapshots.get(policy.repo),
-          latestByRepo.get(policy.repo)
+          latestByRepo.get(policy.repo),
+          repoSeries.get(policy.repo) ?? []
         )
       )
       .toSorted((left, right) => left.repo.localeCompare(right.repo));
+
+    const tiersByRepo = new Map<string, DerivedTier>(
+      repos.map((entry) => [entry.repo, entry.effectiveTier])
+    );
+    const includeArchivedBurndown = input.repo !== undefined;
+    const burndownRepos = includeArchivedBurndown
+      ? repos
+      : repos.filter((entry) => entry.effectiveTier !== "archived");
 
     const totals = {
       activeRepos: repos.filter((entry) => entry.effectiveTier === "active")
         .length,
       automergedCount: countAutomergedJobs(data.ledgerRows, input.repo),
       downloads30d: repos.reduce((sum, entry) => sum + entry.downloads30d, 0),
-      openIssues: repos.reduce((sum, entry) => sum + entry.openIssues, 0),
+      openIssues: burndownRepos.reduce(
+        (sum, entry) => sum + entry.openIssues,
+        0
+      ),
       stars: repos.reduce((sum, entry) => sum + entry.stars, 0),
     };
 
-    const series = aggregateSeries(data.metricRows, daysLimit);
+    const series = aggregateSeries(
+      data.metricRows,
+      cutoffDate,
+      tiersByRepo,
+      includeArchivedBurndown
+    );
     return { repos, series, totals };
   });
 }

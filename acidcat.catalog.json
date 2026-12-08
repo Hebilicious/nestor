@@ -1922,6 +1922,63 @@
                 "repo": {
                   "type": "string"
                 },
+                "series": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "clones1d": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "date": {
+                        "type": "string"
+                      },
+                      "downloads1d": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "downloads30d": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "openIssues": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "openPrs": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "stars": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      },
+                      "views1d": {
+                        "maximum": 9007199254740991,
+                        "minimum": -9007199254740991,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "clones1d",
+                      "date",
+                      "downloads1d",
+                      "downloads30d",
+                      "openIssues",
+                      "openPrs",
+                      "stars",
+                      "views1d"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
                 "stars": {
                   "maximum": 9007199254740991,
                   "minimum": -9007199254740991,
