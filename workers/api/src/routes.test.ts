@@ -212,12 +212,16 @@ testEffect(
       });
       assert.notEqual(wrappedAi, null);
       if (wrappedAi !== null) {
+        const payload = {
+          model: "clef" as const,
+          questions: {},
+          state: { title: "Test" },
+        };
         const result = yield* Effect.promise(
-          async () =>
-            await wrappedAi.run("@cf/cloudflare/clef", { questions: [] })
+          async () => await wrappedAi.run("@cf/cloudflare/clef", payload)
         );
         assert.deepEqual(result, {
-          inputs: { questions: [] },
+          inputs: payload,
           model: "@cf/cloudflare/clef",
           prefix: "clef",
         });

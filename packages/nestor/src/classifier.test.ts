@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Effect, Layer, Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { isRenovateMajorPr } from "./automerge-policy.ts";
 import { WorkersAiRunner, clefClassifierLayer } from "./classifier-clef.ts";
 import type { ClefRunInput, ClefRunResponse } from "./classifier-clef.ts";
 import { JevTransport, jevClassifierLayer } from "./classifier-jev.ts";
@@ -472,5 +473,58 @@ testEffect(
         assert.equal(liveResult.record.status, "running");
         assert.equal(liveResult.record.shadowDecision, null);
       }).pipe(Effect.provide(storeLayer));
+
+      const baseRenovatePr = {
+        additions: 10,
+        authorAssociation: "NONE",
+        authorLogin: "app/renovate",
+        autoMergeEnabled: false,
+        baseRefName: "main",
+        body: "",
+        changedFiles: 1,
+        checksState: "SUCCESS" as const,
+        createdAt: "2026-12-08T00:00:00Z",
+        deletions: 5,
+        files: ["pnpm-lock.yaml"],
+        hasUnresolvedReviewThreads: false,
+        headRefName: "renovate/all-minor-patch",
+        headRefOid: "sha-non-major",
+        id: "PR_9",
+        isCrossRepository: false,
+        isDraft: false,
+        labels: [],
+        mergeStateStatus: "CLEAN",
+        mergeable: "MERGEABLE",
+        number: 9,
+        updatedAt: "2026-12-08T00:00:00Z",
+      };
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
+          title: "chore(deps): update all non-major dependencies",
+        }),
+        false
+      );
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
+          title: "chore(deps): apply non-major updates",
+        }),
+        false
+      );
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
+          title: "chore(deps): major update to v2",
+        }),
+        true
+      );
+      assert.equal(
+        isRenovateMajorPr({
+          ...baseRenovatePr,
+          title: "chore(deps): update typescript to v7 (major)",
+        }),
+        true
+      );
     })
 );

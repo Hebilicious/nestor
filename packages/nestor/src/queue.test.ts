@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 
-import { Effect, Layer, Result, Schema } from "effect";
+import { Clock, Effect, Layer, Result, Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import {
@@ -9,6 +9,8 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import {
+  DEFAULT_CLAIM_HANDSHAKE_MS,
+  DEFAULT_LEASE_DURATION_MS,
   DEFAULT_MODELS_CONFIG,
   NestorAlarmScheduler,
   claimNextJob,
@@ -16,6 +18,7 @@ import {
   deterministicTokenGeneratorLayer,
   evaluateJobClaimTransition,
   queueControlPlaneLayer,
+  reapExpiredLeasesSync,
   reportJobOutcome,
   runScheduledLeaseReaper,
   selectModelsForJob,
@@ -504,6 +507,7 @@ testEffect(
         yield* cp.configSet({
           key: "schedules",
           value: {
+            leaseDurationSeconds: 15,
             leaseReaperMinutes: 4,
             metricsCollectHourUtc: 3,
             sweepIntervalMinutes: 10,
@@ -514,6 +518,7 @@ testEffect(
         const claimed = yield* cp.jobsClaim({ orchestrator: "t3" });
         assert.ok(claimed.job !== null);
         assert.equal(claimed.job.id, "job-cp-1");
+        assert.equal(claimed.job.clientRequestId, "job-cp-1:r1");
 
         const reported = yield* cp.jobsReport({
           claimToken: claimed.job.claimToken,
@@ -522,6 +527,125 @@ testEffect(
           summary: "Quota exhausted",
         });
         assert.equal(reported.status, "queued");
+
+        const reclaimed = yield* cp.jobsClaim({ orchestrator: "t3" });
+        assert.ok(reclaimed.job !== null);
+        assert.equal(reclaimed.job.clientRequestId, "job-cp-1:r1");
+        assert.notEqual(reclaimed.job.claimToken, claimed.job.claimToken);
       }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
+    })
+);
+
+testEffect(
+  "claimNextJob uses 2-minute handshake lease that extends on running, while explicit leaseDurationMs is honored on reap",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      const storeLayer = nodeSqliteStoreLayer(db);
+      const tokenLayer = deterministicTokenGeneratorLayer("handshake");
+      const baseLayer = Layer.mergeAll(storeLayer, tokenLayer);
+
+      yield* Effect.gen(function* () {
+        const store = yield* NestorStore;
+        yield* store.withSyncTx((tx) => {
+          tx.enqueueLedgerJob({
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
+            classifierJson: null,
+            createdAt: "2026-12-08T00:00:00.000Z",
+            digestSeenAt: null,
+            headSha: "main",
+            id: "job-handshake-default",
+            idempotencyKey: "Hebilicious/gommage:issue:50:main",
+            implFamily: null,
+            implModel: null,
+            kind: "issue",
+            orchestrator: null,
+            orchestratorRef: null,
+            refNumber: 50,
+            repo: "Hebilicious/gommage",
+            reviewFamily: null,
+            reviewModel: null,
+            round: 1,
+            shadowDecision: null,
+            status: "queued",
+            summary: "Default handshake lease job",
+            updatedAt: "2026-12-08T00:00:00.000Z",
+          });
+          tx.enqueueLedgerJob({
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
+            classifierJson: null,
+            createdAt: "2026-12-08T00:01:00.000Z",
+            digestSeenAt: null,
+            headSha: "main",
+            id: "job-explicit-lease",
+            idempotencyKey: "Hebilicious/gommage:issue:51:main",
+            implFamily: null,
+            implModel: null,
+            kind: "issue",
+            orchestrator: null,
+            orchestratorRef: null,
+            refNumber: 51,
+            repo: "Hebilicious/gommage",
+            reviewFamily: null,
+            reviewModel: null,
+            round: 1,
+            shadowDecision: null,
+            status: "queued",
+            summary: "Explicit 10-minute lease job",
+            updatedAt: "2026-12-08T00:01:00.000Z",
+          });
+        });
+
+        const claimedAtMs = yield* Clock.currentTimeMillis;
+        const defaultClaim = yield* claimNextJob({ orchestrator: "t3" });
+        assert.ok(defaultClaim.job !== null);
+        const defaultJob = defaultClaim.job;
+        const defaultUntilMs = Date.parse(defaultJob.claimedUntil);
+        assert.ok(
+          defaultUntilMs - claimedAtMs <= DEFAULT_CLAIM_HANDSHAKE_MS + 5000
+        );
+        assert.ok(
+          defaultUntilMs - claimedAtMs >= DEFAULT_CLAIM_HANDSHAKE_MS - 5000
+        );
+
+        const explicitClaim = yield* claimNextJob(
+          { orchestrator: "t3" },
+          { leaseDurationMs: 10 * 60 * 1000 }
+        );
+        assert.ok(explicitClaim.job !== null);
+        assert.equal(explicitClaim.job.id, "job-explicit-lease");
+
+        const afterThreeMinutes = yield* store.withSyncTx((tx) =>
+          reapExpiredLeasesSync(tx, claimedAtMs + 3 * 60 * 1000)
+        );
+        assert.deepEqual(afterThreeMinutes.requeuedIds, [
+          "job-handshake-default",
+        ]);
+        assert.deepEqual(afterThreeMinutes.failedIds, []);
+
+        const explicitRunning = yield* reportJobOutcome({
+          claimToken: explicitClaim.job.claimToken,
+          id: explicitClaim.job.id,
+          orchestratorRef: "t3-thread://handshake-explicit",
+          outcome: "running",
+        });
+        assert.equal(explicitRunning.status, "running");
+
+        const runningRecord = yield* store.withSyncTx((tx) =>
+          tx.getLedgerJob("job-explicit-lease")
+        );
+        assert.ok(
+          runningRecord?.claimedUntil !== null &&
+            runningRecord?.claimedUntil !== undefined
+        );
+        const runningUntilMs = Date.parse(runningRecord.claimedUntil);
+        assert.ok(
+          runningUntilMs - claimedAtMs >= DEFAULT_LEASE_DURATION_MS - 10_000
+        );
+      }).pipe(Effect.provide(baseLayer));
     })
 );

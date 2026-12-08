@@ -45,7 +45,8 @@ export class OrchestratorHarness extends Context.Service<
     readonly name: string;
     readonly waitForSessionOutcome: (
       sessionRef: string,
-      model: ModelCandidate
+      model: ModelCandidate,
+      job?: ClaimedJob
     ) => Effect.Effect<
       ThreadExecutionOutcome,
       OrchestratorAdapterError | QuotaLimitError

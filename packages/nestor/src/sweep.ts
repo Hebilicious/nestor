@@ -541,12 +541,13 @@ function handleSinglePullRequest(params: {
     const tokenGen = yield* ClaimTokenGenerator;
     const { automergeConfig, pr, repo, stats } = params;
 
+    const crossModelReviewApproved = hasApprovedCrossModelReview(
+      params.ledgerRows,
+      repo,
+      pr.number
+    );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
-      crossModelReviewApproved: hasApprovedCrossModelReview(
-        params.ledgerRows,
-        repo,
-        pr.number
-      ),
+      crossModelReviewApproved,
       maxLoc: automergeConfig.maxLoc,
     });
 
@@ -616,11 +617,14 @@ function handleSinglePullRequest(params: {
         author: pr.authorLogin ?? "unknown",
         body: pr.body,
         changedFiles: pr.files,
+        checksPassed: pr.checksState === "SUCCESS",
+        crossModelReviewApproved,
         diffLines: pr.additions + pr.deletions,
         diffSummary: `${pr.changedFiles} files (+${pr.additions}/-${pr.deletions})`,
         isExternalContributor: false,
         isRenovate: policyOutcome.kind === "renovate",
         labels: pr.labels,
+        mergeable: pr.mergeable === "MERGEABLE",
         number: pr.number,
         repo,
         title: pr.title,
@@ -641,7 +645,7 @@ function handleSinglePullRequest(params: {
           refNumber: pr.number,
           repo,
           statusWhenRecorded: "needs_review",
-          summary: `PR #${pr.number}: ${pr.title}`,
+          summary: `PR #${pr.number}: ${pr.title} [${classification.modelUsed} decision=${classification.decision} risk=${classification.risk} confidence=${classification.confidence.toFixed(4)} breaking=${String(classification.breakingChange)} redFlags=${String(classification.hasRedFlags)}]`,
         },
         nowIso: params.nowIso,
         tx,
@@ -686,9 +690,6 @@ function verifyLatestReleaseEffect(params: {
 > {
   return Effect.gen(function* () {
     const { latestRelease } = params;
-    if (latestRelease === null) {
-      return;
-    }
     const targets = selectReleaseTargets(params.packages, latestRelease);
     if (targets.length === 0) {
       return;
@@ -698,7 +699,13 @@ function verifyLatestReleaseEffect(params: {
     const store = yield* NestorStore;
     const tokenGen = yield* ClaimTokenGenerator;
 
-    const releaseKey = `${params.repo}:release:0:${latestRelease}`;
+    const releaseMarker =
+      latestRelease ??
+      targets
+        .map((t) => `${t.name}@${t.expectedVersion}`)
+        .toSorted()
+        .join(",");
+    const releaseKey = `${params.repo}:release:0:${releaseMarker}`;
     const alreadyRecorded = yield* store.withSyncTx(
       (tx) => tx.getLedgerJobByKey(releaseKey) !== null
     );
@@ -726,11 +733,11 @@ function verifyLatestReleaseEffect(params: {
         claimedUntil: null,
         classifierJson: {
           packages: targets.map((t) => `${t.name}@${t.expectedVersion}`),
-          verifiedRelease: latestRelease,
+          verifiedRelease: releaseMarker,
         },
         createdAt: params.nowIso,
         digestSeenAt: null,
-        headSha: latestRelease,
+        headSha: releaseMarker,
         id: `job-${token}`,
         idempotencyKey: releaseKey,
         implFamily: null,
@@ -745,7 +752,7 @@ function verifyLatestReleaseEffect(params: {
         round: 1,
         shadowDecision: null,
         status: "released",
-        summary: `Verified published release ${latestRelease} (${targets.map((t) => `${t.name}@${t.expectedVersion}`).join(", ")})`,
+        summary: `Verified published release ${releaseMarker} (${targets.map((t) => `${t.name}@${t.expectedVersion}`).join(", ")})`,
         updatedAt: params.nowIso,
       });
     });

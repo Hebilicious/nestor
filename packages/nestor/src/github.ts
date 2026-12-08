@@ -357,6 +357,23 @@ const EnableAutoMergeResponseSchema = Schema.Struct({
   errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
 });
 
+const MergePullRequestResponseSchema = Schema.Struct({
+  data: Schema.optionalKey(
+    Schema.Struct({
+      mergePullRequest: Schema.NullOr(
+        Schema.Struct({
+          pullRequest: Schema.Struct({
+            id: Schema.String,
+            mergedAt: Schema.NullOr(Schema.String),
+            number: Schema.Int,
+          }),
+        })
+      ),
+    })
+  ),
+  errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
+});
+
 const GitTreeEntrySchema = Schema.Struct({
   path: Schema.String,
   type: Schema.String,
@@ -453,7 +470,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
 const ENABLE_AUTO_MERGE_MUTATION = `
   mutation NestorEnableAutoMerge(
     $pullRequestId: ID!
-    $expectedHeadOid: GitOID!
+    $expectedHeadOid: GitObjectID!
     $mergeMethod: PullRequestMergeMethod!
   ) {
     enablePullRequestAutoMerge(
@@ -470,6 +487,28 @@ const ENABLE_AUTO_MERGE_MUTATION = `
           enabledAt
           mergeMethod
         }
+      }
+    }
+  }
+`;
+
+const MERGE_PULL_REQUEST_MUTATION = `
+  mutation NestorMergePullRequest(
+    $pullRequestId: ID!
+    $expectedHeadOid: GitObjectID!
+    $mergeMethod: PullRequestMergeMethod!
+  ) {
+    mergePullRequest(
+      input: {
+        expectedHeadOid: $expectedHeadOid
+        mergeMethod: $mergeMethod
+        pullRequestId: $pullRequestId
+      }
+    ) {
+      pullRequest {
+        id
+        number
+        mergedAt
       }
     }
   }
@@ -982,44 +1021,81 @@ export function githubClientLayer(
           ),
 
         enablePullRequestAutoMerge: (input) =>
-          sendAuthorizedJson(
-            (token) =>
-              makePostRequest(`${baseUrl}/graphql`, token, {
-                query: ENABLE_AUTO_MERGE_MUTATION,
-                variables: {
-                  expectedHeadOid: input.expectedHeadOid,
+          Effect.gen(function* () {
+            const variables = {
+              expectedHeadOid: input.expectedHeadOid,
+              mergeMethod: "SQUASH",
+              pullRequestId: input.pullRequestId,
+            };
+            const payload = yield* sendAuthorizedJson(
+              (token) =>
+                makePostRequest(`${baseUrl}/graphql`, token, {
+                  query: ENABLE_AUTO_MERGE_MUTATION,
+                  variables,
+                }),
+              EnableAutoMergeResponseSchema
+            );
+            if (payload.errors !== undefined && payload.errors.length > 0) {
+              const combined = payload.errors
+                .map((entry) => entry.message)
+                .join("; ");
+              if (/in clean status/iu.test(combined)) {
+                const mergePayload = yield* sendAuthorizedJson(
+                  (token) =>
+                    makePostRequest(`${baseUrl}/graphql`, token, {
+                      query: MERGE_PULL_REQUEST_MUTATION,
+                      variables,
+                    }),
+                  MergePullRequestResponseSchema
+                );
+                if (
+                  mergePayload.errors !== undefined &&
+                  mergePayload.errors.length > 0
+                ) {
+                  return yield* Effect.fail(
+                    upstreamError(
+                      422,
+                      mergePayload.errors
+                        .map((entry) => entry.message)
+                        .join("; ")
+                    )
+                  );
+                }
+                const mergedPr =
+                  mergePayload.data?.mergePullRequest?.pullRequest;
+                if (mergedPr === undefined) {
+                  return yield* Effect.fail(
+                    upstreamError(
+                      502,
+                      "GitHub mergePullRequest returned no pullRequest payload."
+                    )
+                  );
+                }
+                return {
+                  enabledAt: mergedPr.mergedAt,
                   mergeMethod: "SQUASH",
-                  pullRequestId: input.pullRequestId,
-                },
-              }),
-            EnableAutoMergeResponseSchema
-          ).pipe(
-            Effect.flatMap((payload) => {
-              if (payload.errors !== undefined && payload.errors.length > 0) {
-                return Effect.fail(
-                  upstreamError(
-                    422,
-                    payload.errors.map((entry) => entry.message).join("; ")
-                  )
-                );
+                  number: mergedPr.number,
+                  pullRequestId: mergedPr.id,
+                };
               }
-              const pr = payload.data?.enablePullRequestAutoMerge?.pullRequest;
-              if (pr === undefined) {
-                return Effect.fail(
-                  upstreamError(
-                    502,
-                    "GitHub enablePullRequestAutoMerge returned no pullRequest payload."
-                  )
-                );
-              }
-              return Effect.succeed({
-                enabledAt: pr.autoMergeRequest?.enabledAt ?? null,
-                mergeMethod: pr.autoMergeRequest?.mergeMethod ?? "SQUASH",
-                number: pr.number,
-                pullRequestId: pr.id,
-              });
-            })
-          ),
+              return yield* Effect.fail(upstreamError(422, combined));
+            }
+            const pr = payload.data?.enablePullRequestAutoMerge?.pullRequest;
+            if (pr === undefined) {
+              return yield* Effect.fail(
+                upstreamError(
+                  502,
+                  "GitHub enablePullRequestAutoMerge returned no pullRequest payload."
+                )
+              );
+            }
+            return {
+              enabledAt: pr.autoMergeRequest?.enabledAt ?? null,
+              mergeMethod: pr.autoMergeRequest?.mergeMethod ?? "SQUASH",
+              number: pr.number,
+              pullRequestId: pr.id,
+            };
+          }),
 
         fetchRepoSnapshots: (repos) =>
           Effect.gen(function* () {

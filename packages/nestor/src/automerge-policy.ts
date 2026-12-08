@@ -140,10 +140,7 @@ export function isRenovateMajorPr(pr: GitHubPullRequestSummary): boolean {
     return true;
   }
   const lowerTitle = pr.title.toLowerCase();
-  return (
-    lowerTitle.includes("major update") ||
-    /\(major\)|\bmajor\b/u.test(lowerTitle)
-  );
+  return /\(major\)|(?<!non[- ])\bmajor\b/u.test(lowerTitle);
 }
 
 export function isChangesetsReleasePr(pr: GitHubPullRequestSummary): boolean {

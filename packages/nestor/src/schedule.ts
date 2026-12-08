@@ -4,6 +4,7 @@ import type { NestorStorageError } from "./contracts.ts";
 
 export interface SchedulesConfig {
   readonly laptopPollIntervalSeconds?: number;
+  readonly leaseDurationSeconds?: number;
   readonly leaseReaperMinutes: number;
   readonly metricsCollectHourUtc: number;
   readonly sweepIntervalMinutes: number;
@@ -17,6 +18,9 @@ export interface ScheduleCursorState {
 export const SchedulesConfigSchema = Schema.Struct({
   laptopPollIntervalSeconds: Schema.optionalKey(
     Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(5)))
+  ),
+  leaseDurationSeconds: Schema.optionalKey(
+    Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(10)))
   ),
   leaseReaperMinutes: Schema.Int.pipe(
     Schema.check(Schema.isGreaterThanOrEqualTo(1))

@@ -376,6 +376,154 @@ testEffect(
         { repo: "Hebilicious/gommage", reqId: "req-existing-thread" },
       ]);
       assert.equal(cycle2.action, "reconciled_existing_thread");
+
+      const doneThreadJob = makeClaimedJob({
+        clientRequestId: "req-existing-thread-done",
+        id: "job-thread-2",
+      });
+      const mock3 = createMockMcpControlPlane({ job: doneThreadJob });
+      const mcpLayer3 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock3.layer
+      );
+      let launchCalls3 = 0;
+      const settledThread: ExistingOrchestratorRef = {
+        headSha: "sha-reconciled-33",
+        refNumber: 33,
+        status: "completed",
+        summary: "Opened PR #33 before disconnect",
+        threadRef: "t3-thread://settled-33",
+      };
+      const adapterLayer3 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: (_repo, reqId) =>
+            Effect.succeed(
+              reqId === "req-existing-thread-done" ? settledThread : null
+            ),
+          launchWorktreeThread: () =>
+            Effect.sync(() => {
+              launchCalls3 += 1;
+              return { threadRef: "unexpected-duplicate" };
+            }),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle3 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer3, adapterLayer3))
+      );
+      assert.equal(launchCalls3, 0);
+      assert.equal(cycle3.action, "reconciled_existing_thread");
+      if (cycle3.action === "reconciled_existing_thread") {
+        assert.equal(cycle3.nextJobId, "job-thread-2-review");
+      }
+      assert.equal(mock3.reports[0]?.outcome, "pr_opened");
+      assert.equal(mock3.reports[0]?.refNumber, 33);
+      assert.equal(mock3.reports[0]?.headSha, "sha-reconciled-33");
+
+      const doneReviewJob = makeClaimedJob({
+        clientRequestId: "req-existing-review-done",
+        headSha: "sha-pr-33",
+        id: "job-review-33",
+        kind: "review",
+        refNumber: 33,
+      });
+      const mock4 = createMockMcpControlPlane({ job: doneReviewJob });
+      const mcpLayer4 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock4.layer
+      );
+      const settledReviewThread: ExistingOrchestratorRef = {
+        headSha: null,
+        refNumber: 33,
+        sessionId: "settled-review-33",
+        status: "completed",
+        summary: "Completed review thread before disconnect",
+        threadRef: "https://app.t3.codes/threads/env/settled-review-33",
+      };
+      const readReviewCalls: {
+        readonly jobId: string | undefined;
+        readonly ref: string;
+      }[] = [];
+      const adapterLayer4 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: (_repo, reqId) =>
+            Effect.succeed(
+              reqId === "req-existing-review-done" ? settledReviewThread : null
+            ),
+          launchWorktreeThread: () =>
+            Effect.die("unexpected duplicate review launch"),
+          readThreadOutcome: (ref, jobArg) =>
+            Effect.sync(() => {
+              readReviewCalls.push({ jobId: jobArg?.id, ref });
+              return {
+                headSha: "sha-pr-33",
+                outcome: "approved",
+                refNumber: 33,
+                summary: "Recovered standalone APPROVED verdict",
+              };
+            }),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle4 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer4, adapterLayer4))
+      );
+      assert.equal(cycle4.action, "reconciled_existing_thread");
+      if (cycle4.action === "reconciled_existing_thread") {
+        assert.equal(cycle4.nextJobId, null);
+      }
+      assert.deepEqual(readReviewCalls, [
+        { jobId: "job-review-33", ref: "settled-review-33" },
+      ]);
+      assert.equal(mock4.reports[0]?.outcome, "approved");
+
+      const missingVerdictReviewJob = makeClaimedJob({
+        clientRequestId: "req-existing-review-missing",
+        headSha: "sha-pr-34",
+        id: "job-review-34",
+        kind: "review",
+        refNumber: 34,
+      });
+      const mock5 = createMockMcpControlPlane({ job: missingVerdictReviewJob });
+      const mcpLayer5 = makeAuthenticatedMcpClient(
+        "varlock-bearer-secret",
+        mock5.layer
+      );
+      const adapterLayer5 = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () =>
+            Effect.succeed({
+              headSha: null,
+              refNumber: 34,
+              sessionId: "settled-review-34",
+              status: "completed",
+              summary: "Completed without verdict line",
+              threadRef: "https://app.t3.codes/threads/env/settled-review-34",
+            }),
+          launchWorktreeThread: () =>
+            Effect.die("unexpected duplicate review launch"),
+          readThreadOutcome: () =>
+            Effect.succeed({
+              headSha: "sha-pr-34",
+              outcome: "blocked",
+              refNumber: 34,
+              summary: "Review thread finished without NESTOR_VERDICT",
+            }),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const cycle5 = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(mcpLayer5, adapterLayer5))
+      );
+      assert.equal(cycle5.action, "reconciled_existing_thread");
+      assert.equal(mock5.reports[0]?.outcome, "blocked");
     })
 );
 

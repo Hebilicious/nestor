@@ -156,11 +156,14 @@ export interface PrClassificationInput {
   readonly author: string;
   readonly body: string;
   readonly changedFiles: readonly string[];
+  readonly checksPassed?: boolean;
+  readonly crossModelReviewApproved?: boolean;
   readonly diffLines: number;
   readonly diffSummary: string;
   readonly isExternalContributor: boolean;
   readonly isRenovate: boolean;
   readonly labels: readonly string[];
+  readonly mergeable?: boolean;
   readonly number: number;
   readonly repo: string;
   readonly title: string;

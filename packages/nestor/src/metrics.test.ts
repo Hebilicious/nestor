@@ -16,7 +16,10 @@ import {
   deterministicTokenGeneratorLayer,
   noopAlarmSchedulerLayer,
 } from "./queue.ts";
-import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
+import {
+  PackageVersionChecker,
+  unconfiguredPackageVersionCheckerLayer,
+} from "./release-verify.ts";
 import { NestorControlPlane } from "./service.ts";
 import { NestorStore, nodeSqliteStoreLayer } from "./store.ts";
 import {
@@ -409,6 +412,156 @@ testEffect(
         assert.equal(singleRepoWindow.repos.length, 1);
         assert.equal(singleRepoWindow.series.length, 1);
         assert.equal(singleRepoWindow.series[0]?.date, "2026-12-08");
+      }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
+    })
+);
+
+testEffect(
+  "runMaintenanceSweep verifies npm package versions fail-closed even when GitHub latestRelease is null",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      const storeLayer = nodeSqliteStoreLayer(db);
+      let isPublishedOnNpm = false;
+
+      const githubLayer = Layer.succeed(
+        GitHubClient,
+        GitHubClient.of({
+          addIssueComment: () => Effect.die("unexpected write"),
+          addLabels: () => Effect.die("unexpected write"),
+          enablePullRequestAutoMerge: () => Effect.die("unexpected write"),
+          fetchRepoSnapshots: () =>
+            Effect.succeed([
+              {
+                defaultBranch: "main",
+                files: emptyFiles(
+                  "projects:\n  - 'packages/*'\n  - 'apps/*'\n"
+                ),
+                isArchived: false,
+                issues: [],
+                latestRelease: null,
+                openIssuesCount: 0,
+                openPrsCount: 0,
+                pullRequests: [],
+                repo: "Hebilicious/gommage",
+                stars: 1,
+              },
+            ]),
+        })
+      );
+
+      const versionCheckerLayer = Layer.succeed(
+        PackageVersionChecker,
+        PackageVersionChecker.of({
+          verifyPublished: (input) =>
+            Effect.succeed({
+              latestVersion: isPublishedOnNpm ? input.expectedVersion : "0.1.0",
+              published: isPublishedOnNpm,
+            }),
+        })
+      );
+
+      const depsLayer = Layer.mergeAll(
+        storeLayer,
+        noopAlarmSchedulerLayer,
+        deterministicTokenGeneratorLayer("rel"),
+        githubLayer,
+        unconfiguredDecisionClassifierLayer,
+        versionCheckerLayer,
+        Layer.succeed(
+          WorkspaceFileFetcher,
+          WorkspaceFileFetcher.of({
+            listPackageManifests: () => Effect.succeed([]),
+          })
+        ),
+        npmDownloadsHttpLayer.pipe(
+          Layer.provide(
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make((request) =>
+                Effect.succeed(
+                  HttpClientResponse.fromWeb(
+                    request,
+                    Response.json({ downloads: 0 }, { status: 200 })
+                  )
+                )
+              )
+            )
+          )
+        )
+      );
+      const controlLayer = nestorControlPlaneLayer.pipe(
+        Layer.provide(depsLayer)
+      );
+
+      yield* Effect.gen(function* () {
+        const store = yield* NestorStore;
+        const cp = yield* NestorControlPlane;
+
+        yield* store.withSyncTx((tx) => {
+          tx.upsertRepoPolicy({
+            blueprint: "heb-stack",
+            docsRepo: null,
+            enabled: true,
+            overrides: {},
+            readmeTemplate: null,
+            repo: "Hebilicious/gommage",
+            tier: "active",
+            updatedAt: "2026-12-08T00:00:00Z",
+          });
+          tx.upsertRepoSnapshot({
+            compliance: {
+              blueprintDrift: false,
+              coderabbit: true,
+              hebRelease: true,
+              readme: true,
+              renovate: true,
+              skills: true,
+            },
+            defaultBranch: "main",
+            isArchived: false,
+            isMoonrepo: true,
+            latestRelease: null,
+            openIssues: 0,
+            openPrs: 0,
+            packages: [
+              {
+                dl30d: 876,
+                name: "@gommage/cli",
+                path: "apps/cli/package.json",
+                registry: "npm",
+                version: "0.1.1",
+              },
+            ],
+            repo: "Hebilicious/gommage",
+            stars: 1,
+            syncedAt: "2026-12-08T00:00:00Z",
+          });
+        });
+
+        const beforePublish = yield* cp.sweepRun({
+          repo: "Hebilicious/gommage",
+        });
+        assert.equal(beforePublish.releasesVerified, 0);
+
+        isPublishedOnNpm = true;
+        const afterPublish = yield* cp.sweepRun({
+          repo: "Hebilicious/gommage",
+        });
+        assert.equal(afterPublish.releasesVerified, 1);
+
+        const releaseRow = yield* store.withSyncTx((tx) =>
+          tx.getLedgerJobByKey(
+            "Hebilicious/gommage:release:0:@gommage/cli@0.1.1"
+          )
+        );
+        assert.equal(releaseRow?.status, "released");
+        assert.equal(releaseRow?.headSha, "@gommage/cli@0.1.1");
+
+        const idempotentRepeat = yield* cp.sweepRun({
+          repo: "Hebilicious/gommage",
+        });
+        assert.equal(idempotentRepeat.releasesVerified, 0);
       }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
     })
 );
