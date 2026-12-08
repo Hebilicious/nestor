@@ -1,10 +1,15 @@
-import { Clock, DateTime, Effect, Option, Predicate, Schema } from "effect";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  Option,
+  Predicate,
+  Result,
+  Schema,
+} from "effect";
 
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
-import {
-  evaluatePullRequestPolicy,
-  isHebReleaseAuthor,
-} from "./automerge-policy.ts";
+import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
   DecisionClassifier,
@@ -50,6 +55,11 @@ import type {
   GitHubRepoFilesSummary,
   GitHubRepoSnapshot,
 } from "./github.ts";
+import {
+  buildExternalIssueClassifierJson,
+  buildOwnerIssueClassifierJson,
+  evaluateIssueAuthorPolicy,
+} from "./issue-policy.ts";
 import { ClaimTokenGenerator, reapExpiredLeasesSync } from "./queue.ts";
 import {
   PackageVersionChecker,
@@ -761,36 +771,106 @@ function verifyLatestReleaseEffect(params: {
   });
 }
 
-function isTrustedIssueAuthor(
-  repo: string,
-  authorLogin: string | null
-): boolean {
-  if (authorLogin === null) {
-    return false;
-  }
-  const [owner] = repo.split("/");
-  return authorLogin === owner || isHebReleaseAuthor(authorLogin);
-}
-
-function enqueueTrustedIssues(params: {
+function enqueueTriagedIssues(params: {
   readonly dryRun: boolean;
   readonly nowIso: string;
   readonly snapshot: GitHubRepoSnapshot;
   readonly stats: SweepStats;
-}): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
+}): Effect.Effect<
+  void,
+  NestorStorageError,
+  NestorStore | ClaimTokenGenerator | DecisionClassifier
+> {
   return Effect.gen(function* () {
     if (params.dryRun || params.snapshot.issues.length === 0) {
       return;
     }
     const store = yield* NestorStore;
     const tokenGen = yield* ClaimTokenGenerator;
+    const classifier = yield* DecisionClassifier;
+
     for (const issue of params.snapshot.issues) {
-      const key = `${params.snapshot.repo}:issue:${issue.number}:${params.snapshot.defaultBranch}`;
-      const generated = yield* tokenGen.nextToken();
-      const trusted = isTrustedIssueAuthor(
+      const policyOutcome = evaluateIssueAuthorPolicy(
         params.snapshot.repo,
-        issue.authorLogin
+        issue
       );
+      if (policyOutcome.kind === "ignore_bot_dashboard") {
+        continue;
+      }
+
+      const key = `${params.snapshot.repo}:issue:${issue.number}:${params.snapshot.defaultBranch}`;
+      const alreadyTracked = yield* store.withSyncTx(
+        (tx) => tx.getLedgerJobByKey(key) !== null
+      );
+      if (alreadyTracked) {
+        continue;
+      }
+
+      const generated = yield* tokenGen.nextToken();
+      if (policyOutcome.kind === "enqueue_owner") {
+        const outcome = yield* store.withSyncTx((tx) => {
+          if (tx.getLedgerJobByKey(key) !== null) {
+            return "existing" as const;
+          }
+          tx.enqueueLedgerJob({
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
+            classifierJson: buildOwnerIssueClassifierJson(issue),
+            createdAt: params.nowIso,
+            digestSeenAt: null,
+            headSha: params.snapshot.defaultBranch,
+            id: `job-${generated}`,
+            idempotencyKey: key,
+            implFamily: null,
+            implModel: null,
+            kind: "issue",
+            orchestrator: null,
+            orchestratorRef: null,
+            refNumber: issue.number,
+            repo: params.snapshot.repo,
+            reviewFamily: null,
+            reviewModel: null,
+            round: 1,
+            shadowDecision: null,
+            status: "queued",
+            summary: `Issue #${issue.number}: ${issue.title}`,
+            updatedAt: params.nowIso,
+          });
+          return "queued" as const;
+        });
+        if (outcome === "queued") {
+          params.stats.jobsEnqueued += 1;
+        }
+        continue;
+      }
+
+      const triageResult = yield* classifier
+        .triageIssue({
+          author: issue.authorLogin ?? "unknown",
+          body: issue.body,
+          isExternalAuthor: true,
+          labels: issue.labels,
+          number: issue.number,
+          repo: params.snapshot.repo,
+          title: issue.title,
+        })
+        .pipe(Effect.result);
+
+      const triage = Result.isSuccess(triageResult)
+        ? triageResult.success
+        : null;
+      const triageError = Result.isFailure(triageResult)
+        ? triageResult.failure.message
+        : null;
+      const authorLabel =
+        issue.authorLogin === null ? "unknown" : `@${issue.authorLogin}`;
+      const triageTag =
+        triage === null
+          ? ""
+          : ` [triage=${triage.kind}/${triage.priority} actionable=${String(triage.actionable)} conf=${triage.confidence.toFixed(2)}]`;
+      const summary = `[external-issue] Issue #${issue.number} (${authorLabel}, ${issue.authorAssociation}): ${issue.title}${triageTag}`;
+
       const outcome = yield* store.withSyncTx((tx) => {
         if (tx.getLedgerJobByKey(key) !== null) {
           return "existing" as const;
@@ -799,12 +879,11 @@ function enqueueTrustedIssues(params: {
           attempts: 0,
           claimToken: null,
           claimedUntil: null,
-          classifierJson: trusted
-            ? null
-            : {
-                externalAuthor: issue.authorLogin,
-                reason: "External issue requires human confirmation",
-              },
+          classifierJson: buildExternalIssueClassifierJson({
+            issue,
+            triage,
+            triageError,
+          }),
           createdAt: params.nowIso,
           digestSeenAt: null,
           headSha: params.snapshot.defaultBranch,
@@ -821,15 +900,13 @@ function enqueueTrustedIssues(params: {
           reviewModel: null,
           round: 1,
           shadowDecision: null,
-          status: trusted ? "queued" : "needs_review",
-          summary: `Issue #${issue.number}: ${issue.title}`,
+          status: "needs_review",
+          summary,
           updatedAt: params.nowIso,
         });
-        return trusted ? ("queued" as const) : ("needs_review" as const);
+        return "needs_review" as const;
       });
-      if (outcome === "queued") {
-        params.stats.jobsEnqueued += 1;
-      } else if (outcome === "needs_review") {
+      if (outcome === "needs_review") {
         params.stats.needsReview += 1;
       }
     }
@@ -948,7 +1025,7 @@ export function runMaintenanceSweep(
         stats,
       });
 
-      yield* enqueueTrustedIssues({
+      yield* enqueueTriagedIssues({
         dryRun,
         nowIso,
         snapshot: remote,

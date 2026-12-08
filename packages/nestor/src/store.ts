@@ -32,6 +32,7 @@ import {
   runAckAllDigestJobs,
   runAckDigestJob,
   runAckDigestJobsByRepo,
+  runApproveExternalIssueJob,
   runEnqueueLedgerJob,
   runFailExpiredLeases,
   runFindNextQueuedJob,
@@ -196,6 +197,14 @@ export interface UpdateLedgerJobReportInput {
   readonly updatedAt: string;
 }
 
+export interface ApproveExternalIssueJobInput {
+  readonly classifierJson: JsonRecord;
+  readonly digestSeenAt: string;
+  readonly id: string;
+  readonly summary: string | null;
+  readonly updatedAt: string;
+}
+
 export interface UpsertRuntimeConfigInput {
   readonly key: RuntimeConfigKey;
   readonly updatedAt: string;
@@ -218,6 +227,9 @@ export interface SyncStoreTx {
     digestSeenAt: string,
     updatedAt: string
   ) => readonly string[];
+  readonly approveExternalIssueJob: (
+    input: ApproveExternalIssueJobInput
+  ) => AgentLedgerRecord | null;
   readonly enqueueLedgerJob: (
     input: EnqueueLedgerJobInput
   ) => AgentLedgerRecord;
@@ -430,6 +442,16 @@ export function createSyncStoreTx(
       runAckDigestJobsByRepo(client, repo, digestSeenAt, updatedAt).map(
         (row) => row.id
       ),
+    approveExternalIssueJob: (input) => {
+      const row = runApproveExternalIssueJob(client, {
+        classifier_json: JSON.stringify(input.classifierJson),
+        digest_seen_at: input.digestSeenAt,
+        id: input.id,
+        summary: input.summary,
+        updated_at: input.updatedAt,
+      });
+      return row === null ? null : mapAgentLedgerRow(row);
+    },
     enqueueLedgerJob: (input) =>
       mapAgentLedgerRow(runEnqueueLedgerJob(client, toLedgerParams(input))),
     failExpiredLeases: (nowIso, maxAttempts, updatedAt) =>

@@ -7,6 +7,7 @@ import {
   digestGetCapability,
   inventoryListCapability,
   inventorySyncCapability,
+  jobsApproveCapability,
   jobsClaimCapability,
   jobsReportCapability,
   metricsCollectCapability,
@@ -53,6 +54,7 @@ export async function openAcidCat(
         sync: session.handle(inventorySyncCapability),
       },
       jobs: {
+        approve: session.handle(jobsApproveCapability),
         claim: session.handle(jobsClaimCapability),
         report: session.handle(jobsReportCapability),
       },

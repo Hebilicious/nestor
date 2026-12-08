@@ -86,9 +86,14 @@ export function jevClassifierLayer(
               schema: ISSUE_TRIAGE_QUESTIONS,
               state: buildIssueState(input),
             });
-            return yield* decodeIssueTriageEffect(
+            const decoded = yield* decodeIssueTriageEffect(
               withJevMetadata(raw, config.jevModel)
             );
+            return {
+              ...decoded,
+              needsHumanConfirmation:
+                input.isExternalAuthor || decoded.needsHumanConfirmation,
+            };
           }),
       });
     })

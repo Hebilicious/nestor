@@ -615,6 +615,10 @@ export function t3CliHarnessLayer(
           }),
         launchSession: (request) =>
           Effect.gen(function* () {
+            const access =
+              request.runtimeMode === "approval-required"
+                ? ("approval-required" as const)
+                : ("full-access" as const);
             const correlationKey = buildCorrelationCacheKey(
               request.repoPath,
               request.correlationTag
@@ -626,6 +630,7 @@ export function t3CliHarnessLayer(
             if (failedThreadId !== undefined) {
               const switched = yield* t3Mcp
                 .reconfigureAndSend({
+                  access,
                   freshContext: true,
                   message: request.prompt,
                   model: request.model,
@@ -643,6 +648,18 @@ export function t3CliHarnessLayer(
               if (Predicate.isTagged(switched.failure, "QuotaLimitError")) {
                 return yield* Effect.fail(switched.failure);
               }
+            }
+            if (access === "approval-required") {
+              const restricted = yield* t3Mcp.launchRestrictedSession({
+                baseBranch: request.baseBranch,
+                branchName: request.branchName,
+                clientRequestId: request.clientRequestId,
+                message: request.prompt,
+                model: request.model,
+                repoPath: request.repoPath,
+                title: request.title,
+              });
+              return { threadRef: restricted.threadId };
             }
             const stdout = yield* runT3ThreadCommand(
               runner,

@@ -20,6 +20,16 @@ export {
 } from "@nestor/nestor/control-plane";
 export { ackProjectDigest, getProjectDigest } from "@nestor/nestor/digest";
 export {
+  buildApprovedIssueClassifierJson,
+  buildExternalIssueClassifierJson,
+  buildOwnerIssueClassifierJson,
+  evaluateIssueAuthorPolicy,
+  isRenovateDependencyDashboard,
+  isTrustedOwnerIssueAuthor,
+  parseIssueTrustMetadata,
+} from "@nestor/nestor/issue-policy";
+export type { IssueAuthorPolicyOutcome } from "@nestor/nestor/issue-policy";
+export {
   NpmDownloadsClient,
   collectPortfolioMetrics,
   getMetricsOverview,

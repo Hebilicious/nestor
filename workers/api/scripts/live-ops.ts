@@ -26,6 +26,7 @@ const EXPECTED_CAPABILITY_IDS = [
   "nestor.metrics.collect",
   "nestor.compliance.audit",
   "nestor.sweep.run",
+  "nestor.jobs.approve",
   "nestor.jobs.claim",
   "nestor.jobs.report",
   "nestor.digest.get",

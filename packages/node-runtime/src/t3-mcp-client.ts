@@ -38,14 +38,33 @@ export interface T3McpClientConfig extends T3CliCommandOptions {
   ) => Effect.Effect<string, OrchestratorAdapterError>;
 }
 
+export type T3McpAccessLevel = "approval-required" | "full-access";
+
 export interface T3ReconfigureAndSendInput {
+  readonly access?: T3McpAccessLevel;
   readonly freshContext: boolean;
   readonly message: string;
   readonly model: ModelCandidate;
   readonly threadId: string;
 }
 
+export interface T3LaunchRestrictedSessionInput {
+  readonly baseBranch: string;
+  readonly branchName: string;
+  readonly clientRequestId: string;
+  readonly message: string;
+  readonly model: ModelCandidate;
+  readonly repoPath: string;
+  readonly title: string;
+}
+
 export interface T3McpThreadControl {
+  readonly launchRestrictedSession: (
+    input: T3LaunchRestrictedSessionInput
+  ) => Effect.Effect<
+    { readonly runId: string | null; readonly threadId: string },
+    OrchestratorAdapterError | QuotaLimitError
+  >;
   readonly reconfigureAndSend: (
     input: T3ReconfigureAndSendInput
   ) => Effect.Effect<
@@ -96,6 +115,31 @@ const T3ThreadSendResultSchema = Schema.Struct({
 
 const T3ThreadSendResultFromStringSchema = Schema.fromJsonString(
   T3ThreadSendResultSchema
+);
+
+const T3ProjectSummarySchema = Schema.Struct({
+  id: Schema.String,
+  title: Schema.optionalKey(Schema.String),
+  workspaceRoot: Schema.String,
+});
+
+const T3ProjectListResultSchema = Schema.Struct({
+  nextCursor: Schema.NullOr(Schema.Int),
+  projects: Schema.Array(T3ProjectSummarySchema),
+});
+
+const T3ProjectListResultFromStringSchema = Schema.fromJsonString(
+  T3ProjectListResultSchema
+);
+
+const T3ThreadLaunchResultSchema = Schema.Struct({
+  projectId: Schema.optionalKey(Schema.String),
+  runId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  threadId: Schema.String,
+});
+
+const T3ThreadLaunchResultFromStringSchema = Schema.fromJsonString(
+  T3ThreadLaunchResultSchema
 );
 
 interface IssuedMcpSession {
@@ -205,7 +249,8 @@ const resolveT3McpEndpoint = Effect.fnUntraced(function* (
 
 const issueShortLivedMcpSession = Effect.fnUntraced(function* (
   runner: CommandRunner["Service"],
-  config: T3McpClientConfig
+  config: T3McpClientConfig,
+  access: T3McpAccessLevel
 ): Effect.fn.Return<IssuedMcpSession, OrchestratorAdapterError> {
   const output = yield* runner
     .run(
@@ -216,7 +261,7 @@ const issueShortLivedMcpSession = Effect.fnUntraced(function* (
         "--base-dir",
         config.baseDir,
         "--access",
-        "full-access",
+        access,
         "--ttl",
         "5m",
         "--label",
@@ -484,37 +529,109 @@ function callT3McpToolWithQuota(
   );
 }
 
-function decodeSendRunId(
-  callResult: typeof McpCallResultSchema.Type
-): Effect.Effect<string, OrchestratorAdapterError> {
+function decodeMcpToolResult<Value>(
+  callResult: typeof McpCallResultSchema.Type,
+  structuredSchema: Schema.Decoder<Value>,
+  stringSchema: Schema.Decoder<Value>,
+  missingMessage: string
+): Effect.Effect<Value, OrchestratorAdapterError> {
   if (callResult.structuredContent !== undefined) {
-    // BOUNDARY: Untrusted t3_thread_send structuredContent decoded via Effect Schema.
-    const parsed = Schema.decodeUnknownOption(T3ThreadSendResultSchema)(
+    // BOUNDARY: Untrusted T3 MCP tool structuredContent decoded via Effect Schema.
+    const parsed = Schema.decodeUnknownOption(structuredSchema)(
       callResult.structuredContent
     );
-    const runId = Option.isSome(parsed)
-      ? parsed.value.runId?.trim()
-      : undefined;
-    if (runId !== undefined && runId.length > 0) {
-      return Effect.succeed(runId);
+    if (Option.isSome(parsed)) {
+      return Effect.succeed(parsed.value);
     }
   }
   const text = firstTextContent(callResult.content);
   if (text !== null) {
-    // BOUNDARY: Untrusted t3_thread_send text JSON fallback decoded via Effect Schema.
-    const parsedText = Schema.decodeUnknownOption(
-      T3ThreadSendResultFromStringSchema
-    )(text);
-    const runId = Option.isSome(parsedText)
-      ? parsedText.value.runId?.trim()
-      : undefined;
-    if (runId !== undefined && runId.length > 0) {
-      return Effect.succeed(runId);
+    // BOUNDARY: Untrusted T3 MCP tool text JSON fallback decoded via Effect Schema.
+    const parsedText = Schema.decodeUnknownOption(stringSchema)(text);
+    if (Option.isSome(parsedText)) {
+      return Effect.succeed(parsedText.value);
     }
   }
-  return Effect.fail(
-    adapterError("t3_thread_send returned no runId for switched thread.")
+  return Effect.fail(adapterError(missingMessage));
+}
+
+function decodeSendRunId(
+  callResult: typeof McpCallResultSchema.Type
+): Effect.Effect<string, OrchestratorAdapterError> {
+  return decodeMcpToolResult(
+    callResult,
+    T3ThreadSendResultSchema,
+    T3ThreadSendResultFromStringSchema,
+    "t3_thread_send returned no runId for switched thread."
+  ).pipe(
+    Effect.flatMap((parsed) => {
+      const runId = parsed.runId?.trim();
+      if (runId !== undefined && runId.length > 0) {
+        return Effect.succeed(runId);
+      }
+      return Effect.fail(
+        adapterError("t3_thread_send returned no runId for switched thread.")
+      );
+    })
   );
+}
+
+function toModelSelectionJson(model: ModelCandidate): Schema.JsonObject {
+  const hasOptions = Object.keys(model.options).length > 0;
+  return hasOptions
+    ? {
+        instanceId: model.provider,
+        model: model.model,
+        options: model.options,
+      }
+    : {
+        instanceId: model.provider,
+        model: model.model,
+      };
+}
+
+function resolveProjectIdForRepo(
+  session: InitializedT3McpSession,
+  repoPath: string
+): Effect.Effect<string, OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    const targetRoot = path.resolve(repoPath);
+    let cursor: number | null = 0;
+    let requestId = 2;
+
+    while (cursor !== null) {
+      const pageResult: typeof McpCallResultSchema.Type = yield* callT3McpTool(
+        session,
+        requestId,
+        "t3_project_list",
+        {
+          cursor,
+          limit: 100,
+        }
+      );
+      requestId += 1;
+      const page: typeof T3ProjectListResultSchema.Type =
+        yield* decodeMcpToolResult(
+          pageResult,
+          T3ProjectListResultSchema,
+          T3ProjectListResultFromStringSchema,
+          "t3_project_list returned an unrecognized payload."
+        );
+      const matched = page.projects.find(
+        (project) => path.resolve(project.workspaceRoot) === targetRoot
+      );
+      if (matched !== undefined) {
+        return matched.id;
+      }
+      cursor = page.nextCursor;
+    }
+
+    return yield* Effect.fail(
+      adapterError(
+        `No T3 project registered for restricted launch workspace root "${targetRoot}".`
+      )
+    );
+  });
 }
 
 function closeT3McpSession(
@@ -542,6 +659,7 @@ function closeT3McpSession(
 function withT3McpSession<Value, Error>(
   runner: CommandRunner["Service"],
   config: T3McpClientConfig,
+  access: T3McpAccessLevel,
   useSession: (session: InitializedT3McpSession) => Effect.Effect<Value, Error>
 ): Effect.Effect<Value, Error | OrchestratorAdapterError> {
   const fetchFn = config.fetch ?? globalThis.fetch;
@@ -551,7 +669,7 @@ function withT3McpSession<Value, Error>(
     Effect.gen(function* () {
       const endpoint = yield* resolveT3McpEndpoint(config);
       const token = yield* Effect.acquireRelease(
-        issueShortLivedMcpSession(runner, config),
+        issueShortLivedMcpSession(runner, config, access),
         (issued) =>
           runner
             .run(
@@ -596,59 +714,92 @@ export function createT3McpThreadControl(
   config: T3McpClientConfig
 ): T3McpThreadControl {
   return {
-    reconfigureAndSend: (input) =>
-      withT3McpSession(runner, config, (session) =>
+    launchRestrictedSession: (input) =>
+      withT3McpSession(runner, config, "approval-required", (session) =>
         Effect.gen(function* () {
-          const outcome = yield* Effect.gen(function* () {
-            const hasOptions = Object.keys(input.model.options).length > 0;
-            const modelSelection = hasOptions
-              ? {
-                  instanceId: input.model.provider,
-                  model: input.model.model,
-                  options: input.model.options,
-                }
-              : {
-                  instanceId: input.model.provider,
-                  model: input.model.model,
-                };
-            yield* callT3McpToolWithQuota(
-              session,
-              2,
-              "t3_thread_configure",
-              {
-                modelSelection,
-                threadId: input.threadId,
+          const projectId = yield* resolveProjectIdForRepo(
+            session,
+            input.repoPath
+          );
+          const launchResult = yield* callT3McpToolWithQuota(
+            session,
+            50,
+            "t3_thread_launch",
+            {
+              clientRequestId: input.clientRequestId,
+              message: input.message,
+              modelSelection: toModelSelectionJson(input.model),
+              projectId,
+              runtimeMode: "approval-required",
+              title: input.title,
+              workspaceStrategy: {
+                baseRef: input.baseBranch,
+                branch: input.branchName,
+                startFromOrigin: false,
+                type: "worktree",
               },
-              input.model.provider
-            );
-            const sentResult = yield* callT3McpToolWithQuota(
-              session,
-              3,
-              "t3_thread_send",
-              {
-                freshContext: input.freshContext,
-                message: input.message,
-                mode: "auto",
-                threadId: input.threadId,
-              },
-              input.model.provider
-            );
-            return yield* decodeSendRunId(sentResult);
-          }).pipe(Effect.result);
+            },
+            input.model.provider
+          );
+          const decoded = yield* decodeMcpToolResult(
+            launchResult,
+            T3ThreadLaunchResultSchema,
+            T3ThreadLaunchResultFromStringSchema,
+            "t3_thread_launch returned an unrecognized payload."
+          );
+          return {
+            runId: decoded.runId ?? null,
+            threadId: decoded.threadId,
+          };
+        })
+      ),
+    reconfigureAndSend: (input) =>
+      withT3McpSession(
+        runner,
+        config,
+        input.access ?? "full-access",
+        (session) =>
+          Effect.gen(function* () {
+            const outcome = yield* Effect.gen(function* () {
+              const modelSelection = toModelSelectionJson(input.model);
+              yield* callT3McpToolWithQuota(
+                session,
+                2,
+                "t3_thread_configure",
+                {
+                  modelSelection,
+                  threadId: input.threadId,
+                },
+                input.model.provider
+              );
+              const sentResult = yield* callT3McpToolWithQuota(
+                session,
+                3,
+                "t3_thread_send",
+                {
+                  freshContext: input.freshContext,
+                  message: input.message,
+                  mode: "auto",
+                  threadId: input.threadId,
+                },
+                input.model.provider
+              );
+              return yield* decodeSendRunId(sentResult);
+            }).pipe(Effect.result);
 
-          if (Result.isFailure(outcome)) {
-            if (Predicate.isTagged(outcome.failure, "QuotaLimitError")) {
+            if (Result.isFailure(outcome)) {
+              if (Predicate.isTagged(outcome.failure, "QuotaLimitError")) {
+                return yield* Effect.fail(outcome.failure);
+              }
+              yield* callT3McpTool(session, 4, "t3_thread_organize", {
+                action: "archive",
+                threadId: input.threadId,
+              }).pipe(Effect.ignore);
               return yield* Effect.fail(outcome.failure);
             }
-            yield* callT3McpTool(session, 4, "t3_thread_organize", {
-              action: "archive",
-              threadId: input.threadId,
-            }).pipe(Effect.ignore);
-            return yield* Effect.fail(outcome.failure);
-          }
 
-          return { runId: outcome.success };
-        })
+            return { runId: outcome.success };
+          })
       ),
   };
 }

@@ -7,6 +7,7 @@ import {
   DigestGetOutputSchema,
   InventoryListOutputSchema,
   InventorySyncOutputSchema,
+  JobsApproveOutputSchema,
   JobsClaimOutputSchema,
   JobsReportOutputSchema,
   MetricsCollectOutputSchema,
@@ -28,6 +29,7 @@ import type {
   DigestGetInput,
   InventoryListInput,
   InventorySyncInput,
+  JobsApproveInput,
   JobsClaimInput,
   JobsReportInput,
   MetricsCollectInput,
@@ -46,6 +48,7 @@ type McpToolInput =
   | DigestGetInput
   | InventoryListInput
   | InventorySyncInput
+  | JobsApproveInput
   | JobsClaimInput
   | JobsReportInput
   | MetricsCollectInput
@@ -491,6 +494,13 @@ export function nestorControlPlaneMcpLayer(
           input,
           InventorySyncOutputSchema
         ).pipe(Effect.mapError(mapUpstreamWriteError)),
+      jobsApprove: (input) =>
+        invokeMcpTool(
+          options,
+          "nestor.jobs.approve",
+          input,
+          JobsApproveOutputSchema
+        ).pipe(Effect.mapError(mapJobsReportError)),
       jobsClaim: (input) =>
         invokeMcpTool(
           options,

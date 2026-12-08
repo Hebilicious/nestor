@@ -22,6 +22,7 @@ export interface HarnessSessionLaunchRequest {
   readonly model: ModelCandidate;
   readonly prompt: string;
   readonly repoPath: string;
+  readonly runtimeMode?: "approval-required" | "full-access";
   readonly title: string;
 }
 

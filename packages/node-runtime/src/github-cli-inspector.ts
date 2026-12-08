@@ -27,6 +27,10 @@ export class PullRequestInspector extends Context.Service<
       repo: string,
       clientRequestId: string
     ) => Effect.Effect<ExistingPullRequestRef | null, OrchestratorAdapterError>;
+    readonly verifyIssueIsTrustedOwner: (
+      repo: string,
+      refNumber: number
+    ) => Effect.Effect<boolean, OrchestratorAdapterError>;
     readonly verifyPullRequestIsInternal: (
       repo: string,
       refNumber: number
@@ -47,7 +51,24 @@ const KNOWN_INTERNAL_BOTS = new Set([
   "app/renovate",
 ]);
 
+const KNOWN_TRUSTED_ISSUE_BOTS = new Set([
+  "heb-release",
+  "heb-release[bot]",
+  "app/heb-release",
+]);
+
 const SLUG_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+
+const GhRestIssueSchema = Schema.Struct({
+  author_association: Schema.String,
+  user: Schema.NullOr(
+    Schema.Struct({
+      login: Schema.String,
+    })
+  ),
+});
+
+const GhRestIssueJsonSchema = Schema.fromJsonString(GhRestIssueSchema);
 
 const GhRestRepoRefSchema = Schema.Struct({
   full_name: Schema.String,
@@ -120,6 +141,23 @@ function isInternalRestPr(pr: typeof GhRestPullRequestSchema.Type): boolean {
     return true;
   }
   return pr.user !== null && KNOWN_INTERNAL_BOTS.has(pr.user.login);
+}
+
+function isTrustedOwnerRestIssue(
+  owner: string,
+  issue: typeof GhRestIssueSchema.Type
+): boolean {
+  if (issue.user === null) {
+    return false;
+  }
+  const { login } = issue.user;
+  if (KNOWN_TRUSTED_ISSUE_BOTS.has(login)) {
+    return true;
+  }
+  return (
+    issue.author_association === "OWNER" &&
+    login.toLowerCase() === owner.toLowerCase()
+  );
 }
 
 function toAdapterError(
@@ -213,6 +251,51 @@ function checkPullRequestIsInternal(
   });
 }
 
+function checkIssueIsTrustedOwner(
+  runner: CommandRunner["Service"],
+  repo: string,
+  refNumber: number
+): Effect.Effect<boolean, OrchestratorAdapterError> {
+  return Effect.gen(function* () {
+    const slug = yield* requireRepoSlug(repo);
+    const output = yield* runner
+      .run({
+        args: [
+          "api",
+          `repos/${slug.owner}/${slug.name}/issues/${String(refNumber)}`,
+        ],
+        command: "gh",
+      })
+      .pipe(
+        Effect.mapError((cause) =>
+          toAdapterError(
+            `gh api issue inspection failed for ${repo}#${String(refNumber)}`,
+            cause
+          )
+        )
+      );
+    if (output.exitCode !== 0) {
+      return yield* Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: `gh api issue inspection failed closed for ${repo}#${String(refNumber)} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
+        })
+      );
+    }
+    // BOUNDARY: Untrusted GitHub REST issue metadata decoded via Effect Schema.
+    const metadata = yield* Schema.decodeUnknownEffect(GhRestIssueJsonSchema)(
+      output.stdout
+    ).pipe(
+      Effect.mapError((cause) =>
+        toAdapterError(
+          `Invalid gh api issue JSON for ${repo}#${String(refNumber)}`,
+          cause
+        )
+      )
+    );
+    return isTrustedOwnerRestIssue(slug.owner, metadata);
+  });
+}
+
 /** Shared `PullRequestInspector` over `gh api` REST pull endpoints (never checks out fork/external PRs). */
 export const githubCliPullRequestInspectorLayer: Layer.Layer<
   PullRequestInspector,
@@ -271,6 +354,8 @@ export const githubCliPullRequestInspectorLayer: Layer.Layer<
           };
           return result;
         }),
+      verifyIssueIsTrustedOwner: (repo, refNumber) =>
+        checkIssueIsTrustedOwner(runner, repo, refNumber),
       verifyPullRequestIsInternal: (repo, refNumber) =>
         checkPullRequestIsInternal(runner, repo, refNumber),
     });
@@ -354,6 +439,12 @@ export function laptopOrchestratorFromHarnessLayer(
               );
             }
             const correlationTag = buildCorrelationTag(request.clientRequestId);
+            const runtimeMode =
+              request.job.kind === "issue" &&
+              request.job.issueTrust?.executionProfile ===
+                "restricted_untrusted"
+                ? ("approval-required" as const)
+                : (request.runtimeMode ?? ("full-access" as const));
             const result = yield* harness.launchSession({
               baseBranch: defaultBaseBranch,
               branchName: buildSessionBranchName(correlationTag),
@@ -363,6 +454,7 @@ export function laptopOrchestratorFromHarnessLayer(
               model: request.model,
               prompt: request.prompt,
               repoPath,
+              runtimeMode,
               title: buildSessionTitle(request.job, correlationTag),
             });
             yield* Ref.update(
@@ -425,6 +517,8 @@ export function laptopOrchestratorFromHarnessLayer(
             }
             return outcome;
           }),
+        verifyIssueIsTrustedOwner: (repo, refNumber) =>
+          prInspector.verifyIssueIsTrustedOwner(repo, refNumber),
         verifyPullRequestIsInternal: (repo, refNumber) =>
           prInspector.verifyPullRequestIsInternal(repo, refNumber),
       });

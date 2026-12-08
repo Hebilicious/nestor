@@ -51,6 +51,14 @@ function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
     id: "job-1",
     idempotencyKey: "Hebilicious/gommage:issue:5:sha-initial",
     implFamily: "anthropic",
+    issueTrust: {
+      authorAssociation: "OWNER",
+      authorLogin: "Hebilicious",
+      authorTrust: "owner",
+      executionProfile: "unrestricted",
+      gateStatus: "trusted_owner",
+      ownerApproved: true,
+    },
     kind: "issue",
     refNumber: 5,
     repo: "Hebilicious/gommage",
@@ -114,6 +122,7 @@ function makeControlPlaneLayer(options: {
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
         Effect.succeed({ items: [] }),
       inventorySync: unusedMethod,
+      jobsApprove: unusedMethod,
       jobsClaim: options.claimHandler,
       jobsReport: (input) =>
         Effect.sync(() => {

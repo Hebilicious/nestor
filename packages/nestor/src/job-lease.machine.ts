@@ -70,6 +70,12 @@ const ReportEventSchema = Schema.Struct({
   type: Schema.Literal("REPORT"),
 });
 
+const ApproveEventSchema = Schema.Struct({
+  type: Schema.Literal("APPROVE"),
+});
+
+const ApproveRejectedSchema = Schema.Struct({});
+
 const ClaimRejectedSchema = Schema.Struct({});
 
 // BOUNDARY: Convert machine state value into validated JobStatus literal.
@@ -209,6 +215,8 @@ const ACTIVE_LEASE_HANDLERS = {
 
 export const jobLeaseMachine = setupEffect({
   guards: {
+    canApprove: ({ context }: { readonly context: JobLeaseContext }) =>
+      context.attempts === 0,
     canClaim: ({
       context,
       event,
@@ -226,6 +234,7 @@ export const jobLeaseMachine = setupEffect({
   schemas: {
     context: JobLeaseContextSchema,
     events: {
+      APPROVE: ApproveEventSchema,
       CLAIM: ClaimEventSchema,
       EXPIRE_LEASE: ExpireLeaseEventSchema,
       HYDRATE_STATUS: HydrateStatusEventSchema,
@@ -234,6 +243,7 @@ export const jobLeaseMachine = setupEffect({
     },
     input: JobLeaseInputSchema,
     rejections: {
+      APPROVE_REJECTED: ApproveRejectedSchema,
       CLAIM_REJECTED: ClaimRejectedSchema,
     },
   },
@@ -262,6 +272,15 @@ export const jobLeaseMachine = setupEffect({
     failed: { type: "final" },
     needs_review: {
       on: {
+        APPROVE: ({ context, guards, reject }) => {
+          if (!guards.canApprove({ context })) {
+            return reject([{ type: "APPROVE_REJECTED" }]);
+          }
+          return {
+            context,
+            target: "queued",
+          };
+        },
         HYDRATE_STATUS: ({ event }) => ({ target: event.target }),
       },
     },
@@ -399,5 +418,52 @@ export function evaluateJobReportTransition(
     reviewFamily: nextSnapshot.context.reviewFamily,
     round: nextSnapshot.context.round,
     status: decodeJobStatus(nextSnapshot.value),
+  };
+}
+
+export interface EvaluateApproveInput {
+  readonly attempts: number;
+  readonly currentStatus: JobStatus;
+  readonly maxAttempts: number;
+  readonly maxRounds: number;
+  readonly round: number;
+}
+
+export interface JobApproveEvaluation {
+  readonly accepted: boolean;
+  readonly status: JobStatus;
+}
+
+/** Evaluate whether owner approval transitions a `needs_review` issue job to `queued`. */
+export function evaluateJobApproveTransition(
+  input: EvaluateApproveInput
+): JobApproveEvaluation {
+  const [initialSnapshot] = initialTransition(jobLeaseMachine, {
+    attempts: input.attempts,
+    claimToken: null,
+    implFamily: null,
+    maxAttempts: input.maxAttempts,
+    maxRounds: input.maxRounds,
+    reviewFamily: null,
+    round: input.round,
+    status: input.currentStatus,
+  });
+
+  const [hydratedSnapshot] =
+    input.currentStatus === "queued"
+      ? [initialSnapshot, []]
+      : transition(jobLeaseMachine, initialSnapshot, {
+          target: input.currentStatus,
+          type: "HYDRATE_STATUS",
+        });
+
+  const [nextSnapshot] = transition(jobLeaseMachine, hydratedSnapshot, {
+    type: "APPROVE",
+  });
+
+  const status = decodeJobStatus(nextSnapshot.value);
+  return {
+    accepted: status === "queued" && input.currentStatus === "needs_review",
+    status,
   };
 }

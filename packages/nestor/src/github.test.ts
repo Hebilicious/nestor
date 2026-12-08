@@ -223,6 +223,7 @@ testEffect(
                           nodes: [
                             {
                               author: { login: "Hebilicious" },
+                              authorAssociation: "OWNER",
                               body: "Fix edge crash",
                               createdAt: "2026-12-01T00:00:00Z",
                               labels: { nodes: [{ name: "bug" }] },
@@ -366,6 +367,7 @@ testEffect(
         assert.equal(secondBatch.length, 2);
         const [activeRepo, archivedRepo] = firstBatch;
         assert.equal(activeRepo?.isArchived, false);
+        assert.equal(activeRepo?.issues[0]?.authorAssociation, "OWNER");
         assert.equal(activeRepo?.latestRelease, "v0.1.0");
         assert.equal(activeRepo?.pullRequests[0]?.headRefOid, "deadbeef1234");
         assert.equal(activeRepo?.pullRequests[0]?.checksState, "SUCCESS");

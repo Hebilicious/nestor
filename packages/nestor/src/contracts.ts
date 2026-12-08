@@ -324,6 +324,34 @@ export const ModelCandidateSchema = Schema.Struct({
 });
 export type ModelCandidate = typeof ModelCandidateSchema.Type;
 
+export const IssueAuthorTrustSchema = Schema.Literals(["owner", "external"]);
+export type IssueAuthorTrust = typeof IssueAuthorTrustSchema.Type;
+
+export const IssueExecutionProfileSchema = Schema.Literals([
+  "unrestricted",
+  "restricted_untrusted",
+]);
+export type IssueExecutionProfile = typeof IssueExecutionProfileSchema.Type;
+
+export const IssueGateStatusSchema = Schema.Literals([
+  "trusted_owner",
+  "awaiting_owner_approval",
+  "owner_approved",
+]);
+export type IssueGateStatus = typeof IssueGateStatusSchema.Type;
+
+export const IssueTrustContextSchema = Schema.Struct({
+  approvalNote: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  approvedAt: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  authorAssociation: Schema.NullOr(Schema.String),
+  authorLogin: Schema.NullOr(Schema.String),
+  authorTrust: IssueAuthorTrustSchema,
+  executionProfile: IssueExecutionProfileSchema,
+  gateStatus: IssueGateStatusSchema,
+  ownerApproved: Schema.Boolean,
+});
+export type IssueTrustContext = typeof IssueTrustContextSchema.Type;
+
 export const ClaimedJobSchema = Schema.Struct({
   assignedModel: Schema.NullOr(ModelCandidateSchema),
   attempts: Schema.Int,
@@ -334,6 +362,7 @@ export const ClaimedJobSchema = Schema.Struct({
   id: Schema.String,
   idempotencyKey: Schema.String,
   implFamily: Schema.NullOr(Schema.String),
+  issueTrust: Schema.optionalKey(IssueTrustContextSchema),
   kind: JobKindSchema,
   refNumber: Schema.NullOr(Schema.Int),
   repo: Schema.String,
@@ -379,6 +408,21 @@ export const JobsReportOutputSchema = Schema.Struct({
   status: JobStatusSchema,
 });
 export type JobsReportOutput = typeof JobsReportOutputSchema.Type;
+
+export const JobsApproveInputSchema = Schema.Struct({
+  executionProfile: Schema.optionalKey(IssueExecutionProfileSchema),
+  id: Schema.String,
+  note: Schema.optionalKey(Schema.String),
+});
+export type JobsApproveInput = typeof JobsApproveInputSchema.Type;
+
+export const JobsApproveOutputSchema = Schema.Struct({
+  approvedAt: Schema.String,
+  executionProfile: IssueExecutionProfileSchema,
+  id: Schema.String,
+  status: JobStatusSchema,
+});
+export type JobsApproveOutput = typeof JobsApproveOutputSchema.Type;
 
 export const DigestItemSchema = Schema.Struct({
   headSha: Schema.NullOr(Schema.String),

@@ -7,6 +7,9 @@ import type {
   ConfigGetOutput,
   ConfigSetInput,
   ConfigSetOutput,
+  IssueTrustContext,
+  JobsApproveInput,
+  JobsApproveOutput,
   JobsClaimInput,
   JobsClaimOutput,
   JobsReportInput,
@@ -24,6 +27,11 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import {
+  buildApprovedIssueClassifierJson,
+  parseIssueTrustMetadata,
+} from "./issue-policy.ts";
+import {
+  evaluateJobApproveTransition,
   evaluateJobClaimTransition,
   evaluateJobReportTransition,
 } from "./job-lease.machine.ts";
@@ -40,14 +48,17 @@ import { NestorStore } from "./store.ts";
 import type { SyncStoreTx } from "./store.ts";
 
 export {
+  evaluateJobApproveTransition,
   evaluateJobClaimTransition,
   evaluateJobReportTransition,
   jobLeaseMachine,
 } from "./job-lease.machine.ts";
 export type {
+  EvaluateApproveInput,
   EvaluateClaimInput,
   EvaluateReportInput,
   EvaluateReportInput as JobReportEvaluationInput,
+  JobApproveEvaluation,
   JobClaimEvaluation,
   JobLeaseContext,
   JobTransitionResult,
@@ -157,9 +168,10 @@ function toClaimedJob(
   assignment: AssignedModels,
   claimToken: string,
   claimedUntil: string,
-  clientRequestId: string
+  clientRequestId: string,
+  issueTrust: IssueTrustContext | null
 ): ClaimedJob {
-  return {
+  const base: ClaimedJob = {
     assignedModel: assignment.assignedModel,
     attempts: record.attempts,
     claimToken,
@@ -177,6 +189,10 @@ function toClaimedJob(
     round: record.round,
     summary: record.summary,
   };
+  if (issueTrust !== null) {
+    return { ...base, issueTrust };
+  }
+  return base;
 }
 
 /**
@@ -221,6 +237,24 @@ export function claimNextJob(
         const nextJob = tx.findNextQueuedJob(input.repo);
         if (nextJob === null) {
           return Result.succeed({ job: null });
+        }
+
+        const issueTrust =
+          nextJob.kind === "issue"
+            ? parseIssueTrustMetadata(nextJob.classifierJson)
+            : null;
+        if (
+          nextJob.kind === "issue" &&
+          ((issueTrust === null && nextJob.classifierJson !== null) ||
+            (issueTrust !== null &&
+              issueTrust.authorTrust === "external" &&
+              !issueTrust.ownerApproved))
+        ) {
+          return Result.fail(
+            NestorInvariantErrorSchema.make({
+              message: `Refusing claim for unapproved external-author issue "${nextJob.id}".`,
+            })
+          );
         }
 
         const modelsEntry = tx.getRuntimeConfig("models");
@@ -297,7 +331,8 @@ export function claimNextJob(
             assignment,
             claimToken,
             claimedUntil,
-            clientRequestId
+            clientRequestId,
+            issueTrust
           ),
         });
       }
@@ -646,6 +681,125 @@ export function reportJobOutcome(
   });
 }
 
+/**
+ * Approve an untrusted external-author issue waiting in `needs_review`, moving it to
+ * `queued` with an explicit execution profile (`restricted_untrusted` by default).
+ */
+export function approveExternalIssueJob(
+  input: JobsApproveInput,
+  options: ReportOptions = {}
+): Effect.Effect<
+  JobsApproveOutput,
+  | NestorStorageError
+  | NestorNotFoundError
+  | NestorValidationError
+  | NestorInvariantError,
+  NestorStore
+> {
+  const maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
+  const maxRounds = options.maxRounds ?? DEFAULT_MAX_ROUNDS;
+
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const nowMs = yield* Clock.currentTimeMillis;
+    const nowIso = isoFromMillis(nowMs);
+    const executionProfile = input.executionProfile ?? "restricted_untrusted";
+
+    const txOutcome = yield* store.withSyncTx(
+      (
+        tx
+      ): Result.Result<
+        JobsApproveOutput,
+        NestorNotFoundError | NestorValidationError | NestorInvariantError
+      > => {
+        const existing = tx.getLedgerJob(input.id);
+        if (existing === null) {
+          return Result.fail(
+            NestorNotFoundErrorSchema.make({
+              id: input.id,
+              resource: "agent_ledger",
+            })
+          );
+        }
+        if (existing.kind !== "issue") {
+          return Result.fail(
+            NestorValidationErrorSchema.make({
+              message: `Refusing approval for job "${input.id}": only external issue jobs can be approved via jobs.approve (got kind="${existing.kind}").`,
+            })
+          );
+        }
+        if (existing.status !== "needs_review") {
+          return Result.fail(
+            NestorValidationErrorSchema.make({
+              message: `Job "${input.id}" has status "${existing.status}" and cannot be approved (expected "needs_review").`,
+            })
+          );
+        }
+        const issueTrust = parseIssueTrustMetadata(existing.classifierJson);
+        if (issueTrust === null || issueTrust.authorTrust !== "external") {
+          return Result.fail(
+            NestorValidationErrorSchema.make({
+              message: `Job "${input.id}" does not carry external-author issue trust metadata.`,
+            })
+          );
+        }
+
+        const transitionEval = evaluateJobApproveTransition({
+          attempts: existing.attempts,
+          currentStatus: existing.status,
+          maxAttempts,
+          maxRounds,
+          round: existing.round,
+        });
+        if (!transitionEval.accepted) {
+          return Result.fail(
+            NestorInvariantErrorSchema.make({
+              message: `Refusing approval for job "${input.id}": attempts=${String(existing.attempts)}/${String(maxAttempts)}, round=${String(existing.round)}/${String(maxRounds)}.`,
+            })
+          );
+        }
+
+        const classifierJson = buildApprovedIssueClassifierJson({
+          approvedAt: nowIso,
+          executionProfile,
+          existingJson: existing.classifierJson,
+          note: input.note,
+          trust: issueTrust,
+        });
+        const baseSummary =
+          existing.summary ?? `Issue #${existing.refNumber ?? 0}`;
+        const updatedSummary = `${baseSummary} [owner-approved: ${executionProfile}]`;
+
+        const updated = tx.approveExternalIssueJob({
+          classifierJson,
+          digestSeenAt: nowIso,
+          id: existing.id,
+          summary: updatedSummary,
+          updatedAt: nowIso,
+        });
+        if (updated === null) {
+          return Result.fail(
+            NestorValidationErrorSchema.make({
+              message: `Concurrent status change invalidated approval for job "${input.id}".`,
+            })
+          );
+        }
+        return Result.succeed({
+          approvedAt: nowIso,
+          executionProfile,
+          id: updated.id,
+          status: updated.status,
+        });
+      }
+    );
+
+    if (Result.isFailure(txOutcome)) {
+      return yield* Effect.fail(txOutcome.failure);
+    }
+    return txOutcome.success;
+  });
+}
+
 export function getRuntimeConfig(
   input: ConfigGetInput
 ): Effect.Effect<ConfigGetOutput, NestorStorageError, NestorStore> {
@@ -793,6 +947,8 @@ export const queueControlPlaneLayer: Layer.Layer<
       digestGet: () => Effect.succeed({ projects: [], totalItems: 0 }),
       inventoryList: () => Effect.succeed({ items: [] }),
       inventorySync: () => unconfiguredOperation("inventorySync"),
+      jobsApprove: (input) =>
+        approveExternalIssueJob(input).pipe(Effect.provide(depsLayer)),
       jobsClaim: (input) => claimNextJob(input).pipe(Effect.provide(depsLayer)),
       jobsReport: (input) =>
         reportJobOutcome(input).pipe(Effect.provide(depsLayer)),

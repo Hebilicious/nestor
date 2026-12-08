@@ -15,6 +15,8 @@ import type {
   InventoryListOutput,
   InventorySyncInput,
   InventorySyncOutput,
+  JobsApproveInput,
+  JobsApproveOutput,
   JobsClaimInput,
   JobsClaimOutput,
   JobsReportInput,
@@ -79,6 +81,15 @@ export class NestorControlPlane extends Context.Service<
       SweepRunOutput,
       NestorStorageError | NestorUpstreamError | NestorInvariantError
     >;
+    readonly jobsApprove: (
+      input: JobsApproveInput
+    ) => Effect.Effect<
+      JobsApproveOutput,
+      | NestorStorageError
+      | NestorNotFoundError
+      | NestorValidationError
+      | NestorInvariantError
+    >;
     readonly jobsClaim: (
       input: JobsClaimInput
     ) => Effect.Effect<
@@ -134,6 +145,7 @@ export const unconfiguredControlPlaneLayer: Layer.Layer<NestorControlPlane> =
       digestGet: () => Effect.succeed({ projects: [], totalItems: 0 }),
       inventoryList: () => Effect.succeed({ items: [] }),
       inventorySync: () => notConfigured("inventorySync"),
+      jobsApprove: () => notConfigured("jobsApprove"),
       jobsClaim: () => notConfigured("jobsClaim"),
       jobsReport: () => notConfigured("jobsReport"),
       metricsCollect: () => notConfigured("metricsCollect"),

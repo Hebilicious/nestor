@@ -413,6 +413,7 @@ function createFixtureServices() {
           }),
         }),
       inventorySync: unsupportedRpcCall,
+      jobsApprove: unsupportedRpcCall,
       jobsClaim: unsupportedRpcCall,
       jobsReport: unsupportedRpcCall,
       metricsCollect: unsupportedRpcCall,
