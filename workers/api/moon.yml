@@ -22,7 +22,7 @@ tasks:
     description: "Type-check the Worker and its Alchemy stack."
     command: "tsc"
     args: ["-p", "tsconfig.json", "--runExternalCode"]
-    deps: ["nestor:db-prepare"]
+    deps: ["nestor:db-generate"]
     inputs:
       - "@group(sources)"
       - "/tsconfig.base.json"
@@ -41,10 +41,8 @@ tasks:
     description: "Run the Worker locally in workerd with alchemy dev."
     command: "alchemy"
     args: ["dev"]
-    env:
-      NODE_OPTIONS: "--import reylo/register"
     deps:
-      - "nestor:db-prepare"
+      - "nestor:db-generate"
       - target: "web:build"
         cacheStrategy: "outputs"
     preset: "server"
@@ -64,9 +62,8 @@ tasks:
     args: ["plan", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
-      NODE_OPTIONS: "--import reylo/register"
     deps:
-      - "nestor:db-prepare"
+      - "nestor:db-generate"
       - target: "web:build"
         cacheStrategy: "outputs"
     options:
@@ -79,9 +76,8 @@ tasks:
     args: ["deploy", "--yes", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
-      NODE_OPTIONS: "--import reylo/register"
     deps:
-      - "nestor:db-prepare"
+      - "nestor:db-generate"
       - "typecheck"
       - target: "web:build"
         cacheStrategy: "outputs"
@@ -92,7 +88,7 @@ tasks:
   seed:
     description: "Idempotently seed repo policies and pilot runtime config into the live Nestor Worker."
     command: "node"
-    args: ["--import", "reylo/register", "scripts/live-ops.ts", "seed"]
+    args: ["scripts/live-ops.ts", "seed"]
     options:
       cache: false
       runInCI: "skip"
@@ -100,7 +96,7 @@ tasks:
   verify-live:
     description: "Run autonomous black-box auth, Web UI, MCP, and RPC verification against the live Nestor Worker."
     command: "node"
-    args: ["--import", "reylo/register", "scripts/live-ops.ts", "verify"]
+    args: ["scripts/live-ops.ts", "verify"]
     options:
       cache: false
       runInCI: "skip"
@@ -111,7 +107,6 @@ tasks:
     args: ["destroy", "--yes", "--no-input"]
     env:
       NESTOR_STATE: "cloudflare"
-      NODE_OPTIONS: "--import reylo/register"
     options:
       cache: false
       runInCI: "skip"

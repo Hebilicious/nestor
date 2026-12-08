@@ -31,18 +31,26 @@ tasks:
     deps: ["db-prepare"]
     inputs: ["src/sql/*.sql", ".reylo.yaml", "reylo/schema.sql"]
 
+  db-generate:
+    description: "Generate static typed TypeScript query bindings from src/sql/*.sql."
+    command: "reylo"
+    args: ["generate", "typescript", "src/sql", "--out", "src/sql/generated.ts"]
+    deps: ["db-prepare"]
+    inputs: ["src/sql/*.sql", ".reylo.yaml", "reylo/schema.sql"]
+    outputs: ["src/sql/generated.ts"]
+
   typecheck:
     description: "Type-check the Nestor domain package."
     command: "tsc"
     args: ["-p", "tsconfig.json", "--runExternalCode"]
-    deps: ["db-prepare"]
+    deps: ["db-generate"]
     inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "tsconfig.json", "package.json", "/tsconfig.base.json"]
 
   test:
     description: "Run Nestor domain headless tests."
     command: "vp"
     args: ["test", "run"]
-    deps: ["db-prepare"]
+    deps: ["db-generate"]
     inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]
 
   model-check:

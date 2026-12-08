@@ -15,6 +15,7 @@ export default defineConfig({
     "**/node_modules/**",
     "apps/web/public/**",
     "apps/web/src/**/*.vue",
+    "packages/nestor/src/sql/generated.ts",
     "pnpm-lock.yaml",
     "acidcat.catalog.json",
     ".worktrees/**",

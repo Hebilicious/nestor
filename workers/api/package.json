@@ -11,8 +11,7 @@
     "@nestor/rpc": "workspace:*",
     "alchemy": "catalog:",
     "capnweb": "catalog:",
-    "effect": "catalog:",
-    "reylo": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
