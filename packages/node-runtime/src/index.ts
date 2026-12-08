@@ -61,6 +61,7 @@ export {
   DEFAULT_DAEMON_POLL_INTERVAL_MS,
   DEFAULT_DRAIN_DELAY_MS,
   DEFAULT_MAX_BACKOFF_MS,
+  MIN_REMOTE_POLL_INTERVAL_MS,
   parseDurationMs,
   resolvePollIntervalMs,
   runPullDaemon,

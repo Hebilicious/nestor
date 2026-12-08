@@ -27,6 +27,8 @@ export {
   DEFAULT_MAX_BACKOFF_MS,
 } from "./pull-daemon.machine.ts";
 
+export const MIN_REMOTE_POLL_INTERVAL_MS = 5000;
+
 const DURATION_PATTERN = /^(?<amount>\d+)(?<unit>ms|s|m|h)$/u;
 const UNIT_MULTIPLIER_MS = new Map<string, number>([
   ["h", 3_600_000],
@@ -73,6 +75,7 @@ export interface PullDaemonOptions {
   readonly isExternalContributorPr?: PullCycleOptions["isExternalContributorPr"];
   readonly maxBackoffMs?: number;
   readonly maxCycles?: number | null;
+  readonly minRemoteIntervalMs?: number;
   readonly onEvent?: (event: PullDaemonTelemetryEvent) => Effect.Effect<void>;
   readonly orchestratorName: string;
   readonly repo?: string;
@@ -111,7 +114,8 @@ export function parseDurationMs(raw: string): number | null {
  */
 export function resolvePollIntervalMs(
   fallbackMs: number,
-  fixedIntervalMs?: number
+  fixedIntervalMs?: number,
+  minRemoteIntervalMs = MIN_REMOTE_POLL_INTERVAL_MS
 ): Effect.Effect<number, never, NestorControlPlane> {
   if (fixedIntervalMs !== undefined) {
     return Effect.succeed(fixedIntervalMs);
@@ -143,7 +147,7 @@ export function resolvePollIntervalMs(
       Number.isFinite(laptopSeconds) &&
       laptopSeconds > 0
     ) {
-      return Math.max(1, Math.round(laptopSeconds * 1000));
+      return Math.max(minRemoteIntervalMs, Math.round(laptopSeconds * 1000));
     }
     const sweepMinutes = parsed.value.sweepIntervalMinutes;
     if (
@@ -151,7 +155,7 @@ export function resolvePollIntervalMs(
       Number.isFinite(sweepMinutes) &&
       sweepMinutes > 0
     ) {
-      return Math.max(1, Math.round(sweepMinutes * 60_000));
+      return Math.max(minRemoteIntervalMs, Math.round(sweepMinutes * 60_000));
     }
     return fallbackMs;
   });
@@ -223,6 +227,8 @@ export function runPullDaemon(
     const fallbackMs =
       options.fallbackPollIntervalMs ?? DEFAULT_DAEMON_POLL_INTERVAL_MS;
     const initialPollIntervalMs = options.fixedPollIntervalMs ?? fallbackMs;
+    const minRemoteIntervalMs =
+      options.minRemoteIntervalMs ?? MIN_REMOTE_POLL_INTERVAL_MS;
 
     let [snapshot] = initialTransition(pullDaemonMachine, {
       baseBackoffMs: options.baseBackoffMs ?? DEFAULT_BASE_BACKOFF_MS,
@@ -234,10 +240,14 @@ export function runPullDaemon(
     let lastResult: PullCycleResult | null = null;
 
     while (decodePullDaemonState(snapshot.value) !== "stopped") {
-      const pollIntervalMs = yield* resolvePollIntervalMs(
-        fallbackMs,
-        options.fixedPollIntervalMs
-      );
+      const pollIntervalMs =
+        options.maxCycles === 1
+          ? initialPollIntervalMs
+          : yield* resolvePollIntervalMs(
+              fallbackMs,
+              options.fixedPollIntervalMs,
+              minRemoteIntervalMs
+            );
       const outcome = yield* Effect.result(
         runPullCycle(
           buildPullCycleOptions(options, snapshot.context.exhaustedProviders)

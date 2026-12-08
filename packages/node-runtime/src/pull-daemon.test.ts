@@ -211,6 +211,17 @@ testEffect(
       assert.equal(fromLaptopSeconds, 20_000);
 
       scheduleValue = {
+        laptopPollIntervalSeconds: 1,
+        leaseReaperMinutes: 5,
+        metricsCollectHourUtc: 3,
+        sweepIntervalMinutes: 15,
+      };
+      const clampedSubMin = yield* resolvePollIntervalMs(60_000).pipe(
+        Effect.provide(dynamicCp.layer)
+      );
+      assert.equal(clampedSubMin, 5000);
+
+      scheduleValue = {
         leaseReaperMinutes: 5,
         metricsCollectHourUtc: 3,
         sweepIntervalMinutes: 15,
@@ -312,6 +323,7 @@ testEffect(
         drainDelayMs: 1,
         maxBackoffMs: 10,
         maxCycles: 5,
+        minRemoteIntervalMs: 1,
         onEvent: (event) =>
           Effect.sync(() => {
             events.push(event);
@@ -402,5 +414,6 @@ testEffect(
         )
       );
       assert.equal(Result.isFailure(onceOutcome), true);
+      assert.equal(cpOnceFail.getConfigCalls(), 0);
     })
 );

@@ -25,6 +25,7 @@ import type {
 import { Console, Effect, Layer, Predicate } from "effect";
 
 interface PullCliOptions {
+  readonly error: string | undefined;
   readonly help: boolean;
   readonly intervalRaw: string | undefined;
   readonly once: boolean;
@@ -55,19 +56,39 @@ function readOptionalEnv(
     : undefined;
 }
 
-function readNextValue(
-  argv: readonly string[],
-  index: number
-): string | undefined {
-  return argv[index + 1];
+const FLAG_KEYS = new Map<string, "intervalRaw" | "orchestrator" | "repo">([
+  ["--harness", "orchestrator"],
+  ["--interval", "intervalRaw"],
+  ["--orchestrator", "orchestrator"],
+  ["--repo", "repo"],
+]);
+
+function readFlagValue(argv: readonly string[], index: number): string | null {
+  const next = argv[index + 1];
+  return next !== undefined && !next.startsWith("-") ? next : null;
+}
+
+interface ParsedFlagToken {
+  readonly inlineValue: string | undefined;
+  readonly name: string;
+}
+
+function splitFlagAndInlineValue(arg: string): ParsedFlagToken {
+  const equalsIndex = arg.indexOf("=");
+  if (equalsIndex === -1) {
+    return { inlineValue: undefined, name: arg };
+  }
+  return {
+    inlineValue: arg.slice(equalsIndex + 1),
+    name: arg.slice(0, equalsIndex),
+  };
 }
 
 function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
+  const parsed = new Map<"intervalRaw" | "orchestrator" | "repo", string>();
   let help = false;
   let once = false;
-  let intervalRaw: string | undefined;
-  let repo: string | undefined;
-  let orchestrator: string | undefined;
+  let error: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -76,29 +97,43 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
     }
     if (arg === "--help" || arg === "-h") {
       help = true;
-    } else if (arg === "--once") {
+      continue;
+    }
+    if (arg === "--once") {
       once = true;
-    } else if (arg === "--interval") {
-      intervalRaw = readNextValue(argv, index);
+      continue;
+    }
+    const { inlineValue, name } = splitFlagAndInlineValue(arg);
+    const key = FLAG_KEYS.get(name);
+    if (key === undefined) {
+      error ??= `Unknown argument "${arg}". Run with --help for usage.`;
+      continue;
+    }
+    if (inlineValue !== undefined) {
+      if (inlineValue.length === 0) {
+        error ??= `Flag "${name}=" requires a non-empty value.`;
+      } else {
+        parsed.set(key, inlineValue);
+      }
+      continue;
+    }
+    const nextValue = readFlagValue(argv, index);
+    if (nextValue === null) {
+      error ??= `Flag "${name}" requires a value.`;
+    } else {
+      parsed.set(key, nextValue);
       index += 1;
-    } else if (arg.startsWith("--interval=")) {
-      intervalRaw = arg.slice("--interval=".length);
-    } else if (arg === "--repo") {
-      repo = readNextValue(argv, index);
-      index += 1;
-    } else if (arg.startsWith("--repo=")) {
-      repo = arg.slice("--repo=".length);
-    } else if (arg === "--harness" || arg === "--orchestrator") {
-      orchestrator = readNextValue(argv, index);
-      index += 1;
-    } else if (arg.startsWith("--harness=")) {
-      orchestrator = arg.slice("--harness=".length);
-    } else if (arg.startsWith("--orchestrator=")) {
-      orchestrator = arg.slice("--orchestrator=".length);
     }
   }
 
-  return { help, intervalRaw, once, orchestrator, repo };
+  return {
+    error,
+    help,
+    intervalRaw: parsed.get("intervalRaw"),
+    once,
+    orchestrator: parsed.get("orchestrator"),
+    repo: parsed.get("repo"),
+  };
 }
 
 const cliOptions = parsePullCliArgs(process.argv.slice(2));
@@ -136,6 +171,13 @@ function createPullProgram(): Effect.Effect<
 > {
   if (cliOptions.help) {
     return Console.log(HELP_TEXT);
+  }
+  if (cliOptions.error !== undefined) {
+    return Effect.fail(
+      OrchestratorAdapterErrorSchema.make({
+        message: cliOptions.error,
+      })
+    );
   }
 
   let fixedPollIntervalMs: number | undefined;
