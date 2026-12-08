@@ -30,3 +30,15 @@ tasks:
     command: "playwright"
     args: ["install", "chromium"]
     inputs: ["/pnpm-workspace.yaml"]
+
+  demo:
+    description: "Serve the built Vue Vapor web UI locally with mocked portfolio, charts, and digest data."
+    command: "node"
+    args: ["fixture-server.ts"]
+    deps:
+      - target: "web:build"
+        cacheStrategy: "outputs"
+    preset: "server"
+    options:
+      cache: false
+      runInCI: "skip"
