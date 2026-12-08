@@ -7,6 +7,9 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./classifier": "./src/classifier.ts",
+    "./classifier-clef": "./src/classifier-clef.ts",
+    "./classifier-jev": "./src/classifier-jev.ts",
     "./contracts": "./src/contracts.ts",
     "./github": "./src/github.ts",
     "./queue": "./src/queue.ts",
