@@ -50,7 +50,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: "pnpm exec alchemy dev --stage e2e",
+    command: "moon run api:dev -- --stage e2e",
     cwd: "../workers/api",
     env: { NESTOR_PORT: String(port) },
     reuseExistingServer: false,

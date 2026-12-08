@@ -1,6 +1,8 @@
 packages:
   - "."
   - "apps/*"
+  - "e2e"
+  - "features"
   - "packages/*"
   - "workers/*"
 

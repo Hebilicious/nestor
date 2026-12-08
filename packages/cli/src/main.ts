@@ -4,7 +4,7 @@ import { app } from "@nestor/acidcat";
 import { Command } from "effect/cli";
 
 import packageJson from "../package.json" with { type: "json" };
-import { cliServices, EndpointUrl } from "./session.ts";
+import { cliServices } from "./session.ts";
 
 const BINARY = "nestor";
 
@@ -14,7 +14,6 @@ const command = Cli.command(app, {
   version: packageJson.version,
 }).pipe(
   Command.provide(cliServices),
-  Command.withGlobalFlags([EndpointUrl]),
   Command.withExamples([
     {
       command: `${BINARY} nestor inventory list`,

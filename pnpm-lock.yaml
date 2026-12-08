@@ -301,18 +301,6 @@ importers:
       '@acid-cat/cli':
         specifier: 'catalog:'
         version: 0.27.2(playwright@1.65.2)(redis@6.4.0)
-      '@cucumber/cucumber-expressions':
-        specifier: 'catalog:'
-        version: 20.2.0
-      '@cucumber/gherkin':
-        specifier: 'catalog:'
-        version: 43.1.0
-      '@cucumber/messages':
-        specifier: 'catalog:'
-        version: 35.0.0
-      '@cucumber/tag-expressions':
-        specifier: 'catalog:'
-        version: 11.2.0
       '@effect/platform-node':
         specifier: 'catalog:'
         version: 4.2.0(effect@4.2.0)(redis@6.4.0)
@@ -355,9 +343,6 @@ importers:
       '@oxlint/plugins':
         specifier: 'catalog:'
         version: 1.96.0
-      '@playwright/test':
-        specifier: 'catalog:'
-        version: 1.65.2
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.11
@@ -440,6 +425,45 @@ importers:
       vize:
         specifier: 'catalog:'
         version: 0.849.0(vue@3.6.0-rc.18(typescript@7.1.0-beta))
+
+  e2e:
+    dependencies:
+      '@playwright/test':
+        specifier: 'catalog:'
+        version: 1.65.2
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.0
+
+  features:
+    dependencies:
+      '@cucumber/cucumber-expressions':
+        specifier: 'catalog:'
+        version: 20.2.0
+      '@cucumber/gherkin':
+        specifier: 'catalog:'
+        version: 43.1.0
+      '@cucumber/messages':
+        specifier: 'catalog:'
+        version: 35.0.0
+      '@cucumber/tag-expressions':
+        specifier: 'catalog:'
+        version: 11.2.0
+      '@nestor/acidcat':
+        specifier: workspace:*
+        version: link:../packages/acidcat
+      '@nestor/edge-runtime':
+        specifier: workspace:*
+        version: link:../packages/edge-runtime
+      '@nestor/node-runtime':
+        specifier: workspace:*
+        version: link:../packages/node-runtime
+      effect:
+        specifier: 'catalog:'
+        version: 4.2.0
+      vite-plus:
+        specifier: 'catalog:'
+        version: 1.9.0(@types/node@26.6.11)(@vitest/ui@5.1.2)(oxlint-tsgolint@7.0.2009)(playwright@1.65.2)(typescript@7.1.0-beta)(yaml@2.9.1)
 
   packages/acidcat:
     dependencies:
