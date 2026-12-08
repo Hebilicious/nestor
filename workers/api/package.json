@@ -5,6 +5,7 @@
   "type": "module",
   "dependencies": {
     "@alchemy.run/cloudflare": "catalog:",
+    "@nestor/acidcat": "workspace:*",
     "@nestor/edge-runtime": "workspace:*",
     "@nestor/rpc": "workspace:*",
     "alchemy": "catalog:",

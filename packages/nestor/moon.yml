@@ -44,3 +44,10 @@ tasks:
     args: ["test", "run"]
     deps: ["db-prepare"]
     inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]
+
+  model-check:
+    description: "Verify the Nestor queue and lease state machine model with everystate."
+    command: "everystate"
+    args: ["specs/NestorQueue.tla"]
+    toolchains: ["system"]
+    inputs: ["specs/*.tla", "specs/*.cfg"]
