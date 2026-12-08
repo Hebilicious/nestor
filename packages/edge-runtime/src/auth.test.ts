@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { Effect, Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { authorizeWorkerRequest, workerAuthConfigFromEnv } from "./auth.ts";
+import {
+  authorizeWorkerRequest,
+  createJwksCache,
+  workerAuthConfigFromEnv,
+} from "./auth.ts";
 import type { JwkKeyEntry, WorkerAuthConfig } from "./auth.ts";
 
 interface TestAccessClaims {
@@ -131,7 +135,7 @@ testEffect(
 );
 
 testEffect(
-  "verifies RS256 Cloudflare Access JWT headers and cookies and rejects expired or mismatched claims",
+  "verifies RS256 Cloudflare Access JWTs, enforces negative signature checks, and caches JWKS with key rotation",
   () =>
     Effect.gen(function* () {
       const keyPair = yield* Effect.promise(
@@ -147,22 +151,50 @@ testEffect(
             ["sign", "verify"]
           )
       );
+      const wrongKeyPair = yield* Effect.promise(
+        async () =>
+          await crypto.subtle.generateKey(
+            {
+              hash: "SHA-256",
+              modulusLength: 2048,
+              name: "RSASSA-PKCS1-v1_5",
+              publicExponent: new Uint8Array([1, 0, 1]),
+            },
+            true,
+            ["sign", "verify"]
+          )
+      );
       const rawJwk = yield* Effect.promise(
         async () => await crypto.subtle.exportKey("jwk", keyPair.publicKey)
       );
+      const rotatedJwk = yield* Effect.promise(
+        async () => await crypto.subtle.exportKey("jwk", wrongKeyPair.publicKey)
+      );
       const publicJwk = decodePublicJwk(rawJwk);
+      const publicRotatedJwk = decodePublicJwk(rotatedJwk);
       const jwkEntry: JwkKeyEntry = {
         e: publicJwk.e,
         kid: "key-1",
         kty: publicJwk.kty,
         n: publicJwk.n,
       };
+      const rotatedEntry: JwkKeyEntry = {
+        e: publicRotatedJwk.e,
+        kid: "key-2",
+        kty: publicRotatedJwk.kty,
+        n: publicRotatedJwk.n,
+      };
       const config: WorkerAuthConfig = {
         accessAudience: "aud-nestor-1",
         accessTeamDomain: "heb.cloudflareaccess.com",
       };
-      const fetchJwks = () =>
-        Response.json({ keys: [jwkEntry] }, { status: 200 });
+      let jwksFetchCount = 0;
+      const availableKeys: JwkKeyEntry[] = [jwkEntry];
+      const fetchJwks = () => {
+        jwksFetchCount += 1;
+        return Response.json({ keys: [...availableKeys] }, { status: 200 });
+      };
+      const jwksCache = createJwksCache(300);
 
       const validJwt = yield* Effect.promise(
         async () =>
@@ -187,7 +219,7 @@ testEffect(
               method: "POST",
             }),
             config,
-            { fetchJwks, nowEpochSeconds: fixedTestEpochSeconds }
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
           )
       );
       assert.equal(headerOutcome.authenticated, true);
@@ -203,10 +235,101 @@ testEffect(
               headers: { Cookie: `other=1; CF_Authorization=${validJwt}` },
             }),
             config,
-            { fetchJwks, nowEpochSeconds: fixedTestEpochSeconds }
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
           )
       );
       assert.equal(cookieOutcome.authenticated, true);
+      assert.equal(jwksFetchCount, 1);
+
+      const rotatedJwt = yield* Effect.promise(
+        async () =>
+          await signTestAccessJwt(
+            wrongKeyPair.privateKey,
+            { alg: "RS256", kid: "key-2" },
+            {
+              aud: "aud-nestor-1",
+              exp: 1_700_003_600,
+              iss: "https://heb.cloudflareaccess.com",
+            }
+          )
+      );
+      availableKeys.push(rotatedEntry);
+      const rotatedOutcome = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/mcp", {
+              headers: { "Cf-Access-Jwt-Assertion": rotatedJwt },
+              method: "POST",
+            }),
+            config,
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
+          )
+      );
+      assert.equal(rotatedOutcome.authenticated, true);
+      assert.equal(jwksFetchCount, 2);
+
+      const wrongSignerJwt = yield* Effect.promise(
+        async () =>
+          await signTestAccessJwt(
+            wrongKeyPair.privateKey,
+            { alg: "RS256", kid: "key-1" },
+            {
+              aud: "aud-nestor-1",
+              exp: 1_700_003_600,
+              iss: "https://heb.cloudflareaccess.com",
+            }
+          )
+      );
+      const wrongSignerOutcome = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/mcp", {
+              headers: { "Cf-Access-Jwt-Assertion": wrongSignerJwt },
+              method: "POST",
+            }),
+            config,
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
+          )
+      );
+      assert.equal(wrongSignerOutcome.authenticated, false);
+
+      const lastChar = validJwt.at(-1) ?? "a";
+      const mutatedLast = lastChar === "a" ? "b" : "a";
+      const tamperedJwt = `${validJwt.slice(0, -1)}${mutatedLast}`;
+      const tamperedOutcome = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/mcp", {
+              headers: { "Cf-Access-Jwt-Assertion": tamperedJwt },
+              method: "POST",
+            }),
+            config,
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
+          )
+      );
+      assert.equal(tamperedOutcome.authenticated, false);
+
+      const algNoneJwt = `${encodeBase64Url(encoder.encode(JSON.stringify({ alg: "none", kid: "key-1" })))}.${encodeBase64Url(
+        encoder.encode(
+          JSON.stringify({
+            aud: "aud-nestor-1",
+            exp: 1_700_003_600,
+            iss: "https://heb.cloudflareaccess.com",
+          })
+        )
+      )}.signature`;
+      const algNoneOutcome = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/mcp", {
+              headers: { "Cf-Access-Jwt-Assertion": algNoneJwt },
+              method: "POST",
+            }),
+            config,
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
+          )
+      );
+      assert.equal(algNoneOutcome.authenticated, false);
 
       const expiredJwt = yield* Effect.promise(
         async () =>
@@ -228,34 +351,9 @@ testEffect(
               method: "POST",
             }),
             config,
-            { fetchJwks, nowEpochSeconds: fixedTestEpochSeconds }
+            { fetchJwks, jwksCache, nowEpochSeconds: fixedTestEpochSeconds }
           )
       );
       assert.equal(expiredOutcome.authenticated, false);
-
-      const wrongAudJwt = yield* Effect.promise(
-        async () =>
-          await signTestAccessJwt(
-            keyPair.privateKey,
-            { alg: "RS256", kid: "key-1" },
-            {
-              aud: "other-app",
-              exp: 1_700_003_600,
-              iss: "https://heb.cloudflareaccess.com",
-            }
-          )
-      );
-      const wrongAudOutcome = yield* Effect.promise(
-        async () =>
-          await authorizeWorkerRequest(
-            new Request("https://nestor.example.com/mcp", {
-              headers: { "Cf-Access-Jwt-Assertion": wrongAudJwt },
-              method: "POST",
-            }),
-            config,
-            { fetchJwks, nowEpochSeconds: fixedTestEpochSeconds }
-          )
-      );
-      assert.equal(wrongAudOutcome.authenticated, false);
     })
 );

@@ -1,9 +1,8 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Result } from "effect";
+import { Base64, Base64Url } from "effect/encoding";
 
 import type { NestorUpstreamError } from "./contracts.ts";
 import { NestorUpstreamErrorSchema } from "./contracts.ts";
-
-const encoder = new TextEncoder();
 
 const PKCS8_HEADER = "BEGIN PRIVATE KEY";
 const PKCS8_FOOTER = "END PRIVATE KEY";
@@ -35,24 +34,18 @@ export class GitHubAppJwtSigner extends Context.Service<
   }
 >()("nestor/GitHubAppJwtSigner") {}
 
-export function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = "";
-  for (const byte of bytes) {
-    binary += String.fromCodePoint(byte);
-  }
-  return btoa(binary)
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+export function encodeBase64Url(input: Uint8Array | string): string {
+  return Base64Url.encode(input);
 }
 
 function decodeBase64(text: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(text);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.codePointAt(i) ?? 0;
+  const decoded = Base64.decode(text);
+  if (!Result.isSuccess(decoded)) {
+    throw new Error(
+      `Invalid base64 body in GitHub App private key: ${decoded.failure.message}`
+    );
   }
-  return bytes;
+  return new Uint8Array(decoded.success);
 }
 
 function encodeDerLength(length: number): Uint8Array {
@@ -153,21 +146,19 @@ export function pemToPkcs8Der(pem: string): Uint8Array<ArrayBuffer> {
 export function mintGitHubAppJwt(
   options: MintJwtOptions
 ): Effect.Effect<string, NestorUpstreamError, GitHubAppJwtSigner> {
-  const ttl = Math.min(Math.max(options.ttlSeconds ?? 540, 60), 600);
+  const ttl = Math.min(Math.max(options.ttlSeconds ?? 540, 60), 540);
   const nowSeconds = Math.floor(options.nowMillis / 1000);
   const iat = nowSeconds - 60;
-  const exp = nowSeconds + ttl - 60;
-  const headerB64 = encodeBase64Url(
-    encoder.encode(JSON.stringify({ alg: "RS256", typ: "JWT" }))
+  const exp = nowSeconds + ttl;
+  const headerB64 = Base64Url.encode(
+    JSON.stringify({ alg: "RS256", typ: "JWT" })
   );
-  const payloadB64 = encodeBase64Url(
-    encoder.encode(
-      JSON.stringify({
-        exp,
-        iat,
-        iss: options.appId,
-      })
-    )
+  const payloadB64 = Base64Url.encode(
+    JSON.stringify({
+      exp,
+      iat,
+      iss: options.appId,
+    })
   );
   const signingInput = `${headerB64}.${payloadB64}`;
   return Effect.gen(function* () {
@@ -177,6 +168,6 @@ export function mintGitHubAppJwt(
       try: () => pemToPkcs8Der(options.privateKeyPem),
     });
     const signature = yield* signer.signRs256(pkcs8Der, signingInput);
-    return `${signingInput}.${encodeBase64Url(signature)}`;
+    return `${signingInput}.${Base64Url.encode(signature)}`;
   });
 }

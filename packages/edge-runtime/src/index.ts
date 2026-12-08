@@ -6,6 +6,7 @@ import { nestorRpcResponse } from "@nestor/rpc/server";
 
 export {
   authorizeWorkerRequest,
+  createJwksCache,
   unauthorizedResponse,
   workerAuthConfigFromEnv,
 } from "./auth.ts";
@@ -16,6 +17,7 @@ export type {
   AuthOutcome,
   AuthSuccess,
   JwkKeyEntry,
+  JwksCache,
   WorkerAuthConfig,
 } from "./auth.ts";
 

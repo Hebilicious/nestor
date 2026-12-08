@@ -1,4 +1,4 @@
-import { Clock, Context, Effect, Layer, Ref, Schema } from "effect";
+import { Clock, Context, Effect, Layer, Ref, Schema, Semaphore } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import type {
@@ -136,9 +136,12 @@ interface CachedInstallationToken {
 }
 
 interface OwnerRepoSlug {
+  readonly fullName: string;
   readonly name: string;
   readonly owner: string;
 }
+
+const VALID_GITHUB_SEGMENT = /^[A-Za-z0-9_.-]+$/u;
 
 interface BatchGraphQlQuery {
   readonly aliases: readonly string[];
@@ -424,6 +427,15 @@ function upstreamError(status: number, message: string): NestorUpstreamError {
   });
 }
 
+function isValidSlugSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    VALID_GITHUB_SEGMENT.test(segment)
+  );
+}
+
 function splitOwnerRepo(
   repo: string
 ): Effect.Effect<OwnerRepoSlug, NestorValidationError> {
@@ -433,16 +445,16 @@ function splitOwnerRepo(
     parts.length !== 2 ||
     owner === undefined ||
     name === undefined ||
-    owner.length === 0 ||
-    name.length === 0
+    !isValidSlugSegment(owner) ||
+    !isValidSlugSegment(name)
   ) {
     return Effect.fail(
       NestorValidationErrorSchema.make({
-        message: `Expected repository in "owner/name" format, got "${repo}".`,
+        message: `Expected valid GitHub repository in "owner/name" format, got "${repo}".`,
       })
     );
   }
-  return Effect.succeed({ name, owner });
+  return Effect.succeed({ fullName: repo, name, owner });
 }
 
 function buildBatchQuery(repos: readonly OwnerRepoSlug[]): BatchGraphQlQuery {
@@ -624,6 +636,7 @@ export function githubClientLayer(
       const http = yield* HttpClient.HttpClient;
       const jwtSigner = yield* GitHubAppJwtSigner;
       const tokenRef = yield* Ref.make<CachedInstallationToken | null>(null);
+      const tokenSemaphore = yield* Semaphore.make(1);
 
       function executeJsonRequest<A, I>(
         request: HttpClientRequest.HttpClientRequest,
@@ -664,57 +677,59 @@ export function githubClientLayer(
       }
 
       const getInstallationToken: Effect.Effect<string, NestorUpstreamError> =
-        Effect.gen(function* () {
-          const nowMs = yield* Clock.currentTimeMillis;
-          const cached = yield* Ref.get(tokenRef);
-          if (
-            cached !== null &&
-            cached.expiresAtMs - nowMs > TOKEN_REFRESH_BUFFER_MS
-          ) {
-            return cached.token;
-          }
-          const appJwt = yield* mintGitHubAppJwt({
-            appId: config.appId,
-            nowMillis: nowMs,
-            privateKeyPem: config.privateKeyPem,
-          }).pipe(
-            Effect.provideService(GitHubAppJwtSigner, jwtSigner),
-            Effect.mapError((cause) =>
-              upstreamError(
-                500,
-                `Failed to sign heb-release JWT: ${cause.message}`
-              )
-            )
-          );
-          const request = HttpClientRequest.post(
-            `${baseUrl}/app/installations/${config.installationId}/access_tokens`
-          ).pipe(
-            HttpClientRequest.bearerToken(appJwt),
-            HttpClientRequest.setHeader(
-              "Accept",
-              "application/vnd.github+json"
-            ),
-            HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
-          );
-          const issued = yield* executeJsonRequest(
-            request,
-            InstallationTokenResponseSchema
-          );
-          const parsedExpiryMs = Date.parse(issued.expires_at);
-          if (!Number.isFinite(parsedExpiryMs)) {
-            return yield* Effect.fail(
-              upstreamError(
-                502,
-                `GitHub installation token returned invalid expires_at "${issued.expires_at}".`
+        tokenSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            const cached = yield* Ref.get(tokenRef);
+            if (
+              cached !== null &&
+              cached.expiresAtMs - nowMs > TOKEN_REFRESH_BUFFER_MS
+            ) {
+              return cached.token;
+            }
+            const appJwt = yield* mintGitHubAppJwt({
+              appId: config.appId,
+              nowMillis: nowMs,
+              privateKeyPem: config.privateKeyPem,
+            }).pipe(
+              Effect.provideService(GitHubAppJwtSigner, jwtSigner),
+              Effect.mapError((cause) =>
+                upstreamError(
+                  500,
+                  `Failed to sign heb-release JWT: ${cause.message}`
+                )
               )
             );
-          }
-          yield* Ref.set(tokenRef, {
-            expiresAtMs: parsedExpiryMs,
-            token: issued.token,
-          });
-          return issued.token;
-        });
+            const request = HttpClientRequest.post(
+              `${baseUrl}/app/installations/${config.installationId}/access_tokens`
+            ).pipe(
+              HttpClientRequest.bearerToken(appJwt),
+              HttpClientRequest.setHeader(
+                "Accept",
+                "application/vnd.github+json"
+              ),
+              HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
+            );
+            const issued = yield* executeJsonRequest(
+              request,
+              InstallationTokenResponseSchema
+            );
+            const parsedExpiryMs = Date.parse(issued.expires_at);
+            if (!Number.isFinite(parsedExpiryMs)) {
+              return yield* Effect.fail(
+                upstreamError(
+                  502,
+                  `GitHub installation token returned invalid expires_at "${issued.expires_at}".`
+                )
+              );
+            }
+            yield* Ref.set(tokenRef, {
+              expiresAtMs: parsedExpiryMs,
+              token: issued.token,
+            });
+            return issued.token;
+          })
+        );
 
       function sendAuthorizedJson<A, I>(
         buildRequest: (
@@ -738,7 +753,7 @@ export function githubClientLayer(
               sendAuthorizedJson(
                 (token) =>
                   makePostRequest(
-                    `${baseUrl}/repos/${owner}/${name}/issues/${input.issueNumber}/comments`,
+                    `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${input.issueNumber}/comments`,
                     token,
                     { body: input.body }
                   ),
@@ -757,7 +772,7 @@ export function githubClientLayer(
               sendAuthorizedJson(
                 (token) =>
                   makePostRequest(
-                    `${baseUrl}/repos/${owner}/${name}/issues/${input.issueNumber}/labels`,
+                    `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${input.issueNumber}/labels`,
                     token,
                     { labels: [...input.labels] }
                   ),
@@ -849,11 +864,18 @@ export function githubClientLayer(
                 );
               }
               const data = responsePayload.data ?? {};
-              for (const alias of aliases) {
+              for (const [aliasIndex, alias] of aliases.entries()) {
                 const rawRepo = data[alias];
-                if (rawRepo !== undefined && rawRepo !== null) {
-                  results.push(mapRawRepository(rawRepo));
+                if (rawRepo === undefined || rawRepo === null) {
+                  const requestedSlug = chunk[aliasIndex]?.fullName ?? alias;
+                  return yield* Effect.fail(
+                    upstreamError(
+                      404,
+                      `GitHub returned no repository for "${requestedSlug}".`
+                    )
+                  );
                 }
+                results.push(mapRawRepository(rawRepo));
               }
             }
             return results;

@@ -6,12 +6,16 @@ import {
   sign,
 } from "node:crypto";
 
-import { Effect, Exit, Layer, Predicate, Schema } from "effect";
+import { Effect, Layer, Predicate, Result, Schema } from "effect";
+import { Base64Url } from "effect/encoding";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import type { HttpClientRequest } from "effect/http";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { NestorUpstreamErrorSchema } from "./contracts.ts";
+import {
+  NestorUpstreamErrorSchema,
+  NestorValidationErrorSchema,
+} from "./contracts.ts";
 import { mintGitHubAppJwt } from "./github-auth.ts";
 import {
   GitHubAppJwtSigner,
@@ -93,9 +97,36 @@ testEffect(
         privateKeyPem: pkcs1Pair.privateKey,
       }).pipe(Effect.provide(nodeJwtSignerLayer));
 
+      const jwtMinTtl = yield* mintGitHubAppJwt({
+        appId: "67890",
+        nowMillis: 1_700_000_000_000,
+        privateKeyPem: pkcs1Pair.privateKey,
+        ttlSeconds: 60,
+      }).pipe(Effect.provide(nodeJwtSignerLayer));
+
+      const claimsSchema = Schema.fromJsonString(
+        Schema.Struct({
+          exp: Schema.Int,
+          iat: Schema.Int,
+          iss: Schema.String,
+        })
+      );
+      const minTtlPayloadPart = jwtMinTtl.split(".")[1] ?? "";
+      const minTtlJsonResult = Base64Url.decodeString(minTtlPayloadPart);
+      assert.equal(Result.isSuccess(minTtlJsonResult), true);
+      if (Result.isSuccess(minTtlJsonResult)) {
+        const claims = yield* Schema.decodeUnknownEffect(claimsSchema)(
+          minTtlJsonResult.success
+        );
+        assert.equal(claims.iat, 1_699_999_940);
+        assert.equal(claims.exp, 1_700_000_060);
+        assert.equal(claims.exp - claims.iat, 120);
+      }
+
       for (const entry of [
         { jwt: jwtPkcs8, publicKey: pkcs8Pair.publicKey },
         { jwt: jwtPkcs1, publicKey: pkcs1Pair.publicKey },
+        { jwt: jwtMinTtl, publicKey: pkcs1Pair.publicKey },
       ]) {
         const parts = entry.jwt.split(".");
         assert.equal(parts.length, 3);
@@ -316,12 +347,22 @@ testEffect(
 
       yield* Effect.gen(function* () {
         const github = yield* GitHubClient;
-        const snapshots = yield* github.fetchRepoSnapshots([
-          "Hebilicious/gommage",
-          "Hebilicious/archived-old",
-        ]);
-        assert.equal(snapshots.length, 2);
-        const [activeRepo, archivedRepo] = snapshots;
+        const [firstBatch, secondBatch] = yield* Effect.all(
+          [
+            github.fetchRepoSnapshots([
+              "Hebilicious/gommage",
+              "Hebilicious/archived-old",
+            ]),
+            github.fetchRepoSnapshots([
+              "Hebilicious/gommage",
+              "Hebilicious/archived-old",
+            ]),
+          ],
+          { concurrency: "unbounded" }
+        );
+        assert.equal(firstBatch.length, 2);
+        assert.equal(secondBatch.length, 2);
+        const [activeRepo, archivedRepo] = firstBatch;
         assert.equal(activeRepo?.isArchived, false);
         assert.equal(activeRepo?.latestRelease, "v0.1.0");
         assert.equal(activeRepo?.pullRequests[0]?.headRefOid, "deadbeef1234");
@@ -399,6 +440,19 @@ testEffect(
                 )
               );
             }
+            if (request.url.endsWith("/comments")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response("API rate limit exceeded", { status: 403 })
+              );
+            }
+            const body = requestBodyText(request);
+            if (body.includes("NestorRepoBatch")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ data: { r0: null } }, { status: 200 })
+              );
+            }
             return HttpClientResponse.fromWeb(
               request,
               Response.json(
@@ -420,18 +474,54 @@ testEffect(
 
       yield* Effect.gen(function* () {
         const github = yield* GitHubClient;
-        const badRepoExit = yield* Effect.exit(
-          github.fetchRepoSnapshots(["invalid-slug"])
-        );
-        assert.ok(Exit.isFailure(badRepoExit));
+        for (const badRepo of [
+          "invalid-slug",
+          "Hebilicious/..",
+          "Hebilicious/repo?x=1",
+        ]) {
+          const validationError = yield* Effect.flip(
+            github.fetchRepoSnapshots([badRepo])
+          );
+          assert.equal(
+            Schema.is(NestorValidationErrorSchema)(validationError),
+            true
+          );
+        }
 
-        const graphQlExit = yield* Effect.exit(
+        const httpError = yield* Effect.flip(
+          github.addIssueComment({
+            body: "Test",
+            issueNumber: 1,
+            repo: "Hebilicious/gommage",
+          })
+        );
+        assert.equal(Schema.is(NestorUpstreamErrorSchema)(httpError), true);
+        if (Schema.is(NestorUpstreamErrorSchema)(httpError)) {
+          assert.equal(httpError.status, 403);
+          assert.equal(httpError.service, "github");
+        }
+
+        const missingRepoError = yield* Effect.flip(
+          github.fetchRepoSnapshots(["Hebilicious/missing-repo"])
+        );
+        assert.equal(
+          Schema.is(NestorUpstreamErrorSchema)(missingRepoError),
+          true
+        );
+        if (Schema.is(NestorUpstreamErrorSchema)(missingRepoError)) {
+          assert.equal(missingRepoError.status, 404);
+        }
+
+        const graphQlError = yield* Effect.flip(
           github.enablePullRequestAutoMerge({
             expectedHeadOid: "old-sha",
             pullRequestId: "PR_1",
           })
         );
-        assert.ok(Exit.isFailure(graphQlExit));
+        assert.equal(Schema.is(NestorUpstreamErrorSchema)(graphQlError), true);
+        if (Schema.is(NestorUpstreamErrorSchema)(graphQlError)) {
+          assert.equal(graphQlError.status, 422);
+        }
       }).pipe(Effect.provide(clientLayer));
     })
 );

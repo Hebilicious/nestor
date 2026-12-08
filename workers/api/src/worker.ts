@@ -41,7 +41,7 @@ export default Api.make(
     assets: {
       directory: PAGE_DIRECTORY,
       notFoundHandling: "single-page-application",
-      runWorkerFirst: ["/rpc", "/mcp"],
+      runWorkerFirst: true,
     },
     compatibility: { date: "2026-09-25" },
     dev: { port: Number(process.env.NESTOR_PORT ?? "1337") },
@@ -53,6 +53,11 @@ export default Api.make(
     const routes = yield* Effect.cached(
       Effect.promise(async () => await import("./routes.ts"))
     );
+    const edgeRuntime = yield* Effect.cached(
+      Effect.promise(async () => await import("@nestor/edge-runtime"))
+    );
+    const { createJwksCache } = yield* edgeRuntime;
+    const jwksCache = createJwksCache();
     return {
       fetch: Effect.gen(function* () {
         const request = yield* Cloudflare.Request;
@@ -62,6 +67,7 @@ export default Api.make(
           async () =>
             await serveRequest(request, assetsBinding(env), {
               auth: workerAuthConfigFromEnv(env),
+              authOptions: { jwksCache },
             })
         );
         return HttpServerResponse.fromWeb(response);

@@ -18,8 +18,21 @@ export interface WorkerAuthConfig {
   readonly bearerToken?: string;
 }
 
+export interface JwksCache {
+  readonly get: (
+    issuer: string,
+    nowEpochSeconds: number
+  ) => readonly JwkKeyEntry[] | null;
+  readonly set: (
+    issuer: string,
+    keys: readonly JwkKeyEntry[],
+    nowEpochSeconds: number
+  ) => void;
+}
+
 export interface AuthOptions {
   readonly fetchJwks?: (url: string) => Response | Promise<Response>;
+  readonly jwksCache?: JwksCache;
   readonly nowEpochSeconds?: () => number;
 }
 
@@ -35,6 +48,31 @@ export interface AuthFailure {
 }
 
 export type AuthOutcome = AuthSuccess | AuthFailure;
+
+interface CachedJwksEntry {
+  readonly expiresAtSeconds: number;
+  readonly keys: readonly JwkKeyEntry[];
+}
+
+export function createJwksCache(ttlSeconds = 300): JwksCache {
+  const entries = new Map<string, CachedJwksEntry>();
+  return {
+    get: (issuer, nowEpochSeconds) => {
+      const hit = entries.get(issuer);
+      if (hit === undefined || hit.expiresAtSeconds <= nowEpochSeconds) {
+        entries.delete(issuer);
+        return null;
+      }
+      return hit.keys;
+    },
+    set: (issuer, keys, nowEpochSeconds) => {
+      entries.set(issuer, {
+        expiresAtSeconds: nowEpochSeconds + ttlSeconds,
+        keys,
+      });
+    },
+  };
+}
 
 const JwtHeaderSchema = Schema.Struct({
   alg: Schema.String,
@@ -271,23 +309,51 @@ function buildRsaPublicJwk(entry: JwkKeyEntry): JsonWebKey {
   return jwk;
 }
 
-async function verifyAccessSignature(
-  parsed: ParsedAccessToken,
+function findRsaKey(
+  keys: readonly JwkKeyEntry[],
+  kid: string
+): JwkKeyEntry | undefined {
+  return keys.find((entry) => entry.kid === kid && entry.kty === "RSA");
+}
+
+async function resolveSigningKey(
+  kid: string,
   expectedIssuer: string,
+  nowSeconds: number,
   options: AuthOptions
-): Promise<boolean> {
+): Promise<JwkKeyEntry | null> {
+  const cached = options.jwksCache?.get(expectedIssuer, nowSeconds) ?? null;
+  if (cached !== null) {
+    const hit = findRsaKey(cached, kid);
+    if (hit !== undefined) {
+      return hit;
+    }
+  }
   const fetcher = options.fetchJwks ?? fetch;
   const jwksResponse = await fetcher(`${expectedIssuer}/cdn-cgi/access/certs`);
   if (!jwksResponse.ok) {
-    return false;
+    return null;
   }
   // BOUNDARY: Parse remote JWKS JSON via Schema before reading key entries.
   const jwksJson: unknown = await jwksResponse.json();
   const jwks = decodeJwksResponse(jwksJson);
-  const matchingKey = jwks.keys.find(
-    (entry) => entry.kid === parsed.kid && entry.kty === "RSA"
+  options.jwksCache?.set(expectedIssuer, jwks.keys, nowSeconds);
+  return findRsaKey(jwks.keys, kid) ?? null;
+}
+
+async function verifyAccessSignature(
+  parsed: ParsedAccessToken,
+  expectedIssuer: string,
+  nowSeconds: number,
+  options: AuthOptions
+): Promise<boolean> {
+  const matchingKey = await resolveSigningKey(
+    parsed.kid,
+    expectedIssuer,
+    nowSeconds,
+    options
   );
-  if (matchingKey === undefined) {
+  if (matchingKey === null) {
     return false;
   }
   const cryptoKey = await crypto.subtle.importKey(
@@ -334,6 +400,7 @@ async function verifyCloudflareAccessJwt(
     const verified = await verifyAccessSignature(
       parsed,
       expectedIssuer,
+      nowSeconds,
       options
     );
     if (!verified) {
