@@ -30,6 +30,12 @@ tasks:
       - "/packages/nestor/.reylo.yaml"
       - "/packages/nestor/reylo/schema.sql"
 
+  test:
+    description: "Run Worker routing and auth order tests."
+    command: "vp"
+    args: ["test", "run"]
+    inputs: ["src/**/*.ts", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]
+
   dev:
     description: "Run the Worker locally in workerd with alchemy dev."
     command: "alchemy"

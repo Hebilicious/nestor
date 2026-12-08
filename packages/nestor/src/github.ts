@@ -1,0 +1,886 @@
+import { Clock, Context, Effect, Layer, Ref, Schema, Semaphore } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import type {
+  NestorUpstreamError,
+  NestorValidationError,
+} from "./contracts.ts";
+import {
+  NestorUpstreamErrorSchema,
+  NestorValidationErrorSchema,
+} from "./contracts.ts";
+import { GitHubAppJwtSigner, mintGitHubAppJwt } from "./github-auth.ts";
+
+export {
+  GitHubAppJwtSigner,
+  encodeBase64Url,
+  mintGitHubAppJwt,
+  pemToPkcs8Der,
+} from "./github-auth.ts";
+export type { MintJwtOptions } from "./github-auth.ts";
+
+const DEFAULT_API_BASE_URL = "https://api.github.com";
+const GRAPHQL_BATCH_SIZE = 5;
+const TOKEN_REFRESH_BUFFER_MS = 60_000;
+
+export interface GitHubAppConfig {
+  readonly apiBaseUrl?: string;
+  readonly appId: string;
+  readonly installationId: string;
+  readonly privateKeyPem: string;
+}
+
+export interface GitHubIssueSummary {
+  readonly authorLogin: string | null;
+  readonly body: string;
+  readonly createdAt: string;
+  readonly labels: readonly string[];
+  readonly number: number;
+  readonly title: string;
+  readonly updatedAt: string;
+}
+
+export type GitHubChecksState =
+  | "EXPECTED"
+  | "ERROR"
+  | "FAILURE"
+  | "PENDING"
+  | "SUCCESS";
+
+export interface GitHubPullRequestSummary {
+  readonly additions: number;
+  readonly authorAssociation: string;
+  readonly authorLogin: string | null;
+  readonly autoMergeEnabled: boolean;
+  readonly baseRefName: string;
+  readonly body: string;
+  readonly changedFiles: number;
+  readonly checksState: GitHubChecksState | null;
+  readonly createdAt: string;
+  readonly deletions: number;
+  readonly files: readonly string[];
+  readonly hasUnresolvedReviewThreads: boolean;
+  readonly headRefName: string;
+  readonly headRefOid: string;
+  readonly id: string;
+  readonly isCrossRepository: boolean;
+  readonly isDraft: boolean;
+  readonly labels: readonly string[];
+  readonly mergeStateStatus: string;
+  readonly mergeable: string;
+  readonly number: number;
+  readonly title: string;
+  readonly updatedAt: string;
+}
+
+export interface GitHubRepoFilesSummary {
+  readonly agentsMdText: string | null;
+  readonly cargoTomlText: string | null;
+  readonly hasCodeRabbitConfig: boolean;
+  readonly hasSkillsDir: boolean;
+  readonly jsrJsonText: string | null;
+  readonly moonWorkspaceText: string | null;
+  readonly packageJsonText: string | null;
+  readonly pnpmWorkspaceText: string | null;
+  readonly pyprojectText: string | null;
+  readonly readmeText: string | null;
+  readonly releaseWorkflowText: string | null;
+  readonly renovateConfigText: string | null;
+}
+
+export interface GitHubRepoSnapshot {
+  readonly defaultBranch: string;
+  readonly files: GitHubRepoFilesSummary;
+  readonly isArchived: boolean;
+  readonly issues: readonly GitHubIssueSummary[];
+  readonly latestRelease: string | null;
+  readonly openIssuesCount: number;
+  readonly openPrsCount: number;
+  readonly pullRequests: readonly GitHubPullRequestSummary[];
+  readonly repo: string;
+  readonly stars: number;
+}
+
+export interface AddIssueCommentInput {
+  readonly body: string;
+  readonly issueNumber: number;
+  readonly repo: string;
+}
+
+export interface AddIssueCommentOutput {
+  readonly id: number;
+  readonly url: string;
+}
+
+export interface AddLabelsInput {
+  readonly issueNumber: number;
+  readonly labels: readonly string[];
+  readonly repo: string;
+}
+
+export interface EnableAutoMergeInput {
+  readonly expectedHeadOid: string;
+  readonly pullRequestId: string;
+}
+
+export interface EnableAutoMergeOutput {
+  readonly enabledAt: string | null;
+  readonly mergeMethod: string;
+  readonly number: number;
+  readonly pullRequestId: string;
+}
+
+interface CachedInstallationToken {
+  readonly expiresAtMs: number;
+  readonly token: string;
+}
+
+interface OwnerRepoSlug {
+  readonly fullName: string;
+  readonly name: string;
+  readonly owner: string;
+}
+
+const VALID_GITHUB_SEGMENT = /^[A-Za-z0-9_.-]+$/u;
+
+interface BatchGraphQlQuery {
+  readonly aliases: readonly string[];
+  readonly query: string;
+  readonly variables: Record<string, string>;
+}
+
+const InstallationTokenResponseSchema = Schema.Struct({
+  expires_at: Schema.String,
+  token: Schema.String,
+});
+
+const CommentResponseSchema = Schema.Struct({
+  html_url: Schema.String,
+  id: Schema.Int,
+});
+
+const LabelsResponseSchema = Schema.Array(
+  Schema.Struct({
+    name: Schema.String,
+  })
+);
+
+const ChecksStateSchema = Schema.Literals([
+  "EXPECTED",
+  "ERROR",
+  "FAILURE",
+  "PENDING",
+  "SUCCESS",
+]);
+
+const GraphQlErrorEntrySchema = Schema.Struct({
+  message: Schema.String,
+});
+
+const BlobObjectSchema = Schema.Struct({
+  text: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const TreeObjectSchema = Schema.Struct({
+  entries: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+      })
+    )
+  ),
+});
+
+const LabelConnectionSchema = Schema.Struct({
+  nodes: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+    })
+  ),
+});
+
+const RawIssueSchema = Schema.Struct({
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  body: Schema.String,
+  createdAt: Schema.String,
+  labels: LabelConnectionSchema,
+  number: Schema.Int,
+  title: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const RawPullRequestSchema = Schema.Struct({
+  additions: Schema.Int,
+  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  authorAssociation: Schema.String,
+  autoMergeRequest: Schema.NullOr(
+    Schema.Struct({
+      mergeMethod: Schema.String,
+    })
+  ),
+  baseRefName: Schema.String,
+  body: Schema.String,
+  changedFiles: Schema.Int,
+  commits: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        commit: Schema.Struct({
+          statusCheckRollup: Schema.NullOr(
+            Schema.Struct({
+              state: ChecksStateSchema,
+            })
+          ),
+        }),
+      })
+    ),
+  }),
+  createdAt: Schema.String,
+  deletions: Schema.Int,
+  files: Schema.NullOr(
+    Schema.Struct({
+      nodes: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+        })
+      ),
+    })
+  ),
+  headRefName: Schema.String,
+  headRefOid: Schema.String,
+  id: Schema.String,
+  isCrossRepository: Schema.Boolean,
+  isDraft: Schema.Boolean,
+  labels: LabelConnectionSchema,
+  mergeStateStatus: Schema.String,
+  mergeable: Schema.String,
+  number: Schema.Int,
+  reviewThreads: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        isResolved: Schema.Boolean,
+      })
+    ),
+  }),
+  title: Schema.String,
+  updatedAt: Schema.String,
+});
+
+const RawRepositorySchema = Schema.Struct({
+  agentsMd: Schema.NullOr(BlobObjectSchema),
+  cargoToml: Schema.NullOr(BlobObjectSchema),
+  coderabbitHiddenYaml: Schema.NullOr(BlobObjectSchema),
+  coderabbitYaml: Schema.NullOr(BlobObjectSchema),
+  defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String })),
+  isArchived: Schema.Boolean,
+  issues: Schema.Struct({
+    nodes: Schema.Array(RawIssueSchema),
+    totalCount: Schema.Int,
+  }),
+  jsrJson: Schema.NullOr(BlobObjectSchema),
+  latestRelease: Schema.NullOr(Schema.Struct({ tagName: Schema.String })),
+  moonYml: Schema.NullOr(BlobObjectSchema),
+  nameWithOwner: Schema.String,
+  packageJson: Schema.NullOr(BlobObjectSchema),
+  pnpmWorkspace: Schema.NullOr(BlobObjectSchema),
+  pullRequests: Schema.Struct({
+    nodes: Schema.Array(RawPullRequestSchema),
+    totalCount: Schema.Int,
+  }),
+  pyprojectToml: Schema.NullOr(BlobObjectSchema),
+  readmeMd: Schema.NullOr(BlobObjectSchema),
+  releaseYml: Schema.NullOr(BlobObjectSchema),
+  renovateHiddenJson: Schema.NullOr(BlobObjectSchema),
+  renovateJson: Schema.NullOr(BlobObjectSchema),
+  skillsDir: Schema.NullOr(TreeObjectSchema),
+  stargazerCount: Schema.Int,
+});
+
+const RawBatchResponseSchema = Schema.Struct({
+  data: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.NullOr(RawRepositorySchema))
+  ),
+  errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
+});
+
+const EnableAutoMergeResponseSchema = Schema.Struct({
+  data: Schema.optionalKey(
+    Schema.Struct({
+      enablePullRequestAutoMerge: Schema.NullOr(
+        Schema.Struct({
+          pullRequest: Schema.Struct({
+            autoMergeRequest: Schema.NullOr(
+              Schema.Struct({
+                enabledAt: Schema.NullOr(Schema.String),
+                mergeMethod: Schema.String,
+              })
+            ),
+            id: Schema.String,
+            number: Schema.Int,
+          }),
+        })
+      ),
+    })
+  ),
+  errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
+});
+
+const REPO_SNAPSHOT_FRAGMENT = `
+  fragment NestorRepoFields on Repository {
+    nameWithOwner
+    isArchived
+    stargazerCount
+    defaultBranchRef { name }
+    latestRelease { tagName }
+    issues(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      totalCount
+      nodes {
+        number
+        title
+        body
+        createdAt
+        updatedAt
+        author { login }
+        labels(first: 15) { nodes { name } }
+      }
+    }
+    pullRequests(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      totalCount
+      nodes {
+        id
+        number
+        title
+        body
+        headRefOid
+        headRefName
+        baseRefName
+        isDraft
+        isCrossRepository
+        author { login }
+        authorAssociation
+        mergeable
+        mergeStateStatus
+        autoMergeRequest { mergeMethod }
+        additions
+        deletions
+        changedFiles
+        files(first: 40) { nodes { path } }
+        labels(first: 15) { nodes { name } }
+        reviewThreads(first: 30) { nodes { isResolved } }
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup { state }
+            }
+          }
+        }
+        createdAt
+        updatedAt
+      }
+    }
+    packageJson: object(expression: "HEAD:package.json") { ... on Blob { text } }
+    pnpmWorkspace: object(expression: "HEAD:pnpm-workspace.yaml") { ... on Blob { text } }
+    cargoToml: object(expression: "HEAD:Cargo.toml") { ... on Blob { text } }
+    pyprojectToml: object(expression: "HEAD:pyproject.toml") { ... on Blob { text } }
+    jsrJson: object(expression: "HEAD:jsr.json") { ... on Blob { text } }
+    moonYml: object(expression: "HEAD:.moon/workspace.yml") { ... on Blob { text } }
+    renovateJson: object(expression: "HEAD:renovate.json") { ... on Blob { text } }
+    renovateHiddenJson: object(expression: "HEAD:.github/renovate.json") { ... on Blob { text } }
+    coderabbitYaml: object(expression: "HEAD:coderabbit.yaml") { ... on Blob { text } }
+    coderabbitHiddenYaml: object(expression: "HEAD:.coderabbit.yaml") { ... on Blob { text } }
+    releaseYml: object(expression: "HEAD:.github/workflows/release.yml") { ... on Blob { text } }
+    readmeMd: object(expression: "HEAD:README.md") { ... on Blob { text } }
+    agentsMd: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
+    skillsDir: object(expression: "HEAD:.agents/skills") { ... on Tree { entries { name } } }
+  }
+`;
+
+const ENABLE_AUTO_MERGE_MUTATION = `
+  mutation NestorEnableAutoMerge(
+    $pullRequestId: ID!
+    $expectedHeadOid: GitOID!
+    $mergeMethod: PullRequestMergeMethod!
+  ) {
+    enablePullRequestAutoMerge(
+      input: {
+        expectedHeadOid: $expectedHeadOid
+        mergeMethod: $mergeMethod
+        pullRequestId: $pullRequestId
+      }
+    ) {
+      pullRequest {
+        id
+        number
+        autoMergeRequest {
+          enabledAt
+          mergeMethod
+        }
+      }
+    }
+  }
+`;
+
+function upstreamError(status: number, message: string): NestorUpstreamError {
+  return NestorUpstreamErrorSchema.make({
+    message,
+    service: "github",
+    status,
+  });
+}
+
+function isValidSlugSegment(segment: string): boolean {
+  return (
+    segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
+    VALID_GITHUB_SEGMENT.test(segment)
+  );
+}
+
+function splitOwnerRepo(
+  repo: string
+): Effect.Effect<OwnerRepoSlug, NestorValidationError> {
+  const parts = repo.split("/");
+  const [owner, name] = parts;
+  if (
+    parts.length !== 2 ||
+    owner === undefined ||
+    name === undefined ||
+    !isValidSlugSegment(owner) ||
+    !isValidSlugSegment(name)
+  ) {
+    return Effect.fail(
+      NestorValidationErrorSchema.make({
+        message: `Expected valid GitHub repository in "owner/name" format, got "${repo}".`,
+      })
+    );
+  }
+  return Effect.succeed({ fullName: repo, name, owner });
+}
+
+function buildBatchQuery(repos: readonly OwnerRepoSlug[]): BatchGraphQlQuery {
+  const variableDecls: string[] = [];
+  const fields: string[] = [];
+  const aliases: string[] = [];
+  const variables: Record<string, string> = {};
+
+  for (const [index, entry] of repos.entries()) {
+    const alias = `r${index}`;
+    const ownerVar = `owner${index}`;
+    const nameVar = `name${index}`;
+    aliases.push(alias);
+    variableDecls.push(`$${ownerVar}: String!`, `$${nameVar}: String!`);
+    fields.push(
+      `${alias}: repository(owner: $${ownerVar}, name: $${nameVar}) { ...NestorRepoFields }`
+    );
+    variables[ownerVar] = entry.owner;
+    variables[nameVar] = entry.name;
+  }
+
+  return {
+    aliases,
+    query: `query NestorRepoBatch(${variableDecls.join(", ")}) {\n  ${fields.join("\n  ")}\n}\n${REPO_SNAPSHOT_FRAGMENT}`,
+    variables,
+  };
+}
+
+function blobText(blob: typeof BlobObjectSchema.Type | null): string | null {
+  return blob?.text ?? null;
+}
+
+function extractFilesSummary(
+  raw: typeof RawRepositorySchema.Type
+): GitHubRepoFilesSummary {
+  const renovatePrimary = blobText(raw.renovateJson);
+  const renovateFallback = blobText(raw.renovateHiddenJson);
+  const skillsEntries = raw.skillsDir?.entries;
+  return {
+    agentsMdText: blobText(raw.agentsMd),
+    cargoTomlText: blobText(raw.cargoToml),
+    hasCodeRabbitConfig:
+      raw.coderabbitYaml !== null || raw.coderabbitHiddenYaml !== null,
+    hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
+    jsrJsonText: blobText(raw.jsrJson),
+    moonWorkspaceText: blobText(raw.moonYml),
+    packageJsonText: blobText(raw.packageJson),
+    pnpmWorkspaceText: blobText(raw.pnpmWorkspace),
+    pyprojectText: blobText(raw.pyprojectToml),
+    readmeText: blobText(raw.readmeMd),
+    releaseWorkflowText: blobText(raw.releaseYml),
+    renovateConfigText: renovatePrimary ?? renovateFallback,
+  };
+}
+
+function mapRawIssue(issue: typeof RawIssueSchema.Type): GitHubIssueSummary {
+  return {
+    authorLogin: issue.author?.login ?? null,
+    body: issue.body,
+    createdAt: issue.createdAt,
+    labels: issue.labels.nodes.map((label) => label.name),
+    number: issue.number,
+    title: issue.title,
+    updatedAt: issue.updatedAt,
+  };
+}
+
+function mapRawPullRequest(
+  pr: typeof RawPullRequestSchema.Type
+): GitHubPullRequestSummary {
+  const checksState =
+    pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null;
+  return {
+    additions: pr.additions,
+    authorAssociation: pr.authorAssociation,
+    authorLogin: pr.author?.login ?? null,
+    autoMergeEnabled: pr.autoMergeRequest !== null,
+    baseRefName: pr.baseRefName,
+    body: pr.body,
+    changedFiles: pr.changedFiles,
+    checksState,
+    createdAt: pr.createdAt,
+    deletions: pr.deletions,
+    files: pr.files?.nodes.map((file) => file.path) ?? [],
+    hasUnresolvedReviewThreads: pr.reviewThreads.nodes.some(
+      (thread) => !thread.isResolved
+    ),
+    headRefName: pr.headRefName,
+    headRefOid: pr.headRefOid,
+    id: pr.id,
+    isCrossRepository: pr.isCrossRepository,
+    isDraft: pr.isDraft,
+    labels: pr.labels.nodes.map((label) => label.name),
+    mergeStateStatus: pr.mergeStateStatus,
+    mergeable: pr.mergeable,
+    number: pr.number,
+    title: pr.title,
+    updatedAt: pr.updatedAt,
+  };
+}
+
+function mapRawRepository(
+  raw: typeof RawRepositorySchema.Type
+): GitHubRepoSnapshot {
+  return {
+    defaultBranch: raw.defaultBranchRef?.name ?? "main",
+    files: extractFilesSummary(raw),
+    isArchived: raw.isArchived,
+    issues: raw.issues.nodes.map(mapRawIssue),
+    latestRelease: raw.latestRelease?.tagName ?? null,
+    openIssuesCount: raw.issues.totalCount,
+    openPrsCount: raw.pullRequests.totalCount,
+    pullRequests: raw.pullRequests.nodes.map(mapRawPullRequest),
+    repo: raw.nameWithOwner,
+    stars: raw.stargazerCount,
+  };
+}
+
+function makePostRequest(
+  url: string,
+  token: string,
+  body: Record<string, Schema.Json>
+): Effect.Effect<HttpClientRequest.HttpClientRequest, NestorUpstreamError> {
+  return HttpClientRequest.post(url).pipe(
+    HttpClientRequest.bearerToken(token),
+    HttpClientRequest.setHeader("Accept", "application/vnd.github+json"),
+    HttpClientRequest.setHeader("User-Agent", "nestor-control-plane"),
+    HttpClientRequest.bodyJson(body),
+    Effect.mapError((cause) =>
+      upstreamError(400, `Failed to encode GitHub JSON body: ${cause.message}`)
+    )
+  );
+}
+
+/** GitHub App client service for batched GraphQL reads and release/PR writes. */
+export class GitHubClient extends Context.Service<
+  GitHubClient,
+  {
+    readonly addIssueComment: (
+      input: AddIssueCommentInput
+    ) => Effect.Effect<
+      AddIssueCommentOutput,
+      NestorUpstreamError | NestorValidationError
+    >;
+    readonly addLabels: (
+      input: AddLabelsInput
+    ) => Effect.Effect<
+      readonly string[],
+      NestorUpstreamError | NestorValidationError
+    >;
+    readonly enablePullRequestAutoMerge: (
+      input: EnableAutoMergeInput
+    ) => Effect.Effect<EnableAutoMergeOutput, NestorUpstreamError>;
+    readonly fetchRepoSnapshots: (
+      repos: readonly string[]
+    ) => Effect.Effect<
+      readonly GitHubRepoSnapshot[],
+      NestorUpstreamError | NestorValidationError
+    >;
+  }
+>()("nestor/GitHubClient") {}
+
+/** Build a live or test-client-backed GitHubClient Effect layer. */
+export function githubClientLayer(
+  config: GitHubAppConfig
+): Layer.Layer<
+  GitHubClient,
+  never,
+  HttpClient.HttpClient | GitHubAppJwtSigner
+> {
+  const baseUrl = (config.apiBaseUrl ?? DEFAULT_API_BASE_URL).replace(
+    /\/+$/u,
+    ""
+  );
+
+  return Layer.effect(
+    GitHubClient,
+    Effect.gen(function* () {
+      const http = yield* HttpClient.HttpClient;
+      const jwtSigner = yield* GitHubAppJwtSigner;
+      const tokenRef = yield* Ref.make<CachedInstallationToken | null>(null);
+      const tokenSemaphore = yield* Semaphore.make(1);
+
+      function executeJsonRequest<A, I>(
+        request: HttpClientRequest.HttpClientRequest,
+        schema: Schema.Codec<A, I>
+      ): Effect.Effect<A, NestorUpstreamError> {
+        return http.execute(request).pipe(
+          Effect.mapError((cause) =>
+            upstreamError(
+              502,
+              `GitHub request transport failed: ${cause.message}`
+            )
+          ),
+          Effect.flatMap((response) => {
+            if (response.status < 200 || response.status >= 300) {
+              return response.text.pipe(
+                Effect.orElseSucceed(() => ""),
+                Effect.flatMap((bodyText) =>
+                  Effect.fail(
+                    upstreamError(
+                      response.status,
+                      `GitHub returned HTTP ${response.status}: ${bodyText}`
+                    )
+                  )
+                )
+              );
+            }
+            // BOUNDARY: Decode GitHub HTTP JSON response with Effect Schema.
+            return HttpClientResponse.schemaBodyJson(schema)(response).pipe(
+              Effect.mapError((cause) =>
+                upstreamError(
+                  502,
+                  `GitHub returned unexpected response payload: ${cause.message}`
+                )
+              )
+            );
+          })
+        );
+      }
+
+      const getInstallationToken: Effect.Effect<string, NestorUpstreamError> =
+        tokenSemaphore.withPermits(1)(
+          Effect.gen(function* () {
+            const nowMs = yield* Clock.currentTimeMillis;
+            const cached = yield* Ref.get(tokenRef);
+            if (
+              cached !== null &&
+              cached.expiresAtMs - nowMs > TOKEN_REFRESH_BUFFER_MS
+            ) {
+              return cached.token;
+            }
+            const appJwt = yield* mintGitHubAppJwt({
+              appId: config.appId,
+              nowMillis: nowMs,
+              privateKeyPem: config.privateKeyPem,
+            }).pipe(
+              Effect.provideService(GitHubAppJwtSigner, jwtSigner),
+              Effect.mapError((cause) =>
+                upstreamError(
+                  500,
+                  `Failed to sign heb-release JWT: ${cause.message}`
+                )
+              )
+            );
+            const request = HttpClientRequest.post(
+              `${baseUrl}/app/installations/${config.installationId}/access_tokens`
+            ).pipe(
+              HttpClientRequest.bearerToken(appJwt),
+              HttpClientRequest.setHeader(
+                "Accept",
+                "application/vnd.github+json"
+              ),
+              HttpClientRequest.setHeader("User-Agent", "nestor-control-plane")
+            );
+            const issued = yield* executeJsonRequest(
+              request,
+              InstallationTokenResponseSchema
+            );
+            const parsedExpiryMs = Date.parse(issued.expires_at);
+            if (!Number.isFinite(parsedExpiryMs)) {
+              return yield* Effect.fail(
+                upstreamError(
+                  502,
+                  `GitHub installation token returned invalid expires_at "${issued.expires_at}".`
+                )
+              );
+            }
+            yield* Ref.set(tokenRef, {
+              expiresAtMs: parsedExpiryMs,
+              token: issued.token,
+            });
+            return issued.token;
+          })
+        );
+
+      function sendAuthorizedJson<A, I>(
+        buildRequest: (
+          token: string
+        ) => Effect.Effect<
+          HttpClientRequest.HttpClientRequest,
+          NestorUpstreamError
+        >,
+        schema: Schema.Codec<A, I>
+      ): Effect.Effect<A, NestorUpstreamError> {
+        return getInstallationToken.pipe(
+          Effect.flatMap(buildRequest),
+          Effect.flatMap((request) => executeJsonRequest(request, schema))
+        );
+      }
+
+      return GitHubClient.of({
+        addIssueComment: (input) =>
+          splitOwnerRepo(input.repo).pipe(
+            Effect.flatMap(({ name, owner }) =>
+              sendAuthorizedJson(
+                (token) =>
+                  makePostRequest(
+                    `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${input.issueNumber}/comments`,
+                    token,
+                    { body: input.body }
+                  ),
+                CommentResponseSchema
+              )
+            ),
+            Effect.map((comment) => ({
+              id: comment.id,
+              url: comment.html_url,
+            }))
+          ),
+
+        addLabels: (input) =>
+          splitOwnerRepo(input.repo).pipe(
+            Effect.flatMap(({ name, owner }) =>
+              sendAuthorizedJson(
+                (token) =>
+                  makePostRequest(
+                    `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/issues/${input.issueNumber}/labels`,
+                    token,
+                    { labels: [...input.labels] }
+                  ),
+                LabelsResponseSchema
+              )
+            ),
+            Effect.map((labels) => labels.map((entry) => entry.name))
+          ),
+
+        enablePullRequestAutoMerge: (input) =>
+          sendAuthorizedJson(
+            (token) =>
+              makePostRequest(`${baseUrl}/graphql`, token, {
+                query: ENABLE_AUTO_MERGE_MUTATION,
+                variables: {
+                  expectedHeadOid: input.expectedHeadOid,
+                  mergeMethod: "SQUASH",
+                  pullRequestId: input.pullRequestId,
+                },
+              }),
+            EnableAutoMergeResponseSchema
+          ).pipe(
+            Effect.flatMap((payload) => {
+              if (payload.errors !== undefined && payload.errors.length > 0) {
+                return Effect.fail(
+                  upstreamError(
+                    422,
+                    payload.errors.map((entry) => entry.message).join("; ")
+                  )
+                );
+              }
+              const pr = payload.data?.enablePullRequestAutoMerge?.pullRequest;
+              if (pr === undefined) {
+                return Effect.fail(
+                  upstreamError(
+                    502,
+                    "GitHub enablePullRequestAutoMerge returned no pullRequest payload."
+                  )
+                );
+              }
+              return Effect.succeed({
+                enabledAt: pr.autoMergeRequest?.enabledAt ?? null,
+                mergeMethod: pr.autoMergeRequest?.mergeMethod ?? "SQUASH",
+                number: pr.number,
+                pullRequestId: pr.id,
+              });
+            })
+          ),
+
+        fetchRepoSnapshots: (repos) =>
+          Effect.gen(function* () {
+            if (repos.length === 0) {
+              return [];
+            }
+            const parsedRepos: OwnerRepoSlug[] = [];
+            for (const repo of repos) {
+              parsedRepos.push(yield* splitOwnerRepo(repo));
+            }
+            const results: GitHubRepoSnapshot[] = [];
+            for (
+              let start = 0;
+              start < parsedRepos.length;
+              start += GRAPHQL_BATCH_SIZE
+            ) {
+              const chunk = parsedRepos.slice(
+                start,
+                start + GRAPHQL_BATCH_SIZE
+              );
+              const { aliases, query, variables } = buildBatchQuery(chunk);
+              const responsePayload = yield* sendAuthorizedJson(
+                (token) =>
+                  makePostRequest(`${baseUrl}/graphql`, token, {
+                    query,
+                    variables,
+                  }),
+                RawBatchResponseSchema
+              );
+              if (
+                responsePayload.errors !== undefined &&
+                responsePayload.errors.length > 0
+              ) {
+                return yield* Effect.fail(
+                  upstreamError(
+                    502,
+                    responsePayload.errors
+                      .map((entry) => entry.message)
+                      .join("; ")
+                  )
+                );
+              }
+              const data = responsePayload.data ?? {};
+              for (const [aliasIndex, alias] of aliases.entries()) {
+                const rawRepo = data[alias];
+                if (rawRepo === undefined || rawRepo === null) {
+                  const requestedSlug = chunk[aliasIndex]?.fullName ?? alias;
+                  return yield* Effect.fail(
+                    upstreamError(
+                      404,
+                      `GitHub returned no repository for "${requestedSlug}".`
+                    )
+                  );
+                }
+                results.push(mapRawRepository(rawRepo));
+              }
+            }
+            return results;
+          }),
+      });
+    })
+  );
+}
