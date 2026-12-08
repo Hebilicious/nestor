@@ -1,11 +1,8 @@
-import { Clock, Context, DateTime, Effect, Schema } from "effect";
+import { Context, Effect, Schema } from "effect";
 import type { Layer } from "effect";
 
 import type {
-  AgentLedgerRecord,
   AutomergeMode,
-  JobKind,
-  NestorStorageError,
   NestorUpstreamError,
   NestorValidationError,
 } from "./contracts.ts";
@@ -13,8 +10,6 @@ import {
   AutomergeModeSchema,
   NestorValidationErrorSchema,
 } from "./contracts.ts";
-import { NestorStore } from "./store.ts";
-import type { SyncStoreTx } from "./store.ts";
 
 export const PrRiskSchema = Schema.Literals(["low", "medium", "high"]);
 export type PrRisk = typeof PrRiskSchema.Type;
@@ -159,6 +154,7 @@ export function parseClassifierConfig(
 
 export interface PrClassificationInput {
   readonly author: string;
+  readonly body: string;
   readonly changedFiles: readonly string[];
   readonly diffLines: number;
   readonly diffSummary: string;
@@ -168,7 +164,6 @@ export interface PrClassificationInput {
   readonly number: number;
   readonly repo: string;
   readonly title: string;
-  readonly body: string;
 }
 
 export interface IssueTriageInput {
@@ -193,6 +188,12 @@ export interface DocsImpactInput {
 export class DecisionClassifier extends Context.Service<
   DecisionClassifier,
   {
+    readonly classifyDocsImpact: (
+      input: DocsImpactInput
+    ) => Effect.Effect<
+      DocsImpactClassification,
+      NestorUpstreamError | NestorValidationError
+    >;
     readonly classifyPr: (
       input: PrClassificationInput
     ) => Effect.Effect<
@@ -205,12 +206,6 @@ export class DecisionClassifier extends Context.Service<
       IssueTriageClassification,
       NestorUpstreamError | NestorValidationError
     >;
-    readonly classifyDocsImpact: (
-      input: DocsImpactInput
-    ) => Effect.Effect<
-      DocsImpactClassification,
-      NestorUpstreamError | NestorValidationError
-    >;
   }
 >()("nestor/DecisionClassifier") {}
 
@@ -220,14 +215,23 @@ export interface AutomergeGateOutcome {
   readonly shouldEnableAutoMerge: boolean;
 }
 
+export interface EvaluateAutomergeGateOptions {
+  readonly diffLines?: number;
+}
+
 /**
- * Evaluate shadow vs live gating for a classified PR.
+ * Evaluate shadow vs live gating for a classified PR, enforcing `maxLoc`, red flags,
+ * breaking changes, risk, and calibrated confidence thresholds.
  * In `shadow` mode, logs the candidate decision while strictly returning `shouldEnableAutoMerge: false`.
  */
 export function evaluateAutomergeGate(
   classification: PrAutomergeClassification,
-  config: AutomergeConfig
+  config: AutomergeConfig,
+  options: EvaluateAutomergeGateOptions = {}
 ): AutomergeGateOutcome {
+  const exceedsLocLimit =
+    options.diffLines !== undefined && options.diffLines > config.maxLoc;
+
   let shadowDecision: AutomergeDecision = "needs_review";
   if (
     classification.hasRedFlags ||
@@ -237,6 +241,7 @@ export function evaluateAutomergeGate(
   ) {
     shadowDecision = "block";
   } else if (
+    !exceedsLocLimit &&
     classification.decision === "automerge" &&
     classification.confidence >= config.minConfidence
   ) {
@@ -253,7 +258,7 @@ export function evaluateAutomergeGate(
 
 export function toClassifierJson(
   classification: PrAutomergeClassification,
-  gate?: AutomergeGateOutcome
+  gate: AutomergeGateOutcome
 ): Schema.JsonObject {
   return {
     breakingChange: classification.breakingChange,
@@ -261,13 +266,13 @@ export function toClassifierJson(
     confidence: classification.confidence,
     decision: classification.decision,
     docsImpact: classification.docsImpact,
-    gateMode: gate?.mode ?? "shadow",
+    gateMode: gate.mode,
     hasRedFlags: classification.hasRedFlags,
     modelUsed: classification.modelUsed,
     provider: classification.provider,
     risk: classification.risk,
-    shadowDecision: gate?.shadowDecision ?? classification.decision,
-    shouldEnableAutoMerge: gate?.shouldEnableAutoMerge ?? false,
+    shadowDecision: gate.shadowDecision,
+    shouldEnableAutoMerge: gate.shouldEnableAutoMerge,
   };
 }
 
@@ -308,91 +313,6 @@ export function decodeDocsImpactEffect(
       })
     )
   );
-}
-
-export interface RecordedPrClassification {
-  readonly gate: AutomergeGateOutcome;
-  readonly record: AgentLedgerRecord;
-}
-
-export interface RecordPrClassificationInput {
-  readonly classification: PrAutomergeClassification;
-  readonly headSha: string;
-  readonly id: string;
-  readonly idempotencyKey: string;
-  readonly kind: JobKind;
-  readonly refNumber: number;
-  readonly repo: string;
-  readonly statusWhenShadowOrBlocked?: AgentLedgerRecord["status"];
-  readonly summary: string | null;
-}
-
-export function recordPrClassificationSync(params: {
-  readonly automergeConfig: AutomergeConfig;
-  readonly input: RecordPrClassificationInput;
-  readonly nowIso: string;
-  readonly tx: SyncStoreTx;
-}): RecordedPrClassification {
-  const gate = evaluateAutomergeGate(
-    params.input.classification,
-    params.automergeConfig
-  );
-  const status = gate.shouldEnableAutoMerge
-    ? "automerged"
-    : (params.input.statusWhenShadowOrBlocked ?? "needs_review");
-
-  const record = params.tx.upsertLedgerObservation({
-    attempts: 0,
-    claimToken: null,
-    claimedUntil: null,
-    classifierJson: toClassifierJson(params.input.classification, gate),
-    createdAt: params.nowIso,
-    digestSeenAt: null,
-    headSha: params.input.headSha,
-    id: params.input.id,
-    idempotencyKey: params.input.idempotencyKey,
-    implFamily: null,
-    implModel: null,
-    kind: params.input.kind,
-    orchestrator: null,
-    orchestratorRef: null,
-    refNumber: params.input.refNumber,
-    repo: params.input.repo,
-    reviewFamily: null,
-    reviewModel: null,
-    round: 1,
-    shadowDecision: gate.shadowDecision,
-    status,
-    summary: params.input.summary,
-    updatedAt: params.nowIso,
-  });
-
-  return { gate, record };
-}
-
-/**
- * Persist a PR classification verdict (`shadow_decision` and `classifier_json`) into `agent_ledger`,
- * respecting `runtime_config['automerge']` (`shadow` vs `live`).
- */
-export function recordPrClassification(
-  input: RecordPrClassificationInput
-): Effect.Effect<RecordedPrClassification, NestorStorageError, NestorStore> {
-  return Effect.gen(function* () {
-    const store = yield* NestorStore;
-    const nowMs = yield* Clock.currentTimeMillis;
-    const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
-
-    return yield* store.withSyncTx((tx) => {
-      const configEntry = tx.getRuntimeConfig("automerge");
-      const automergeConfig = parseAutomergeConfig(configEntry?.value ?? null);
-      return recordPrClassificationSync({
-        automergeConfig,
-        input,
-        nowIso,
-        tx,
-      });
-    });
-  });
 }
 
 /** Route dynamically between configured backends while preserving a single Effect service. */

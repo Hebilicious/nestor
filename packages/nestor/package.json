@@ -10,6 +10,8 @@
     "./classifier": "./src/classifier.ts",
     "./classifier-clef": "./src/classifier-clef.ts",
     "./classifier-jev": "./src/classifier-jev.ts",
+    "./classifier-ledger": "./src/classifier-ledger.ts",
+    "./classifier-questions": "./src/classifier-questions.ts",
     "./contracts": "./src/contracts.ts",
     "./github": "./src/github.ts",
     "./queue": "./src/queue.ts",

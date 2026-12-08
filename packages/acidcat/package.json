@@ -9,6 +9,7 @@
     "./catalog": "./src/catalog.ts",
     "./nestor": "./src/nestor.ts",
     "./nestor-classifier": "./src/nestor-classifier.ts",
+    "./nestor-classifier-ledger": "./src/nestor-classifier-ledger.ts",
     "./nestor-github": "./src/nestor-github.ts",
     "./nestor-queue": "./src/nestor-queue.ts",
     "./nestor-store": "./src/nestor-store.ts"

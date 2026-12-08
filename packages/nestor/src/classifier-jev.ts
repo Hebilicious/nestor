@@ -1,18 +1,16 @@
 import { Context, Effect, Layer } from "effect";
 import type { Schema } from "effect";
 
-import type { ClefQuestion } from "./classifier-clef.ts";
 import {
   DOCS_IMPACT_QUESTIONS,
   ISSUE_TRIAGE_QUESTIONS,
   PR_CLASSIFICATION_QUESTIONS,
-} from "./classifier-clef.ts";
-import type {
-  ClassifierConfig,
-  DocsImpactInput,
-  IssueTriageInput,
-  PrClassificationInput,
-} from "./classifier.ts";
+  buildDocsState,
+  buildIssueState,
+  buildPrState,
+} from "./classifier-questions.ts";
+import type { ClefQuestion } from "./classifier-questions.ts";
+import type { ClassifierConfig } from "./classifier.ts";
 import {
   DEFAULT_CLASSIFIER_CONFIG,
   DecisionClassifier,
@@ -37,44 +35,6 @@ export class JevTransport extends Context.Service<
     ) => Effect.Effect<Schema.JsonObject, NestorUpstreamError>;
   }
 >()("nestor/JevTransport") {}
-
-function prState(input: PrClassificationInput): Schema.JsonObject {
-  return {
-    author: input.author,
-    body: input.body,
-    changedFiles: [...input.changedFiles],
-    diffLines: input.diffLines,
-    diffSummary: input.diffSummary,
-    isExternalContributor: input.isExternalContributor,
-    isRenovate: input.isRenovate,
-    labels: [...input.labels],
-    number: input.number,
-    repo: input.repo,
-    title: input.title,
-  };
-}
-
-function issueState(input: IssueTriageInput): Schema.JsonObject {
-  return {
-    author: input.author,
-    body: input.body,
-    isExternalAuthor: input.isExternalAuthor,
-    labels: [...input.labels],
-    number: input.number,
-    repo: input.repo,
-    title: input.title,
-  };
-}
-
-function docsState(input: DocsImpactInput): Schema.JsonObject {
-  return {
-    changedFiles: [...input.changedFiles],
-    commitMessage: input.commitMessage,
-    mergedPrNumber: input.mergedPrNumber,
-    prTitle: input.prTitle,
-    repo: input.repo,
-  };
-}
 
 function withJevMetadata(
   raw: Schema.JsonObject,
@@ -102,7 +62,7 @@ export function jevClassifierLayer(
             const raw = yield* transport.evaluate({
               model: config.jevModel,
               schema: DOCS_IMPACT_QUESTIONS,
-              state: docsState(input),
+              state: buildDocsState(input),
             });
             return yield* decodeDocsImpactEffect(
               withJevMetadata(raw, config.jevModel)
@@ -113,7 +73,7 @@ export function jevClassifierLayer(
             const raw = yield* transport.evaluate({
               model: config.jevModel,
               schema: PR_CLASSIFICATION_QUESTIONS,
-              state: prState(input),
+              state: buildPrState(input),
             });
             return yield* decodePrClassificationEffect(
               withJevMetadata(raw, config.jevModel)
@@ -124,7 +84,7 @@ export function jevClassifierLayer(
             const raw = yield* transport.evaluate({
               model: config.jevModel,
               schema: ISSUE_TRIAGE_QUESTIONS,
-              state: issueState(input),
+              state: buildIssueState(input),
             });
             return yield* decodeIssueTriageEffect(
               withJevMetadata(raw, config.jevModel)

@@ -21,8 +21,6 @@ export {
   evaluateAutomergeGate,
   parseAutomergeConfig,
   parseClassifierConfig,
-  recordPrClassification,
-  recordPrClassificationSync,
   selectableClassifierLayer,
   toClassifierJson,
 } from "@nestor/nestor/classifier";
@@ -35,6 +33,7 @@ export type {
   ClassifierProvider,
   DocsImpactClassification,
   DocsImpactInput,
+  EvaluateAutomergeGateOptions,
   IssuePriority,
   IssueTriageClassification,
   IssueTriageInput,
@@ -43,7 +42,6 @@ export type {
   PrCategory,
   PrClassificationInput,
   PrRisk,
-  RecordPrClassificationInput,
 } from "@nestor/nestor/classifier";
 export {
   ClefAnswerSchema,
