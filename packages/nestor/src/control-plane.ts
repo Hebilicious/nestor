@@ -1,13 +1,14 @@
 import { Effect, Layer } from "effect";
 
 import { DecisionClassifier } from "./classifier.ts";
-import {
-  NestorStorageErrorSchema,
-  NestorUpstreamErrorSchema,
-} from "./contracts.ts";
-import type { NestorStorageError } from "./contracts.ts";
+import { NestorUpstreamErrorSchema } from "./contracts.ts";
 import { ackProjectDigest, getProjectDigest } from "./digest.ts";
 import { GitHubClient } from "./github.ts";
+import {
+  NpmDownloadsClient,
+  collectPortfolioMetrics,
+  getMetricsOverview,
+} from "./metrics.ts";
 import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
@@ -26,20 +27,11 @@ import {
   setRepoPolicy,
   syncRepoInventory,
 } from "./sweep.ts";
-
-function pendingMetricsOperation(
-  method: string
-): Effect.Effect<never, NestorStorageError> {
-  return Effect.fail(
-    NestorStorageErrorSchema.make({
-      reason: `NestorControlPlane.${method} is implemented in NEST-11.`,
-    })
-  );
-}
+import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
 
 /**
  * Full Nestor control-plane Effect Layer binding SQLite storage, lease/alarm scheduler,
- * GitHub App client, System One classifier, registry verifier, sweep engine, and digests.
+ * GitHub App client, System One classifier, registry verifier, metrics, sweep engine, and digests.
  */
 export const nestorControlPlaneLayer: Layer.Layer<
   NestorControlPlane,
@@ -50,6 +42,8 @@ export const nestorControlPlaneLayer: Layer.Layer<
   | GitHubClient
   | DecisionClassifier
   | PackageVersionChecker
+  | WorkspaceFileFetcher
+  | NpmDownloadsClient
 > = Layer.effect(
   NestorControlPlane,
   Effect.gen(function* () {
@@ -59,6 +53,8 @@ export const nestorControlPlaneLayer: Layer.Layer<
     const github = yield* GitHubClient;
     const classifier = yield* DecisionClassifier;
     const versionChecker = yield* PackageVersionChecker;
+    const fileFetcher = yield* WorkspaceFileFetcher;
+    const npmDownloads = yield* NpmDownloadsClient;
 
     const depsLayer = Layer.mergeAll(
       Layer.succeed(NestorStore, store),
@@ -66,7 +62,9 @@ export const nestorControlPlaneLayer: Layer.Layer<
       Layer.succeed(ClaimTokenGenerator, tokenGen),
       Layer.succeed(GitHubClient, github),
       Layer.succeed(DecisionClassifier, classifier),
-      Layer.succeed(PackageVersionChecker, versionChecker)
+      Layer.succeed(PackageVersionChecker, versionChecker),
+      Layer.succeed(WorkspaceFileFetcher, fileFetcher),
+      Layer.succeed(NpmDownloadsClient, npmDownloads)
     );
 
     return NestorControlPlane.of({
@@ -87,19 +85,10 @@ export const nestorControlPlaneLayer: Layer.Layer<
       jobsClaim: (input) => claimNextJob(input).pipe(Effect.provide(depsLayer)),
       jobsReport: (input) =>
         reportJobOutcome(input).pipe(Effect.provide(depsLayer)),
-      metricsCollect: () => pendingMetricsOperation("metricsCollect"),
-      metricsOverview: () =>
-        Effect.succeed({
-          repos: [],
-          series: [],
-          totals: {
-            activeRepos: 0,
-            automergedCount: 0,
-            downloads30d: 0,
-            openIssues: 0,
-            stars: 0,
-          },
-        }),
+      metricsCollect: (input) =>
+        collectPortfolioMetrics(input).pipe(Effect.provide(depsLayer)),
+      metricsOverview: (input) =>
+        getMetricsOverview(input).pipe(Effect.provide(depsLayer)),
       policySet: (input) =>
         setRepoPolicy(input).pipe(Effect.provide(depsLayer)),
       sweepRun: (input) =>

@@ -3,9 +3,11 @@ import type { AcidCatServices } from "@nestor/acidcat";
 import { NestorStorageErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorStorageError } from "@nestor/acidcat/nestor";
 import {
+  emptyWorkspaceFileFetcherLayer,
   nestorControlPlaneLayer,
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,
+  unconfiguredNpmDownloadsLayer,
   unconfiguredPackageVersionCheckerLayer,
 } from "@nestor/acidcat/nestor-control-plane";
 import {
@@ -109,7 +111,9 @@ export const NestorDOLive = NestorDO.make(
         randomUuidTokenLayer,
         unconfiguredGitHubClientLayer,
         unconfiguredDecisionClassifierLayer,
-        unconfiguredPackageVersionCheckerLayer
+        unconfiguredPackageVersionCheckerLayer,
+        emptyWorkspaceFileFetcherLayer,
+        unconfiguredNpmDownloadsLayer
       );
       const services: AcidCatServices = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)

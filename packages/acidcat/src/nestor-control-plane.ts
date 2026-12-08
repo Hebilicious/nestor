@@ -20,6 +20,14 @@ export {
 } from "@nestor/nestor/control-plane";
 export { ackProjectDigest, getProjectDigest } from "@nestor/nestor/digest";
 export {
+  NpmDownloadsClient,
+  collectPortfolioMetrics,
+  getMetricsOverview,
+  npmDownloadsHttpLayer,
+  unconfiguredNpmDownloadsLayer,
+} from "@nestor/nestor/metrics";
+export type { PackageDownloadsResult } from "@nestor/nestor/metrics";
+export {
   PackageVersionChecker,
   npmPackageVersionCheckerLayer,
   parseExpectedReleaseVersion,
@@ -39,3 +47,10 @@ export {
   setRepoPolicy,
   syncRepoInventory,
 } from "@nestor/nestor/sweep";
+export {
+  WorkspaceFileFetcher,
+  discoverWorkspacePackages,
+  emptyWorkspaceFileFetcherLayer,
+  parseWorkspacePatterns,
+} from "@nestor/nestor/workspace-discovery";
+export type { DiscoveredManifestFile } from "@nestor/nestor/workspace-discovery";

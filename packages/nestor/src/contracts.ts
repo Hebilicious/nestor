@@ -243,6 +243,7 @@ export const RepoMetricsSummarySchema = Schema.Struct({
   openPrs: Schema.Int,
   packages: Schema.Array(PackageSnapshotSchema),
   repo: Schema.String,
+  series: Schema.optionalKey(Schema.Array(MetricPointSchema)),
   stars: Schema.Int,
 });
 export type RepoMetricsSummary = typeof RepoMetricsSummarySchema.Type;
