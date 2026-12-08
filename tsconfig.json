@@ -3,6 +3,7 @@
   "compilerOptions": {
     "types": ["node", "vite-plus/client"]
   },
+  "contentMappers": [{ "extensions": [".sql"], "package": "reylo" }],
   "include": [
     "packages/*/src/**/*.ts",
     "packages/*/*.ts",

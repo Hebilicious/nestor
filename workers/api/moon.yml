@@ -21,8 +21,14 @@ tasks:
   typecheck:
     description: "Type-check the Worker and its Alchemy stack."
     command: "tsc"
-    args: ["-p", "tsconfig.json"]
-    inputs: ["@group(sources)", "/tsconfig.base.json"]
+    args: ["-p", "tsconfig.json", "--runExternalCode"]
+    deps: ["nestor:db-prepare"]
+    inputs:
+      - "@group(sources)"
+      - "/tsconfig.base.json"
+      - "/packages/nestor/src/**/*.sql"
+      - "/packages/nestor/.reylo.yaml"
+      - "/packages/nestor/reylo/schema.sql"
 
   dev:
     description: "Run the Worker locally in workerd with alchemy dev."

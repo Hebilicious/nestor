@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./catalog": "./src/catalog.ts",
-    "./nestor": "./src/nestor.ts"
+    "./nestor": "./src/nestor.ts",
+    "./nestor-store": "./src/nestor-store.ts"
   },
   "dependencies": {
     "@acid-cat/core-effect": "catalog:",

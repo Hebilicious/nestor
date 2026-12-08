@@ -3,5 +3,6 @@
   "compilerOptions": {
     "types": ["node", "@cloudflare/workers-types"]
   },
+  "contentMappers": [{ "extensions": [".sql"], "package": "reylo" }],
   "include": ["src/**/*.ts", "alchemy.run.ts"]
 }
