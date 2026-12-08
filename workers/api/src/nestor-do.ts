@@ -110,7 +110,9 @@ export const NestorDOLive = NestorDO.make(
         alarm: () =>
           runScheduledLeaseReaper().pipe(
             Effect.provide(runtimeLayer),
-            Effect.ignore
+            Effect.catchCause((cause) =>
+              Effect.logError("NestorDO alarm failed", cause)
+            )
           ),
         fetch: Effect.gen(function* () {
           const request = yield* Cloudflare.Request;

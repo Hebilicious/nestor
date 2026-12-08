@@ -1,4 +1,7 @@
 ------------------------------ MODULE NestorQueue ------------------------------
+\* Models atomic claim/expire/review/round lease invariants (Claim, StartRunning,
+\* ExpireLease, ReportNeedsReview, ReportChangesRequested, ReportDone, ExhaustAttempts).
+\* Alarm scheduling and follow-up review queueing are verified separately in TS tests.
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Jobs, Workers, MaxAttempts, MaxRounds

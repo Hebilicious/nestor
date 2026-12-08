@@ -14,9 +14,15 @@ export interface ScheduleCursorState {
 }
 
 export const SchedulesConfigSchema = Schema.Struct({
-  leaseReaperMinutes: Schema.Int,
-  metricsCollectHourUtc: Schema.Int,
-  sweepIntervalMinutes: Schema.Int,
+  leaseReaperMinutes: Schema.Int.pipe(
+    Schema.check(Schema.isGreaterThanOrEqualTo(1))
+  ),
+  metricsCollectHourUtc: Schema.Int.pipe(
+    Schema.check(Schema.isBetween({ maximum: 23, minimum: 0 }))
+  ),
+  sweepIntervalMinutes: Schema.Int.pipe(
+    Schema.check(Schema.isGreaterThanOrEqualTo(1))
+  ),
 });
 
 // BOUNDARY: Decode runtime_config['schedules'] JSON payload via Effect Schema.

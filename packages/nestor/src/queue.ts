@@ -521,7 +521,9 @@ function applyJobReportSync(params: {
   });
 
   const finalStatus: JobStatus =
-    existing.round > params.maxRounds && transitioned.status === "queued"
+    params.input.outcome === "changes_requested" &&
+    existing.round > params.maxRounds &&
+    transitioned.status === "queued"
       ? "blocked"
       : transitioned.status;
 

@@ -201,10 +201,7 @@ const ACTIVE_LEASE_HANDLERS = {
       }
       default: {
         const unreachable: never = event.outcome;
-        return {
-          context,
-          target: String(unreachable),
-        };
+        throw new Error(`Unknown job outcome: ${String(unreachable)}`);
       }
     }
   },

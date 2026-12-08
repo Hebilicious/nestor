@@ -44,6 +44,7 @@ testEffect(
   "concurrent claimNextJob calls execute atomically and never hand the same job to two callers",
   () =>
     Effect.gen(function* () {
+      // node:sqlite + BEGIN IMMEDIATE serializes concurrent fibers in-process; the real atomic guarantee is SQL WHERE status = 'queued' inside transactionSync.
       const db = new DatabaseSync(":memory:");
       const storeLayer = nodeSqliteStoreLayer(db);
       const tokenLayer = deterministicTokenGeneratorLayer("claim");
@@ -253,6 +254,8 @@ testEffect(
         ["codex"],
         ["claudeAgent", "codex"],
         ["antigravity", "codex"],
+        ["claudeAgent", "antigravity"],
+        ["claudeAgent", "antigravity", "codex"],
       ]) {
         const result = selectModelsForJob({
           config: DEFAULT_MODELS_CONFIG,
@@ -261,7 +264,9 @@ testEffect(
           existingImplModel: null,
           kind: "issue",
         });
-        if (Result.isSuccess(result)) {
+        if (exhaustedSubset.length === providers.length) {
+          assert.equal(Result.isFailure(result), true);
+        } else if (Result.isSuccess(result)) {
           assert.notEqual(
             result.success.reviewFamily,
             result.success.implFamily
@@ -323,6 +328,36 @@ testEffect(
         });
         assert.equal(saved.key, "schedules");
         assert.equal(scheduler.scheduled.length, 1);
+
+        const invalidIntervalErr = yield* Effect.flip(
+          setRuntimeConfig({
+            key: "schedules",
+            value: {
+              leaseReaperMinutes: 5,
+              metricsCollectHourUtc: 3,
+              sweepIntervalMinutes: 0,
+            },
+          })
+        );
+        assert.equal(
+          Schema.is(NestorValidationErrorSchema)(invalidIntervalErr),
+          true
+        );
+
+        const invalidHourErr = yield* Effect.flip(
+          setRuntimeConfig({
+            key: "schedules",
+            value: {
+              leaseReaperMinutes: 5,
+              metricsCollectHourUtc: 24,
+              sweepIntervalMinutes: 15,
+            },
+          })
+        );
+        assert.equal(
+          Schema.is(NestorValidationErrorSchema)(invalidHourErr),
+          true
+        );
 
         const store = yield* NestorStore;
         yield* store.withSyncTx((tx) => {
