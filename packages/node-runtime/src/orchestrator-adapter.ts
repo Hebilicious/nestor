@@ -67,6 +67,7 @@ export class LaptopOrchestratorPort extends Context.Service<
       clientRequestId: string
     ) => Effect.Effect<ExistingPullRequestRef | null, OrchestratorAdapterError>;
     readonly findExistingThreadByClientRequestId: (
+      repo: string,
       clientRequestId: string
     ) => Effect.Effect<
       ExistingOrchestratorRef | null,
@@ -471,6 +472,7 @@ export function runPullCycle(
     }
 
     const existingThread = yield* adapter.findExistingThreadByClientRequestId(
+      job.repo,
       job.clientRequestId
     );
     if (existingThread !== null) {

@@ -7,6 +7,32 @@ import {
 } from "./mcp-client.ts";
 
 export {
+  CommandExecutionErrorSchema,
+  CommandRunner,
+  nodeCommandRunnerLayer,
+} from "./command-runner.ts";
+export type {
+  CommandExecutionError,
+  CommandOutput,
+  CommandRunRequest,
+} from "./command-runner.ts";
+export {
+  PullRequestInspector,
+  githubCliPullRequestInspectorLayer,
+  laptopOrchestratorFromHarnessLayer,
+} from "./github-cli-inspector.ts";
+export {
+  OrchestratorHarness,
+  buildCorrelationTag,
+  buildSessionBranchName,
+  buildSessionTitle,
+  resolveLocalRepoPath,
+} from "./harness.ts";
+export type {
+  HarnessComposerOptions,
+  HarnessSessionLaunchRequest,
+} from "./harness.ts";
+export {
   isAllowedMcpEndpoint,
   mcpEndpointUrl,
   nestorControlPlaneMcpLayer,
@@ -30,6 +56,35 @@ export type {
   ThreadLaunchResult,
   WorktreeLaunchRequest,
 } from "./orchestrator-adapter.ts";
+export {
+  DEFAULT_BASE_BACKOFF_MS,
+  DEFAULT_DAEMON_POLL_INTERVAL_MS,
+  DEFAULT_DRAIN_DELAY_MS,
+  DEFAULT_MAX_BACKOFF_MS,
+  MIN_REMOTE_POLL_INTERVAL_MS,
+  parseDurationMs,
+  resolvePollIntervalMs,
+  runPullDaemon,
+} from "./pull-daemon.ts";
+export type {
+  PullDaemonErrorEvent,
+  PullDaemonOptions,
+  PullDaemonResult,
+  PullDaemonTelemetryEvent,
+  PullDaemonTickEvent,
+} from "./pull-daemon.ts";
+export {
+  decodePullDaemonState,
+  pullDaemonMachine,
+} from "./pull-daemon.machine.ts";
+export type {
+  PullCycleAction,
+  PullDaemonContext,
+  PullDaemonEvent,
+  PullDaemonState,
+} from "./pull-daemon.machine.ts";
+export { t3CliConfigFromEnv, t3CliHarnessLayer } from "./t3-cli-adapter.ts";
+export type { T3CliAdapterConfig } from "./t3-cli-adapter.ts";
 
 export function nodeServices(): AcidCatServices {
   const remoteConfig = remoteMcpConfigFromEnv(process.env);

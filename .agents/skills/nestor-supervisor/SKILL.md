@@ -1,6 +1,6 @@
 ---
 name: nestor-supervisor
-description: Run Nestor's laptop Supervisor loop on scheduled pull ticks or manual maintenance dispatches: claim queued jobs over HTTPS MCP/CLI, reconcile lost launch replies, launch isolated worktree threads, run cross-model reviews, and enforce zero local checkout of external PRs.
+description: Run Nestor's laptop Supervisor protocol on manual dispatches (routine polling runs outside T3 via the self-contained `.artifacts/cli/pull.js` daemon + `OrchestratorHarness`); claim queued jobs over HTTPS MCP/CLI, reconcile lost launch replies, launch isolated worktree threads, run cross-model reviews, and enforce zero local checkout of external PRs.
 ---
 
 Act as Nestor's thin laptop execution adapter. Keep all policy, scheduling, and state in the remote `NestorDO` control plane; perform only local git/agent orchestration here.
@@ -20,14 +20,6 @@ Supply `NESTOR_URL` (`https://...`) and `NESTOR_BEARER_TOKEN` at invocation time
    - Report `"quota_limit"` with `exhaustedProvider: job.assignedModel.provider` immediately when a provider hits rate/usage limits so the Worker falls back along the model ladder.
    - Report `"pr_opened"` / `"needs_review"` once work is pushed so the Worker enqueues follow-up review/automerge evaluation.
 
-## Scheduled T3 task template
+## Scheduled Polling vs. On-Demand Dispatch
 
-Install via T3 `schedule_task` (after live Worker deployment):
-
-```json
-{
-  "name": "nestor-pull-loop",
-  "cron": "*/15 * * * *",
-  "prompt": "Use the nestor-supervisor skill to claim and reconcile up to one queued Nestor job via /mcp."
-}
-```
+Routine polling runs outside T3 Code via the self-contained service `.artifacts/cli/pull.js` (`moon run cli:daemon`, reading cadence from `--interval` / `NESTOR_POLL_INTERVAL` / `nestor.config.get("schedules")`, or one-shot `--once` via `moon run cli:pull`), spending zero LLM tokens and keeping zero polling threads open when idle. Use this skill when running or debugging a manual dispatch inside an interactive T3 session.

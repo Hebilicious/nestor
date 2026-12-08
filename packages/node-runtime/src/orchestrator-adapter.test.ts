@@ -339,7 +339,10 @@ testEffect(
         mock2.layer
       );
       let launchCalls2 = 0;
-      const seenThreadLookups: string[] = [];
+      const seenThreadLookups: {
+        readonly repo: string;
+        readonly reqId: string;
+      }[] = [];
       const existingThread: ExistingOrchestratorRef = {
         headSha: null,
         refNumber: null,
@@ -351,9 +354,9 @@ testEffect(
         LaptopOrchestratorPort,
         LaptopOrchestratorPort.of({
           findExistingPrByClientRequestId: () => Effect.succeed(null),
-          findExistingThreadByClientRequestId: (reqId) =>
+          findExistingThreadByClientRequestId: (repo, reqId) =>
             Effect.sync(() => {
-              seenThreadLookups.push(reqId);
+              seenThreadLookups.push({ repo, reqId });
               return reqId === "req-existing-thread" ? existingThread : null;
             }),
           launchWorktreeThread: () =>
@@ -369,7 +372,9 @@ testEffect(
         Effect.provide(Layer.mergeAll(mcpLayer2, adapterLayer2))
       );
       assert.equal(launchCalls2, 0);
-      assert.deepEqual(seenThreadLookups, ["req-existing-thread"]);
+      assert.deepEqual(seenThreadLookups, [
+        { repo: "Hebilicious/gommage", reqId: "req-existing-thread" },
+      ]);
       assert.equal(cycle2.action, "reconciled_existing_thread");
     })
 );
