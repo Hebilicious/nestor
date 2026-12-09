@@ -20,9 +20,10 @@ import {
   INITIAL_PORTFOLIO_SEEDS,
   PILOT_RUNTIME_CONFIG,
   seedInitialPortfolio,
+  seedInitialPortfolioSync,
 } from "./seed.ts";
 import { NestorControlPlane } from "./service.ts";
-import { nodeSqliteStoreLayer } from "./store.ts";
+import { NestorStore, nodeSqliteStoreLayer } from "./store.ts";
 import { emptyWorkspaceFileFetcherLayer } from "./workspace-discovery.ts";
 
 function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
@@ -139,4 +140,67 @@ testEffect(
       const resetConfig = yield* controlPlane.configGet({ key: "automerge" });
       assert.equal(resetConfig.entries[0]?.value.mode, "shadow");
     }).pipe(Effect.provide(makeInMemoryControlPlaneLayer()))
+);
+
+testEffect(
+  "seedInitialPortfolioSync seeds synchronously inside a transaction and preserves operator edits on re-run",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const storeLayer = nodeSqliteStoreLayer(db);
+        const store = yield* Effect.provide(storeLayer)(
+          Effect.gen(function* () {
+            const s = yield* NestorStore;
+            const first = yield* s.withSyncTx((tx) =>
+              seedInitialPortfolioSync(tx, "2026-12-09T00:00:00Z")
+            );
+            assert.equal(first.seededRepos, 29);
+            assert.equal(first.configKeys.length, 4);
+
+            yield* s.withSyncTx((tx) => {
+              tx.upsertRepoPolicy({
+                blueprint: "heb-stack",
+                docsRepo: null,
+                enabled: true,
+                overrides: {},
+                readmeTemplate: null,
+                repo: "Hebilicious/acidcat",
+                tier: "active",
+                updatedAt: "2026-12-09T00:01:00Z",
+              });
+              tx.upsertRuntimeConfig({
+                key: "automerge",
+                updatedAt: "2026-12-09T00:01:00Z",
+                value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+              });
+            });
+
+            const second = yield* s.withSyncTx((tx) =>
+              seedInitialPortfolioSync(tx, "2026-12-09T00:02:00Z")
+            );
+            assert.equal(second.seededRepos, 0);
+            assert.equal(second.skippedRepos, 29);
+            assert.deepEqual(second.configKeys, []);
+            assert.deepEqual(
+              [...second.enabledRepos].toSorted((a, b) => a.localeCompare(b)),
+              [
+                "Hebilicious/acidcat",
+                "Hebilicious/gommage",
+                "Hebilicious/vue-query-nuxt",
+              ]
+            );
+
+            const modeAfter = yield* s.withSyncTx(
+              (tx) => tx.getRuntimeConfig("automerge")?.value.mode
+            );
+            assert.equal(modeAfter, "live");
+            return s;
+          })
+        );
+        assert.ok(store !== undefined);
+      } finally {
+        db.close();
+      }
+    })
 );

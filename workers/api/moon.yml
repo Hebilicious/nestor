@@ -85,6 +85,30 @@ tasks:
       cache: false
       runInCI: "skip"
 
+  workers-build:
+    description: "Run the Cloudflare Workers Builds build step without proto or moon."
+    command: "node"
+    args: ["scripts/workers-build.ts", "--build-only"]
+    options:
+      cache: false
+
+  ci-deploy:
+    description: "Run the full Cloudflare Workers Builds build and deploy pipeline."
+    command: "node"
+    args: ["scripts/workers-build.ts"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  workers-builds-setup:
+    description: "Configure Cloudflare Workers Builds for Hebilicious/nestor (dry-run by default; pass -- --apply --build-token-uuid <uuid>)."
+    command: "nu"
+    args: ["../../tools/workers-builds-setup.nu"]
+    toolchains: ["system"]
+    options:
+      cache: false
+      runInCI: "skip"
+
   seed:
     description: "Idempotently seed repo policies and pilot runtime config into the live Nestor Worker."
     command: "node"

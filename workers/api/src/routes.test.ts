@@ -1,13 +1,19 @@
 import assert from "node:assert/strict";
+import nodePath from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
+import { createSyncStoreTx } from "@nestor/acidcat/nestor-store";
+import type { DurableObjectSqlStorage } from "@nestor/acidcat/nestor-store";
 import { Effect } from "effect";
 import type { Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { planWorkersBuildSteps } from "../scripts/workers-build.ts";
 import {
   extractGitHubAppConfig,
   extractWorkersAiBinding,
 } from "./env-bindings.ts";
+import { initializeNestorDoStorage } from "./nestor-do.ts";
 import { routeWorkerRequest, serveRequest } from "./routes.ts";
 import type { HttpBinding } from "./routes.ts";
 
@@ -265,5 +271,142 @@ testEffect(
         installationId: "98765",
         privateKeyPem: "-----BEGIN PRIVATE KEY-----\nABC",
       });
+    })
+);
+
+function makeTestDoSqlStorage(db: DatabaseSync): DurableObjectSqlStorage {
+  return {
+    sql: {
+      databaseSize: 0,
+      exec: (query, ...bindings) => {
+        if (bindings.length === 0 && !/^\s*(?:SELECT|WITH)\b/iu.test(query)) {
+          db.exec(query);
+          return { toArray: () => [] };
+        }
+        const rows = db.prepare(query).all(...bindings);
+        return { toArray: () => rows };
+      },
+    },
+    transactionSync: <T>(closure: () => T): T => {
+      db.exec("BEGIN IMMEDIATE");
+      let committed = false;
+      try {
+        const result = closure();
+        db.exec("COMMIT");
+        committed = true;
+        return result;
+      } finally {
+        if (!committed) {
+          db.exec("ROLLBACK");
+        }
+      }
+    },
+  };
+}
+
+testEffect(
+  "initializeNestorDoStorage seeds portfolio idempotently on cold start and preserves operator edits",
+  () =>
+    Effect.sync(() => {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const sqlStorage = makeTestDoSqlStorage(db);
+        const firstInit = initializeNestorDoStorage(
+          sqlStorage,
+          Date.parse("2026-12-09T00:00:00Z")
+        );
+        assert.equal(firstInit.seedResult.seededRepos, 29);
+        assert.equal(firstInit.seedResult.configKeys.length, 4);
+
+        sqlStorage.transactionSync(() => {
+          const tx = createSyncStoreTx(sqlStorage.sql);
+          tx.upsertRepoPolicy({
+            blueprint: "heb-stack",
+            docsRepo: null,
+            enabled: true,
+            overrides: {},
+            readmeTemplate: null,
+            repo: "Hebilicious/vaporpress",
+            tier: "active",
+            updatedAt: "2026-12-09T00:01:00Z",
+          });
+          tx.upsertRuntimeConfig({
+            key: "automerge",
+            updatedAt: "2026-12-09T00:01:00Z",
+            value: { maxLoc: 400, minConfidence: 0.92, mode: "live" },
+          });
+        });
+
+        const secondInit = initializeNestorDoStorage(
+          sqlStorage,
+          Date.parse("2026-12-09T00:02:00Z")
+        );
+        assert.equal(secondInit.seedResult.seededRepos, 0);
+        assert.equal(secondInit.seedResult.skippedRepos, 29);
+        assert.deepEqual(secondInit.seedResult.configKeys, []);
+        assert.deepEqual(
+          [...secondInit.seedResult.enabledRepos].toSorted((a, b) =>
+            a.localeCompare(b)
+          ),
+          [
+            "Hebilicious/gommage",
+            "Hebilicious/vaporpress",
+            "Hebilicious/vue-query-nuxt",
+          ]
+        );
+      } finally {
+        db.close();
+      }
+    })
+);
+
+testEffect(
+  "planWorkersBuildSteps produces build-only, deploy-only, and custom stage Alchemy commands",
+  () =>
+    Effect.sync(() => {
+      const repoRoot = "/repo/nestor";
+      const buildOnly = planWorkersBuildSteps(
+        ["--build-only"],
+        {},
+        { nodeExecutable: "/usr/bin/node", repoRoot }
+      );
+      assert.equal(buildOnly.mode, "build");
+      assert.deepEqual(
+        buildOnly.steps.map((step) => step.id),
+        ["nestor-db-prepare", "nestor-db-generate", "web-build"]
+      );
+
+      const deployOnly = planWorkersBuildSteps(
+        ["--deploy-only"],
+        { NESTOR_STAGE: "staging" },
+        { nodeExecutable: "/usr/bin/node", repoRoot }
+      );
+      assert.equal(deployOnly.mode, "deploy");
+      assert.equal(deployOnly.stage, "staging");
+      assert.equal(deployOnly.steps.length, 1);
+      assert.equal(
+        deployOnly.steps[0]?.command,
+        nodePath.join(repoRoot, "workers/api/node_modules/.bin/alchemy")
+      );
+      assert.deepEqual(deployOnly.steps[0]?.args, [
+        "deploy",
+        "--stage",
+        "staging",
+        "--yes",
+        "--no-input",
+      ]);
+      assert.deepEqual(deployOnly.steps[0]?.envOverrides, {
+        NESTOR_STATE: "cloudflare",
+      });
+
+      const fullDefault = planWorkersBuildSteps(
+        ["--dry-run"],
+        {},
+        { nodeExecutable: "/usr/bin/node", repoRoot }
+      );
+      assert.equal(fullDefault.dryRun, true);
+      assert.equal(fullDefault.mode, "full");
+      assert.equal(fullDefault.stage, "live_heb");
+      assert.equal(fullDefault.steps.length, 4);
     })
 );
