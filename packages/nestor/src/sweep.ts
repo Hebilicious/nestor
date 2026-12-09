@@ -18,6 +18,7 @@ import {
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
   DecisionClassifier,
+  PrAutomergeClassificationSchema,
   parseAutomergeConfig,
   toClassifierJson,
 } from "./classifier.ts";
@@ -541,6 +542,131 @@ function confirmAutoMergeOnGitHub(params: {
   });
 }
 
+// BOUNDARY: Decode repo policy overrides JSON for sweep behavior.
+const RepoPolicySweepOverridesSchema = Schema.Struct({
+  summarizeExternalPrs: Schema.optionalKey(Schema.Boolean),
+});
+
+// BOUNDARY: Decode persisted external PR advisory metadata to preserve cached Clef summary on same-SHA refreshes.
+const PersistedExternalPrMetadataSchema = Schema.Struct({
+  advisoryAttempted: Schema.optionalKey(Schema.Boolean),
+  advisorySummary: Schema.optionalKey(
+    Schema.NullOr(PrAutomergeClassificationSchema)
+  ),
+});
+
+interface ExternalPrAdvisoryState {
+  readonly attempted: boolean;
+  readonly classification: PrAutomergeClassification | null;
+}
+
+function readCachedExternalPrAdvisory(
+  existing: AgentLedgerRecord | null
+): ExternalPrAdvisoryState {
+  if (existing === null || existing.classifierJson === null) {
+    return { attempted: false, classification: null };
+  }
+  const parsed = Schema.decodeUnknownOption(PersistedExternalPrMetadataSchema)(
+    existing.classifierJson
+  );
+  if (Option.isNone(parsed)) {
+    return { attempted: false, classification: null };
+  }
+  const classification = parsed.value.advisorySummary ?? null;
+  return {
+    attempted: parsed.value.advisoryAttempted ?? classification !== null,
+    classification,
+  };
+}
+
+function shouldSummarizeExternalPrs(overrides: Schema.JsonObject): boolean {
+  const parsed = Schema.decodeUnknownOption(RepoPolicySweepOverridesSchema)(
+    overrides
+  );
+  return Option.isSome(parsed) && parsed.value.summarizeExternalPrs === true;
+}
+
+function formatExternalPrSummary(
+  pr: GitHubPullRequestSummary,
+  advisory: ExternalPrAdvisoryState
+): string {
+  const author = pr.authorLogin ?? "unknown";
+  const checks = pr.checksState ?? "UNKNOWN";
+  const unresolved = String(pr.hasUnresolvedReviewThreads);
+  const base = `[external-pr] PR #${String(pr.number)} (@${author}, ${pr.authorAssociation}): ${pr.title} [CI=${checks} unresolved=${unresolved} diff=${String(pr.changedFiles)}f +${String(pr.additions)}/-${String(pr.deletions)}]`;
+  if (!advisory.attempted) {
+    return base;
+  }
+  if (advisory.classification === null) {
+    return `${base} — Clef unavailable (fail-closed needs_review)`;
+  }
+  const flags = [
+    advisory.classification.breakingChange ? "breaking" : null,
+    advisory.classification.hasRedFlags ? "red-flags" : null,
+  ].filter((flag): flag is string => flag !== null);
+  const flagSuffix = flags.length > 0 ? `, ${flags.join(", ")}` : "";
+  return `${base} — Clef(${advisory.classification.category}, risk=${advisory.classification.risk}, conf=${advisory.classification.confidence.toFixed(2)}${flagSuffix})`;
+}
+
+function buildExternalPrObservation(params: {
+  readonly advisory: ExternalPrAdvisoryState;
+  readonly automergeConfig: AutomergeConfig;
+  readonly existing: AgentLedgerRecord | null;
+  readonly id: string;
+  readonly nowIso: string;
+  readonly outcome: DeterministicPrPolicyOutcome;
+  readonly pr: GitHubPullRequestSummary;
+  readonly repo: string;
+}) {
+  const { advisory, existing, outcome, pr, repo } = params;
+  const idempotencyKey = `${repo}:${outcome.kind}:${String(pr.number)}:${pr.headRefOid}`;
+  const advisoryJson: Schema.Json =
+    advisory.classification === null
+      ? null
+      : {
+          breakingChange: advisory.classification.breakingChange,
+          category: advisory.classification.category,
+          confidence: advisory.classification.confidence,
+          decision: "needs_review",
+          docsImpact: advisory.classification.docsImpact,
+          hasRedFlags: advisory.classification.hasRedFlags,
+          modelUsed: advisory.classification.modelUsed,
+          provider: advisory.classification.provider,
+          risk: advisory.classification.risk,
+        };
+
+  return {
+    ...leaseFieldsOrDefaults(existing),
+    classifierJson: {
+      advisoryAttempted: advisory.attempted,
+      advisorySummary: advisoryJson,
+      checksState: pr.checksState,
+      deterministicOutcome: outcome.outcome,
+      diffStats: {
+        additions: pr.additions,
+        changedFiles: pr.changedFiles,
+        deletions: pr.deletions,
+      },
+      externalAuthor: pr.authorLogin ?? "unknown",
+      hasUnresolvedReviewThreads: pr.hasUnresolvedReviewThreads,
+      mode: params.automergeConfig.mode,
+      prClass: outcome.prClass,
+      reason: outcome.reason,
+    },
+    createdAt: existing?.createdAt ?? params.nowIso,
+    headSha: pr.headRefOid,
+    id: existing?.id ?? params.id,
+    idempotencyKey,
+    kind: outcome.kind,
+    refNumber: pr.number,
+    repo,
+    shadowDecision: null,
+    status: "needs_review" as const,
+    summary: formatExternalPrSummary(pr, advisory),
+    updatedAt: params.nowIso,
+  };
+}
+
 function handleSinglePullRequest(params: {
   readonly automergeConfig: AutomergeConfig;
   readonly dryRun: boolean;
@@ -549,6 +675,7 @@ function handleSinglePullRequest(params: {
   readonly pr: GitHubPullRequestSummary;
   readonly repo: string;
   readonly stats: SweepStats;
+  readonly summarizeExternalPrs: boolean;
 }): Effect.Effect<
   void,
   NestorStorageError | NestorUpstreamError | NestorInvariantError,
@@ -607,6 +734,69 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(shadowObs);
         }
       });
+      return;
+    }
+
+    if (policyOutcome.outcome === "external_needs_review") {
+      const key = `${repo}:${policyOutcome.kind}:${String(pr.number)}:${pr.headRefOid}`;
+      const existing = yield* store.withSyncTx((tx) =>
+        tx.getLedgerJobByKey(key)
+      );
+      const isSameSha = existing !== null && existing.headSha === pr.headRefOid;
+      const shouldRunAdvisory = params.summarizeExternalPrs && !isSameSha;
+      let advisory: ExternalPrAdvisoryState = isSameSha
+        ? readCachedExternalPrAdvisory(existing)
+        : { attempted: false, classification: null };
+
+      if (shouldRunAdvisory) {
+        const advisoryResult = yield* classifier
+          .classifyPr({
+            author: pr.authorLogin ?? "unknown",
+            body: pr.body,
+            changedFiles: pr.files,
+            checksPassed: pr.checksState === "SUCCESS",
+            crossModelReviewApproved: false,
+            diffLines: pr.additions + pr.deletions,
+            diffSummary: `${String(pr.changedFiles)} files (+${String(pr.additions)}/-${String(pr.deletions)})`,
+            isExternalContributor: true,
+            isRenovate: false,
+            labels: pr.labels,
+            mergeable: pr.mergeable === "MERGEABLE",
+            number: pr.number,
+            repo,
+            title: pr.title,
+          })
+          .pipe(Effect.result);
+        advisory = {
+          attempted: true,
+          classification: Result.isSuccess(advisoryResult)
+            ? advisoryResult.success
+            : null,
+        };
+      }
+
+      yield* store.withSyncTx((tx) => {
+        const latestExisting = tx.getLedgerJobByKey(key);
+        const observation = buildExternalPrObservation({
+          advisory,
+          automergeConfig,
+          existing: latestExisting,
+          id: rowId,
+          nowIso: params.nowIso,
+          outcome: policyOutcome,
+          pr,
+          repo,
+        });
+        if (
+          latestExisting !== null &&
+          latestExisting.status === "needs_review" &&
+          latestExisting.summary === observation.summary
+        ) {
+          return;
+        }
+        tx.upsertLedgerObservation(observation);
+      });
+      stats.needsReview += 1;
       return;
     }
 
@@ -1020,6 +1210,9 @@ export function runMaintenanceSweep(
     };
 
     for (const { remote, stored } of persistedSnapshots) {
+      const policy = targetPolicyByRepo.get(remote.repo);
+      const summarizeExternalPrs =
+        policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
       for (const pr of remote.pullRequests) {
         yield* handleSinglePullRequest({
           automergeConfig: initial.automergeConfig,
@@ -1029,6 +1222,7 @@ export function runMaintenanceSweep(
           pr,
           repo: remote.repo,
           stats,
+          summarizeExternalPrs,
         });
       }
 
