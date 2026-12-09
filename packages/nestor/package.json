@@ -17,6 +17,7 @@
     "./contracts": "./src/contracts.ts",
     "./control-plane": "./src/control-plane.ts",
     "./digest": "./src/digest.ts",
+    "./docs-sync": "./src/docs-sync.ts",
     "./github": "./src/github.ts",
     "./issue-policy": "./src/issue-policy.ts",
     "./metrics": "./src/metrics.ts",

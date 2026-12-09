@@ -51,6 +51,13 @@ function classifyDigestBucket(
   return DIGEST_BUCKET_BY_STATUS[status];
 }
 
+function isInternalDocsCheckObservation(row: AgentLedgerRecord): boolean {
+  return (
+    row.kind === "docs" &&
+    row.idempotencyKey.startsWith(`${row.repo}:docs-check:`)
+  );
+}
+
 /**
  * Build per-project digest grouped into `shipped`, `worthReview`, and `blocked`,
  * strictly omitting silent projects with zero reportable items.
@@ -77,6 +84,9 @@ export function getProjectDigest(
 
     for (const row of rows) {
       if (input.repo !== undefined && row.repo !== input.repo) {
+        continue;
+      }
+      if (isInternalDocsCheckObservation(row)) {
         continue;
       }
       const bucket = classifyDigestBucket(row.status);

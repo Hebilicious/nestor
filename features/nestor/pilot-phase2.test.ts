@@ -267,6 +267,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
               },
             ],
             latestRelease: "v0.3.0",
+            mergedPullRequests: [],
             openIssuesCount: 1,
             openPrsCount: 2,
             pullRequests: [
@@ -278,6 +279,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 baseRefName: "main",
                 body: "Fixes Nuxt 4 hydration typing",
                 changedFiles: 2,
+                checkContexts: [],
                 checksState: "PENDING",
                 createdAt: "2026-12-08T00:00:00Z",
                 deletions: 3,
@@ -303,6 +305,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 baseRefName: "main",
                 body: "Broken build PR",
                 changedFiles: 1,
+                checkContexts: [],
                 checksState: "FAILURE",
                 createdAt: "2026-12-08T00:00:00Z",
                 deletions: 2,

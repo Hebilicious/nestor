@@ -254,7 +254,7 @@ function resolveJobRuntimeMode(
   return "full-access";
 }
 
-function buildTemplateSyncInstructions(
+function buildKindSpecificInstructions(
   kind: ClaimedJob["kind"]
 ): readonly string[] {
   if (kind === "skills") {
@@ -266,6 +266,13 @@ function buildTemplateSyncInstructions(
   if (kind === "readme") {
     return [
       "- Update ONLY the HTML-marker-delimited README sections (`<!-- nestor:badges:start -->`, `<!-- nestor:install:start -->`, `<!-- nestor:docs:start -->`, `<!-- nestor:license:start -->` and their matching `...:end -->` markers) without changing hand-written prose outside those markers.",
+      "- Never add third-party PR review bot configuration files.",
+    ];
+  }
+  if (kind === "docs") {
+    return [
+      "- Update or migrate the project's VaporPress documentation (`@vaporpress/acidcat`, `@vaporpress/cloudflare`) to reflect the merged code changes.",
+      "- Run and verify the VaporPress documentation site build passes cleanly locally before committing or opening the PR.",
       "- Never add third-party PR review bot configuration files.",
     ];
   }
@@ -334,7 +341,7 @@ function buildJobPrompt(job: ClaimedJob): string {
     ...untrustedIssueBoundary,
     "Instructions:",
     "- Read the repository AGENTS.md/skills and inspect the issue via `gh issue view` if applicable.",
-    ...buildTemplateSyncInstructions(job.kind),
+    ...buildKindSpecificInstructions(job.kind),
     "- Implement the fix with focused tests and run the repository verification suite until green.",
     '- If changing code or packages in a Kazix repository (where `kazix.pkl`, `kazix.json`, or `.kazix/config.json` is present), record a release note via `kazix note add --name <slug> --kind <fix|feature|improvement> --summary "<summary>" --changes <pkg>:<patch|minor>` and validate with `kazix check`; fall back to `.changeset/*.md` only for legacy Changesets repositories during migration.',
     "- Commit cleanly (zero AI attribution), push your branch, and open a PR targeting `main` via `gh pr create`.",

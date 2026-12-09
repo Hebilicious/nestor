@@ -40,6 +40,14 @@ export {
 } from "@nestor/nestor/control-plane";
 export { ackProjectDigest, getProjectDigest } from "@nestor/nestor/digest";
 export {
+  buildDocsCheckIdempotencyKey,
+  buildDocsSyncIdempotencyKey,
+  hasPassingVaporPressBuildCheck,
+  isDocsFilePath,
+  isDocsOnlyPr,
+  isVaporPressBuildCheckName,
+} from "@nestor/nestor/docs-sync";
+export {
   buildApprovedIssueClassifierJson,
   buildExternalIssueClassifierJson,
   buildOwnerIssueClassifierJson,

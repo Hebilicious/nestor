@@ -1,4 +1,5 @@
 import type { JobKind } from "./contracts.ts";
+import { hasPassingVaporPressBuildCheck, isDocsOnlyPr } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 
 export type PullRequestClass =
@@ -45,7 +46,7 @@ export type DeterministicPrPolicyOutcome =
   | {
       readonly enqueueClassifier: true;
       readonly enqueueLocalJob: false;
-      readonly kind: "renovate" | "pr";
+      readonly kind: "docs" | "renovate" | "pr";
       readonly outcome: "classify";
       readonly prClass: "renovate_routine" | "agent";
       readonly reason: string;
@@ -342,10 +343,20 @@ function evaluateRenovatePrPolicy(
   };
 }
 
+function isDocumentationPr(pr: GitHubPullRequestSummary): boolean {
+  if (isDocsOnlyPr(pr.files)) {
+    return true;
+  }
+  return pr.labels.some((label) => {
+    const lower = label.toLowerCase();
+    return lower === "docs" || lower === "vaporpress";
+  });
+}
+
 /**
  * Evaluate deterministic PR merge/review policy rules BEFORE invoking System One DecisionClassifier.
  * Enforces single merge authority (`prd/nestor.md §7`), hard remote-only isolation for external
- * contributor PRs, sensitive-path / LOC limits, and deterministic Changesets release checks.
+ * contributor PRs, sensitive-path / LOC limits, VaporPress build checks on docs PRs, and deterministic release checks.
  */
 export function evaluatePullRequestPolicy(
   pr: GitHubPullRequestSummary,
@@ -387,11 +398,25 @@ export function evaluatePullRequestPolicy(
     };
   }
 
+  const isDocsPr = isDocumentationPr(pr);
+  const kind: "docs" | "pr" = isDocsPr ? "docs" : "pr";
+  if (isDocsPr && !hasPassingVaporPressBuildCheck(pr)) {
+    return {
+      enqueueClassifier: false,
+      enqueueLocalJob: false,
+      kind: "docs",
+      outcome: "needs_review",
+      prClass: "agent",
+      reason:
+        "Docs PR requires a passing VaporPress site build check before auto-merge.",
+    };
+  }
+
   if (!options.crossModelReviewApproved) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
-      kind: "pr",
+      kind,
       outcome: "needs_review",
       prClass: "agent",
       reason: "Awaiting completed cross-model review approval before merge.",
@@ -401,9 +426,11 @@ export function evaluatePullRequestPolicy(
   return {
     enqueueClassifier: true,
     enqueueLocalJob: false,
-    kind: "pr",
+    kind,
     outcome: "classify",
     prClass: "agent",
-    reason: "Cross-model reviewed agent PR passed deterministic preconditions.",
+    reason: isDocsPr
+      ? "Cross-model reviewed docs PR passed VaporPress build check and preconditions."
+      : "Cross-model reviewed agent PR passed deterministic preconditions.",
   };
 }

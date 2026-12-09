@@ -82,6 +82,21 @@ export type GitHubChecksState =
   | "PENDING"
   | "SUCCESS";
 
+export interface GitHubCheckContextSummary {
+  readonly conclusion: string | null;
+  readonly name: string;
+  readonly state: string | null;
+}
+
+export interface GitHubMergedPullRequestSummary {
+  readonly body: string;
+  readonly files: readonly string[];
+  readonly mergeCommitOid: string;
+  readonly mergedAt: string;
+  readonly number: number;
+  readonly title: string;
+}
+
 export interface GitHubPullRequestSummary {
   readonly additions: number;
   readonly authorAssociation: string;
@@ -90,6 +105,7 @@ export interface GitHubPullRequestSummary {
   readonly baseRefName: string;
   readonly body: string;
   readonly changedFiles: number;
+  readonly checkContexts: readonly GitHubCheckContextSummary[];
   readonly checksState: GitHubChecksState | null;
   readonly createdAt: string;
   readonly deletions: number;
@@ -134,6 +150,7 @@ export interface GitHubRepoSnapshot {
   readonly isArchived: boolean;
   readonly issues: readonly GitHubIssueSummary[];
   readonly latestRelease: string | null;
+  readonly mergedPullRequests: readonly GitHubMergedPullRequestSummary[];
   readonly openIssuesCount: number;
   readonly openPrsCount: number;
   readonly pullRequests: readonly GitHubPullRequestSummary[];
@@ -310,6 +327,36 @@ const RawIssueSchema = Schema.Struct({
   updatedAt: Schema.String,
 });
 
+const RawCheckContextNodeSchema = Schema.Struct({
+  __typename: Schema.optionalKey(Schema.String),
+  conclusion: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  context: Schema.optionalKey(Schema.String),
+  name: Schema.optionalKey(Schema.String),
+  state: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  status: Schema.optionalKey(Schema.NullOr(Schema.String)),
+});
+
+const RawMergedPullRequestSchema = Schema.Struct({
+  body: Schema.String,
+  files: Schema.NullOr(
+    Schema.Struct({
+      nodes: Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+        })
+      ),
+    })
+  ),
+  mergeCommit: Schema.NullOr(
+    Schema.Struct({
+      oid: Schema.String,
+    })
+  ),
+  mergedAt: Schema.NullOr(Schema.String),
+  number: Schema.Int,
+  title: Schema.String,
+});
+
 const RawPullRequestSchema = Schema.Struct({
   additions: Schema.Int,
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
@@ -328,6 +375,11 @@ const RawPullRequestSchema = Schema.Struct({
         commit: Schema.Struct({
           statusCheckRollup: Schema.NullOr(
             Schema.Struct({
+              contexts: Schema.optionalKey(
+                Schema.Struct({
+                  nodes: Schema.Array(RawCheckContextNodeSchema),
+                })
+              ),
               state: ChecksStateSchema,
             })
           ),
@@ -382,6 +434,11 @@ const RawRepositorySchema = Schema.Struct({
   kazixJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   kazixPkl: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   latestRelease: Schema.NullOr(Schema.Struct({ tagName: Schema.String })),
+  mergedPullRequests: Schema.optionalKey(
+    Schema.Struct({
+      nodes: Schema.Array(RawMergedPullRequestSchema),
+    })
+  ),
   moonYml: Schema.NullOr(BlobObjectSchema),
   nameWithOwner: Schema.String,
   oxfmtConfig: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
@@ -522,12 +579,31 @@ const REPO_SNAPSHOT_FRAGMENT = `
         commits(last: 1) {
           nodes {
             commit {
-              statusCheckRollup { state }
+              statusCheckRollup {
+                state
+                contexts(first: 50) {
+                  nodes {
+                    __typename
+                    ... on CheckRun { name conclusion status }
+                    ... on StatusContext { context state }
+                  }
+                }
+              }
             }
           }
         }
         createdAt
         updatedAt
+      }
+    }
+    mergedPullRequests: pullRequests(states: MERGED, first: 10, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes {
+        number
+        title
+        body
+        mergedAt
+        mergeCommit { oid }
+        files(first: 50) { nodes { path } }
       }
     }
     packageJson: object(expression: "HEAD:package.json") { ... on Blob { text } }
@@ -755,11 +831,49 @@ function mapRawIssue(issue: typeof RawIssueSchema.Type): GitHubIssueSummary {
   };
 }
 
+function mapCheckContexts(
+  nodes: readonly (typeof RawCheckContextNodeSchema.Type)[]
+): readonly GitHubCheckContextSummary[] {
+  const mapped: GitHubCheckContextSummary[] = [];
+  for (const node of nodes) {
+    const name = node.name ?? node.context ?? "";
+    if (name.length === 0) {
+      continue;
+    }
+    mapped.push({
+      conclusion: node.conclusion ?? null,
+      name,
+      state: node.state ?? node.status ?? null,
+    });
+  }
+  return mapped;
+}
+
+function mapMergedPullRequests(
+  nodes: readonly (typeof RawMergedPullRequestSchema.Type)[]
+): readonly GitHubMergedPullRequestSummary[] {
+  const merged: GitHubMergedPullRequestSummary[] = [];
+  for (const pr of nodes) {
+    if (pr.mergedAt === null || pr.mergeCommit === null) {
+      continue;
+    }
+    merged.push({
+      body: pr.body,
+      files: pr.files?.nodes.map((file) => file.path) ?? [],
+      mergeCommitOid: pr.mergeCommit.oid,
+      mergedAt: pr.mergedAt,
+      number: pr.number,
+      title: pr.title,
+    });
+  }
+  return merged;
+}
+
 function mapRawPullRequest(
   pr: typeof RawPullRequestSchema.Type
 ): GitHubPullRequestSummary {
-  const checksState =
-    pr.commits.nodes[0]?.commit.statusCheckRollup?.state ?? null;
+  const rollup = pr.commits.nodes[0]?.commit.statusCheckRollup ?? null;
+  const checksState = rollup?.state ?? null;
   return {
     additions: pr.additions,
     authorAssociation: pr.authorAssociation,
@@ -768,6 +882,7 @@ function mapRawPullRequest(
     baseRefName: pr.baseRefName,
     body: pr.body,
     changedFiles: pr.changedFiles,
+    checkContexts: mapCheckContexts(rollup?.contexts?.nodes ?? []),
     checksState,
     createdAt: pr.createdAt,
     deletions: pr.deletions,
@@ -798,6 +913,9 @@ function mapRawRepository(
     isArchived: raw.isArchived,
     issues: raw.issues.nodes.map(mapRawIssue),
     latestRelease: raw.latestRelease?.tagName ?? null,
+    mergedPullRequests: mapMergedPullRequests(
+      raw.mergedPullRequests?.nodes ?? []
+    ),
     openIssuesCount: raw.issues.totalCount,
     openPrsCount: raw.pullRequests.totalCount,
     pullRequests: raw.pullRequests.nodes.map(mapRawPullRequest),
