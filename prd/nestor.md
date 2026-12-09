@@ -346,7 +346,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 Strictly **2 views**—talking to Nestor via `/mcp` remains primary:
 
 1. **Overview (`/`)**: KPI strip (30d downloads, stars, open issues burndown toward 0, automerged count), download & burndown charts _(clean initial chart view, open to adopting a Vue-compatible chart lib upon review)_, and the **Per-Project Digest** (silent projects omitted; 3 groups: _Shipped automatically_, _Worth your review_, _Blocked_).
-2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/`heb-release` status, latest release.
+2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/release status, latest release.
 
 ---
 
@@ -359,12 +359,12 @@ Both peer reviews independently confirmed the core architecture and recommended 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
 2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef-flash`/`Clef` 27B `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
 3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
-4. Prepare **`Hebilicious/gommage`** prerequisites: switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (via `release-key set`), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
+4. Prepare **`Hebilicious/gommage`** prerequisites: for the initial Pilot Phase 1-2 bootstrap, switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (later superseded in Step 4 fleet rollout by `Hebilicious/kazix` + `kazix-app` OIDC with zero per-repo `release-key` secrets), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 
 ### Step 2 — Pilot Phase 1: `Hebilicious/gommage` E2E Proof
 
 - Prove the full loop on `gommage`'s real existing open issues (`#5`, `#6`) and Renovate PR `#1` (plus optional real nitpicky issue if needed after those close):
-  - `policy -> snapshot -> Clef triage -> atomic job claim -> laptop T3 worktree PR (Opus/Neon) -> cross-model review (Sol/Opus/Neon, family != impl) -> shadow-mode Clef log -> native auto-merge (once calibrated) -> Changesets heb-release PR auto-merge -> npm publish verification -> per-project digest + npm metrics`.
+  - `policy -> snapshot -> Clef triage -> atomic job claim -> laptop T3 worktree PR (Opus/Neon) -> cross-model review (Sol/Opus/Neon, family != impl) -> shadow-mode Clef log -> native auto-merge (once calibrated) -> release PR auto-merge (legacy Changesets/heb-release during bootstrap; Kazix/kazix-app in Step 4) -> npm publish verification -> per-project digest + npm metrics`.
 - Explicitly test laptop sleep / restart crash recovery (verify lease expiry & lost-reply reconciliation produce 0 duplicate PRs/threads).
 
 ### Step 3 — Pilot Phase 2: Real 3rd-Party Issues Repo

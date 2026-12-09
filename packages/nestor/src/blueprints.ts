@@ -98,8 +98,9 @@ export function hasHebReleaseWorkflow(files: GitHubRepoFilesSummary): boolean {
 
 export function hasKazixReleaseSetup(files: GitHubRepoFilesSummary): boolean {
   if (
-    (files.kazixConfigText ?? "").trim().length > 0 ||
-    (files.kazixPklText ?? "").trim().length > 0
+    (files.kazixConfigText !== null &&
+      files.kazixConfigText.trim().length > 0) ||
+    (files.kazixPklText !== null && files.kazixPklText.trim().length > 0)
   ) {
     return true;
   }

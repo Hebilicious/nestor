@@ -33,6 +33,8 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
     cargoTomlText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
+    kazixConfigText: null,
+    kazixPklText: null,
     moonWorkspaceText,
     oxfmtConfigText: "export default {};",
     oxlintConfigText: "export default {};",

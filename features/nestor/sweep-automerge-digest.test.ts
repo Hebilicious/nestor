@@ -77,6 +77,8 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
     cargoTomlText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
+    kazixConfigText: null,
+    kazixPklText: null,
     moonWorkspaceText: null,
     oxfmtConfigText: "export default {};",
     oxlintConfigText: "export default {};",

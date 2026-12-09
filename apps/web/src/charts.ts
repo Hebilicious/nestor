@@ -258,7 +258,7 @@ export function formatCompliance(compliance: ComplianceFlags | null): string {
     labels.push("Renovate");
   }
   if (compliance.hebRelease) {
-    labels.push("heb-release");
+    labels.push("Release");
   }
   return labels.length === 0 ? "Missing checks" : labels.join(" · ");
 }

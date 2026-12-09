@@ -56,6 +56,8 @@ function emptyRepoFiles() {
     cargoTomlText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
+    kazixConfigText: null,
+    kazixPklText: null,
     moonWorkspaceText: null,
     oxfmtConfigText: null,
     oxlintConfigText: null,

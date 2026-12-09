@@ -112,8 +112,8 @@ export interface GitHubRepoFilesSummary {
   readonly cargoTomlText: string | null;
   readonly hasSkillsDir: boolean;
   readonly jsrJsonText: string | null;
-  readonly kazixConfigText?: string | null;
-  readonly kazixPklText?: string | null;
+  readonly kazixConfigText: string | null;
+  readonly kazixPklText: string | null;
   readonly moonWorkspaceText: string | null;
   readonly oxfmtConfigText: string | null;
   readonly oxlintConfigText: string | null;
@@ -606,6 +606,13 @@ function blobText(blob: typeof BlobObjectSchema.Type | null): string | null {
   return blob?.text ?? null;
 }
 
+function nonEmptyBlobText(
+  blob: typeof BlobObjectSchema.Type | null
+): string | null {
+  const text = blobText(blob);
+  return text !== null && text.trim().length > 0 ? text : null;
+}
+
 function pickPreferredRenovateConfig(
   candidates: readonly (string | null)[]
 ): string | null {
@@ -633,9 +640,9 @@ function extractFilesSummary(
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
     kazixConfigText:
-      blobText(raw.kazixAppConfigJson ?? null) ??
-      blobText(raw.kazixJson ?? null),
-    kazixPklText: blobText(raw.kazixPkl ?? null),
+      nonEmptyBlobText(raw.kazixAppConfigJson ?? null) ??
+      nonEmptyBlobText(raw.kazixJson ?? null),
+    kazixPklText: nonEmptyBlobText(raw.kazixPkl ?? null),
     moonWorkspaceText: blobText(raw.moonYml),
     oxfmtConfigText:
       blobText(raw.oxfmtConfig ?? null) ?? blobText(raw.oxfmtrcJson ?? null),

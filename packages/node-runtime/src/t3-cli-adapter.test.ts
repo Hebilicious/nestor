@@ -2359,3 +2359,100 @@ testEffect(
       assert.equal(jsonErr._tag, "OrchestratorAdapterError");
     })
 );
+
+testEffect(
+  "githubCliPullRequestInspectorLayer.verifyPullRequestIsInternal enforces same-repo Kazix/bot allowlist and rejects cross-repo forks",
+  () =>
+    Effect.gen(function* () {
+      const fakeRunner = makeFakeCommandRunner((request) => {
+        const endpoint = request.args[1] ?? "";
+        const pullResponses = new Map<
+          string,
+          {
+            readonly author_association: string;
+            readonly headRepo: string | null;
+            readonly login: string | null;
+          }
+        >([
+          [
+            "repos/Hebilicious/gommage/pulls/20",
+            {
+              author_association: "NONE",
+              headRepo: "Hebilicious/gommage",
+              login: "kazix-app[bot]",
+            },
+          ],
+          [
+            "repos/Hebilicious/gommage/pulls/21",
+            {
+              author_association: "NONE",
+              headRepo: "Hebilicious/gommage",
+              login: "kazix",
+            },
+          ],
+          [
+            "repos/Hebilicious/gommage/pulls/22",
+            {
+              author_association: "NONE",
+              headRepo: "stranger/gommage",
+              login: "kazix-app[bot]",
+            },
+          ],
+          [
+            "repos/Hebilicious/gommage/pulls/23",
+            {
+              author_association: "NONE",
+              headRepo: "stranger/gommage",
+              login: "external-contributor",
+            },
+          ],
+        ]);
+        const match = pullResponses.get(endpoint);
+        if (match === undefined) {
+          return { exitCode: 1, stderr: `unexpected ${endpoint}`, stdout: "" };
+        }
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            author_association: match.author_association,
+            base: { repo: { full_name: "Hebilicious/gommage" } },
+            body: null,
+            head: {
+              repo:
+                match.headRepo === null ? null : { full_name: match.headRepo },
+              sha: "abc123",
+            },
+            number: 1,
+            title: "Release",
+            user: match.login === null ? null : { login: match.login },
+          }),
+        };
+      });
+
+      const inspector = yield* PullRequestInspector.pipe(
+        Effect.provide(
+          githubCliPullRequestInspectorLayer.pipe(
+            Layer.provide(fakeRunner.layer)
+          )
+        )
+      );
+
+      assert.equal(
+        yield* inspector.verifyPullRequestIsInternal("Hebilicious/gommage", 20),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyPullRequestIsInternal("Hebilicious/gommage", 21),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyPullRequestIsInternal("Hebilicious/gommage", 22),
+        false
+      );
+      assert.equal(
+        yield* inspector.verifyPullRequestIsInternal("Hebilicious/gommage", 23),
+        false
+      );
+    })
+);
