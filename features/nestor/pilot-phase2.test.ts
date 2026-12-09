@@ -3,7 +3,10 @@ import { DatabaseSync } from "node:sqlite";
 
 import { openAcidCat } from "@nestor/acidcat";
 import type { AcidCat } from "@nestor/acidcat";
-import { seedInitialPortfolio } from "@nestor/acidcat/nestor";
+import {
+  NestorUpstreamErrorSchema,
+  seedInitialPortfolio,
+} from "@nestor/acidcat/nestor";
 import type { NestorControlPlane } from "@nestor/acidcat/nestor";
 import { DecisionClassifier } from "@nestor/acidcat/nestor-classifier";
 import {
@@ -73,9 +76,18 @@ function buildWorldLayer(
     DecisionClassifier.of({
       classifyDocsImpact: () => Effect.die("unused"),
       classifyPr: (input) =>
-        Effect.sync(() => {
+        Effect.gen(function* () {
           if (input.isExternalContributor) {
             world.externalPrClassifyCalls += 1;
+          }
+          if (input.number === 115) {
+            return yield* Effect.fail(
+              NestorUpstreamErrorSchema.make({
+                message: "Workers AI timeout",
+                service: "clef",
+                status: 503,
+              })
+            );
           }
           return {
             breakingChange: false,
@@ -250,7 +262,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
             ],
             latestRelease: "v0.3.0",
             openIssuesCount: 1,
-            openPrsCount: 1,
+            openPrsCount: 2,
             pullRequests: [
               {
                 additions: 12,
@@ -260,8 +272,8 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 baseRefName: "main",
                 body: "Fixes Nuxt 4 hydration typing",
                 changedFiles: 2,
-                checksState: "SUCCESS",
-                codeRabbitReviewState: "APPROVED",
+                checksState: "PENDING",
+                codeRabbitReviewState: "NONE",
                 createdAt: "2026-12-08T00:00:00Z",
                 deletions: 3,
                 files: ["src/module.ts", "test/basic.test.ts"],
@@ -276,6 +288,32 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 mergeable: "MERGEABLE",
                 number: prNumber,
                 title: "fix: Nuxt 4 hydration typing",
+                updatedAt: "2026-12-08T02:00:00Z",
+              },
+              {
+                additions: 5,
+                authorAssociation: "NONE",
+                authorLogin: "second-contributor",
+                autoMergeEnabled: false,
+                baseRefName: "main",
+                body: "Broken build PR",
+                changedFiles: 1,
+                checksState: "FAILURE",
+                codeRabbitReviewState: "CHANGES_REQUESTED",
+                createdAt: "2026-12-08T00:00:00Z",
+                deletions: 2,
+                files: ["src/plugin.ts"],
+                hasUnresolvedReviewThreads: true,
+                headRefName: "fix/broken",
+                headRefOid: "ext-sha-115",
+                id: "PR_ext_115",
+                isCrossRepository: true,
+                isDraft: false,
+                labels: [],
+                mergeStateStatus: "DIRTY",
+                mergeable: "CONFLICTING",
+                number: 115,
+                title: "fix: experimental plugin tweak",
                 updatedAt: "2026-12-08T02:00:00Z",
               },
             ],
@@ -298,12 +336,34 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
             assert.equal(firstSweep.value.sweptRepos, 1);
             assert.equal(firstSweep.value.automerged, 0);
             assert.equal(firstSweep.value.jobsEnqueued, 0);
-            assert.equal(firstSweep.value.needsReview, 2);
+            assert.equal(firstSweep.value.needsReview, 3);
+          }
+
+          const targetSnapshot = world.snapshots.find(
+            (snapshot) => snapshot.repo === repo
+          );
+          if (targetSnapshot !== undefined) {
+            world.snapshots = world.snapshots.map((snapshot) =>
+              snapshot.repo === repo
+                ? {
+                    ...snapshot,
+                    pullRequests: snapshot.pullRequests.map((pr) =>
+                      pr.number === 116
+                        ? {
+                            ...pr,
+                            checksState: "SUCCESS",
+                            codeRabbitReviewState: "APPROVED",
+                          }
+                        : pr
+                    ),
+                  }
+                : snapshot
+            );
           }
 
           const secondSweep = await catalog.nestor.sweep.run.execute({ repo });
           assert.equal(secondSweep.ok, true);
-          assert.equal(world.externalPrClassifyCalls, 1);
+          assert.equal(world.externalPrClassifyCalls, 2);
         })
     ),
     step(
@@ -372,6 +432,22 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           assert.equal(prItem.summary?.includes("CodeRabbit=APPROVED"), true);
           assert.equal(
             prItem.summary?.includes("Clef(bugfix, risk=low, conf=0.91)"),
+            true
+          );
+
+          const failedPrItem = group.worthReview.find(
+            (entry) => entry.kind === "pr" && entry.refNumber === 115
+          );
+          assert.ok(failedPrItem !== undefined);
+          assert.equal(failedPrItem.summary?.includes("CI=FAILURE"), true);
+          assert.equal(
+            failedPrItem.summary?.includes("CodeRabbit=CHANGES_REQUESTED"),
+            true
+          );
+          assert.equal(
+            failedPrItem.summary?.includes(
+              "Clef unavailable (fail-closed needs_review)"
+            ),
             true
           );
 

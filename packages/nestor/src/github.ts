@@ -710,7 +710,9 @@ function extractCodeRabbitReviewState(
     if (review.state === "CHANGES_REQUESTED") {
       return "CHANGES_REQUESTED";
     }
-    return "COMMENTED";
+    if (review.state === "COMMENTED") {
+      return "COMMENTED";
+    }
   }
   return "NONE";
 }
