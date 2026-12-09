@@ -38,7 +38,11 @@ export interface AuthOptions {
 
 export interface AuthSuccess {
   readonly authenticated: true;
-  readonly method: "bearer" | "cloudflare-access";
+  readonly method:
+    | "bearer"
+    | "cloudflare-access"
+    | "local-dev"
+    | "session-cookie";
   readonly subject: string;
 }
 
@@ -117,6 +121,23 @@ const decodeJwksResponse = Schema.decodeUnknownSync(JwksResponseSchema);
 const BEARER_SCHEME = "bearer";
 const ACCESS_HEADER = "Cf-Access-Jwt-Assertion";
 const ACCESS_COOKIE = "CF_Authorization";
+export const SESSION_COOKIE_NAME = "nestor_session";
+export const AUTH_LOGIN_PATH = "/auth/login";
+export const AUTH_LOGOUT_PATH = "/auth/logout";
+const SESSION_COOKIE_PREFIX = "nestor-session-v1:";
+const SESSION_COOKIE_MAX_AGE_SECONDS = 2_592_000;
+const LOGIN_BODY_MAX_BYTES = 4096;
+
+export type LoginErrorCode = "invalid-token";
+
+const JsonLoginPayloadSchema = Schema.fromJsonString(
+  Schema.Struct({
+    token: Schema.String,
+  })
+);
+
+// BOUNDARY: Decode JSON login payload from untrusted HTTP request body.
+const decodeJsonLoginPayload = Schema.decodeUnknownSync(JsonLoginPayloadSchema);
 
 const encoder = new TextEncoder();
 
@@ -128,6 +149,252 @@ export function unauthorizedResponse(): Response {
     },
     status: 401,
   });
+}
+
+function acceptsHtml(request: Request): boolean {
+  const accept = (request.headers.get("Accept") ?? "").toLowerCase();
+  return accept.includes("text/html");
+}
+
+function isSameOriginPost(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin === null) {
+    return true;
+  }
+  try {
+    return origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+function buildLoginHtml(errorCode: LoginErrorCode | null): string {
+  const errorBlock =
+    errorCode === "invalid-token"
+      ? '<p role="alert" style="color:#f87171;margin:0 0 12px;font-size:14px">Invalid token.</p>'
+      : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nestor Sign In</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif"><form method="POST" action="${AUTH_LOGIN_PATH}" style="width:min(360px,90vw);padding:24px;border:1px solid #27272a;border-radius:12px;background:#18181b"><h1 style="margin:0 0 8px;font-size:18px">Nestor</h1><p style="margin:0 0 16px;color:#a1a1aa;font-size:14px">Enter your bearer token to open the dashboard.</p>${errorBlock}<input type="password" name="token" required autofocus autocomplete="current-password" placeholder="NESTOR_BEARER_TOKEN" style="width:100%;box-sizing:border-box;padding:10px 12px;margin:0 0 12px;border:1px solid #3f3f46;border-radius:8px;background:#09090b;color:#f4f4f5;font-size:14px"><button type="submit" style="width:100%;padding:10px 12px;border:0;border-radius:8px;background:#fafafa;color:#09090b;font-weight:600;cursor:pointer">Sign in</button></form></body></html>`;
+}
+
+export function browserUnauthorizedResponse(
+  request: Request,
+  config: WorkerAuthConfig,
+  errorCode: LoginErrorCode | null = null
+): Response {
+  const hasBearer =
+    config.bearerToken !== undefined && config.bearerToken.length > 0;
+  if (!hasBearer || !acceptsHtml(request)) {
+    return unauthorizedResponse();
+  }
+  return new Response(buildLoginHtml(errorCode), {
+    headers: {
+      "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+      "Content-Type": "text/html; charset=utf-8",
+      "Referrer-Policy": "no-referrer",
+      "WWW-Authenticate": 'Bearer realm="nestor"',
+      "X-Frame-Options": "DENY",
+    },
+    status: 401,
+  });
+}
+
+async function deriveSessionCookieValue(bearerToken: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    encoder.encode(`${SESSION_COOKIE_PREFIX}${bearerToken}`)
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0")
+  ).join("");
+}
+
+function buildSessionSetCookieHeader(
+  requestUrl: string,
+  value: string,
+  maxAgeSeconds: number
+): string {
+  const isHttps = new URL(requestUrl).protocol === "https:";
+  const secureFlag = isHttps ? "; Secure" : "";
+  return `${SESSION_COOKIE_NAME}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${String(maxAgeSeconds)}${secureFlag}`;
+}
+
+type BoundedBodyResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false };
+
+async function readBoundedText(
+  request: Request,
+  maxBytes: number
+): Promise<BoundedBodyResult> {
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false };
+    }
+  }
+  const stream = request.body;
+  if (stream === null) {
+    return { ok: true, text: "" };
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let exceeded = false;
+  try {
+    for (;;) {
+      // oxlint-disable-next-line no-await-in-loop -- stream chunks must be read sequentially.
+      const next = await reader.read();
+      if (next.done) {
+        break;
+      }
+      totalBytes += next.value.byteLength;
+      if (totalBytes > maxBytes) {
+        exceeded = true;
+        break;
+      }
+      chunks.push(next.value);
+    }
+    if (exceeded) {
+      await reader.cancel();
+      return { ok: false };
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return {
+      ok: true,
+      text: new TextDecoder("utf-8", { fatal: true }).decode(combined),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseLoginToken(contentType: string, bodyText: string): string | null {
+  if (contentType.includes("application/json")) {
+    try {
+      const parsed = decodeJsonLoginPayload(bodyText);
+      const trimmed = parsed.token.trim();
+      return trimmed.length > 0 ? trimmed : null;
+    } catch {
+      return null;
+    }
+  }
+  const params = new URLSearchParams(bodyText);
+  const token = params.get("token")?.trim() ?? "";
+  return token.length > 0 ? token : null;
+}
+
+export async function handleAuthLoginRequest(
+  request: Request,
+  config: WorkerAuthConfig
+): Promise<Response> {
+  if (request.method === "GET") {
+    return browserUnauthorizedResponse(request, config);
+  }
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      headers: { Allow: "GET, POST", "Cache-Control": "no-store" },
+      status: 405,
+    });
+  }
+  if (!isSameOriginPost(request)) {
+    return new Response("Forbidden", {
+      headers: { "Cache-Control": "no-store" },
+      status: 403,
+    });
+  }
+  const expectedToken = config.bearerToken;
+  if (expectedToken === undefined || expectedToken.length === 0) {
+    return unauthorizedResponse();
+  }
+  const body = await readBoundedText(request, LOGIN_BODY_MAX_BYTES);
+  if (!body.ok) {
+    return new Response("Payload Too Large", {
+      headers: { "Cache-Control": "no-store" },
+      status: 413,
+    });
+  }
+  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
+  const candidate = parseLoginToken(contentType, body.text);
+  if (
+    candidate === null ||
+    !(await constantTimeEqual(candidate, expectedToken))
+  ) {
+    return browserUnauthorizedResponse(request, config, "invalid-token");
+  }
+  const sessionValue = await deriveSessionCookieValue(expectedToken);
+  const setCookie = buildSessionSetCookieHeader(
+    request.url,
+    sessionValue,
+    SESSION_COOKIE_MAX_AGE_SECONDS
+  );
+  if (acceptsHtml(request)) {
+    return new Response(null, {
+      headers: {
+        "Cache-Control": "no-store",
+        Location: "/",
+        "Set-Cookie": setCookie,
+      },
+      status: 303,
+    });
+  }
+  return Response.json(
+    { ok: true },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "Set-Cookie": setCookie,
+      },
+      status: 200,
+    }
+  );
+}
+
+export function handleAuthLogoutRequest(request: Request): Response {
+  if (request.method !== "POST") {
+    return new Response("Method Not Allowed", {
+      headers: { Allow: "POST", "Cache-Control": "no-store" },
+      status: 405,
+    });
+  }
+  if (!isSameOriginPost(request)) {
+    return new Response("Forbidden", {
+      headers: { "Cache-Control": "no-store" },
+      status: 403,
+    });
+  }
+  const clearCookie = buildSessionSetCookieHeader(request.url, "", 0);
+  if (acceptsHtml(request)) {
+    return new Response(null, {
+      headers: {
+        "Cache-Control": "no-store",
+        Location: "/",
+        "Set-Cookie": clearCookie,
+      },
+      status: 303,
+    });
+  }
+  return Response.json(
+    { ok: true },
+    {
+      headers: {
+        "Cache-Control": "no-store",
+        "Set-Cookie": clearCookie,
+      },
+      status: 200,
+    }
+  );
 }
 
 interface MutableWorkerAuthConfig {
@@ -211,23 +478,62 @@ function decodeBase64UrlText(segment: string): string {
   );
 }
 
+function extractCookieValue(
+  request: Request,
+  cookieName: string
+): string | null {
+  const cookieHeader = request.headers.get("Cookie");
+  if (cookieHeader === null) {
+    return null;
+  }
+  const prefix = `${cookieName}=`;
+  for (const part of cookieHeader.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(prefix)) {
+      const value = trimmed.slice(prefix.length).trim();
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
+
 function extractAccessJwt(request: Request): string | null {
   const headerToken = request.headers.get(ACCESS_HEADER);
   if (headerToken !== null && headerToken.trim().length > 0) {
     return headerToken.trim();
   }
-  const cookieHeader = request.headers.get("Cookie");
-  if (cookieHeader === null) {
-    return null;
+  return extractCookieValue(request, ACCESS_COOKIE);
+}
+
+function isLocalLoopbackHttpRequest(request: Request): boolean {
+  if (
+    request.headers.has("CF-Connecting-IP") ||
+    request.headers.has("CF-Ray")
+  ) {
+    return false;
   }
-  for (const part of cookieHeader.split(";")) {
-    const trimmed = part.trim();
-    if (trimmed.startsWith(`${ACCESS_COOKIE}=`)) {
-      const value = trimmed.slice(ACCESS_COOKIE.length + 1).trim();
-      return value.length > 0 ? value : null;
+  try {
+    const parsed = new URL(request.url);
+    if (parsed.protocol !== "http:") {
+      return false;
     }
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]"
+    );
+  } catch {
+    return false;
   }
-  return null;
+}
+
+function hasAnyConfiguredAuth(config: WorkerAuthConfig): boolean {
+  return (
+    (config.bearerToken !== undefined && config.bearerToken.length > 0) ||
+    (config.accessAudience !== undefined && config.accessAudience.length > 0) ||
+    (config.accessTeamDomain !== undefined &&
+      config.accessTeamDomain.length > 0)
+  );
 }
 
 function normalizeIssuerUrl(teamDomain: string): string {
@@ -421,20 +727,36 @@ export async function authorizeWorkerRequest(
   config: WorkerAuthConfig,
   options: AuthOptions = {}
 ): Promise<AuthOutcome> {
+  const expectedBearer = config.bearerToken;
   const bearerCandidate = extractBearerToken(
     request.headers.get("Authorization")
   );
   if (
     bearerCandidate !== null &&
-    config.bearerToken !== undefined &&
-    config.bearerToken.length > 0 &&
-    (await constantTimeEqual(bearerCandidate, config.bearerToken))
+    expectedBearer !== undefined &&
+    expectedBearer.length > 0 &&
+    (await constantTimeEqual(bearerCandidate, expectedBearer))
   ) {
     return {
       authenticated: true,
       method: "bearer",
       subject: "bearer-token",
     };
+  }
+  const sessionCookie = extractCookieValue(request, SESSION_COOKIE_NAME);
+  if (
+    sessionCookie !== null &&
+    expectedBearer !== undefined &&
+    expectedBearer.length > 0
+  ) {
+    const expectedSession = await deriveSessionCookieValue(expectedBearer);
+    if (await constantTimeEqual(sessionCookie, expectedSession)) {
+      return {
+        authenticated: true,
+        method: "session-cookie",
+        subject: "bearer-session",
+      };
+    }
   }
   const accessJwt = extractAccessJwt(request);
   if (accessJwt !== null) {
@@ -446,6 +768,13 @@ export async function authorizeWorkerRequest(
     if (verified !== null) {
       return verified;
     }
+  }
+  if (!hasAnyConfiguredAuth(config) && isLocalLoopbackHttpRequest(request)) {
+    return {
+      authenticated: true,
+      method: "local-dev",
+      subject: "local-dev",
+    };
   }
   return {
     authenticated: false,

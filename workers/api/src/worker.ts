@@ -85,7 +85,10 @@ export default Api.make(
               jwksCache,
             })
         );
-        if (decision.action === "unauthorized") {
+        if (
+          decision.action === "unauthorized" ||
+          decision.action === "response"
+        ) {
           return HttpServerResponse.fromWeb(decision.response);
         }
         if (decision.action === "do") {
