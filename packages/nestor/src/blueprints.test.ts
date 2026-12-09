@@ -70,7 +70,7 @@ testEffect(
       const profiles = listBlueprintProfiles();
       assert.deepEqual(
         profiles.map((entry) => entry.blueprint),
-        ["heb-stack", "nuxt-module", "rust-cli", "ts-lib"]
+        ["heb-stack", "ts-lib", "rust-cli", "nuxt-module"]
       );
 
       const nuxtProfile = getBlueprintProfile("nuxt-module");
@@ -80,6 +80,40 @@ testEffect(
         "Hebilicious/nuxt-module-template"
       );
       assert.deepEqual(nuxtProfile, BLUEPRINT_PROFILES["nuxt-module"]);
+      assert.equal(getBlueprintProfile("rust-cli")?.templateRepo, null);
+      assert.equal(getBlueprintProfile("ts-lib")?.templateRepo, null);
+      assert.equal(
+        getBlueprintProfile("heb-stack")?.templateRepo,
+        "Hebilicious/heb-stack"
+      );
+
+      const fullCompliantAllKinds = makeFilesSummary({
+        cargoTomlText: '[package]\nname = "cli"\n',
+      });
+      for (const profile of profiles) {
+        const result = evaluateBlueprintDrift(
+          profile.blueprint,
+          fullCompliantAllKinds
+        );
+        assert.equal(result.hasDrift, false);
+        assert.deepEqual(result.missingChecks, []);
+      }
+
+      const rustMissingCargo = evaluateBlueprintDrift(
+        "rust-cli",
+        makeFilesSummary({ cargoTomlText: null })
+      );
+      assert.equal(rustMissingCargo.hasDrift, true);
+      assert.deepEqual(rustMissingCargo.missingChecks, ["cargo_toml"]);
+
+      const tsLibWithoutMoon = evaluateBlueprintDrift(
+        "ts-lib",
+        makeFilesSummary({
+          moonWorkspaceText: null,
+          pnpmWorkspaceText: null,
+        })
+      );
+      assert.equal(tsLibWithoutMoon.hasDrift, false);
 
       const modernizedTemplate = makeFilesSummary();
       const templateDrift = evaluateBlueprintDrift(

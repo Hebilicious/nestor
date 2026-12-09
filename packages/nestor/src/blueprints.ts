@@ -1,3 +1,4 @@
+import { BlueprintKindSchema } from "./contracts.ts";
 import type { BlueprintKind } from "./contracts.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
@@ -74,7 +75,7 @@ export const BLUEPRINT_PROFILES: Readonly<
       "heb_release_workflow",
       "skills_and_agents",
     ],
-    templateRepo: "Hebilicious/gommage",
+    templateRepo: null,
   },
   "ts-lib": {
     blueprint: "ts-lib",
@@ -156,12 +157,7 @@ export function getBlueprintProfile(
 }
 
 export function listBlueprintProfiles(): readonly BlueprintProfileDefinition[] {
-  return [
-    BLUEPRINT_PROFILES["heb-stack"],
-    BLUEPRINT_PROFILES["nuxt-module"],
-    BLUEPRINT_PROFILES["rust-cli"],
-    BLUEPRINT_PROFILES["ts-lib"],
-  ];
+  return BlueprintKindSchema.literals.map((kind) => BLUEPRINT_PROFILES[kind]);
 }
 
 export function evaluateBlueprintDrift(

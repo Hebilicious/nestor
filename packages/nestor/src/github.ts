@@ -318,7 +318,9 @@ const RawRepositorySchema = Schema.Struct({
   moonYml: Schema.NullOr(BlobObjectSchema),
   nameWithOwner: Schema.String,
   oxfmtConfig: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  oxfmtrcJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   oxlintConfig: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  oxlintrcJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   packageJson: Schema.NullOr(BlobObjectSchema),
   pnpmWorkspace: Schema.NullOr(BlobObjectSchema),
   pullRequests: Schema.Struct({
@@ -327,10 +329,13 @@ const RawRepositorySchema = Schema.Struct({
   }),
   pyprojectToml: Schema.NullOr(BlobObjectSchema),
   readmeMd: Schema.NullOr(BlobObjectSchema),
+  releasePleaseYml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   releaseYaml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   releaseYml: Schema.NullOr(BlobObjectSchema),
   renovateHiddenJson: Schema.NullOr(BlobObjectSchema),
   renovateJson: Schema.NullOr(BlobObjectSchema),
+  renovateJson5: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  renovatercJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   skillsDir: Schema.NullOr(TreeObjectSchema),
   stargazerCount: Schema.Int,
 });
@@ -465,13 +470,18 @@ const REPO_SNAPSHOT_FRAGMENT = `
     jsrJson: object(expression: "HEAD:jsr.json") { ... on Blob { text } }
     moonYml: object(expression: "HEAD:.moon/workspace.yml") { ... on Blob { text } }
     oxlintConfig: object(expression: "HEAD:oxlint.config.ts") { ... on Blob { text } }
+    oxlintrcJson: object(expression: "HEAD:.oxlintrc.json") { ... on Blob { text } }
     oxfmtConfig: object(expression: "HEAD:oxfmt.config.ts") { ... on Blob { text } }
+    oxfmtrcJson: object(expression: "HEAD:.oxfmtrc.json") { ... on Blob { text } }
     renovateJson: object(expression: "HEAD:renovate.json") { ... on Blob { text } }
     renovateHiddenJson: object(expression: "HEAD:.github/renovate.json") { ... on Blob { text } }
+    renovateJson5: object(expression: "HEAD:renovate.json5") { ... on Blob { text } }
+    renovatercJson: object(expression: "HEAD:.renovaterc.json") { ... on Blob { text } }
     coderabbitYaml: object(expression: "HEAD:coderabbit.yaml") { ... on Blob { text } }
     coderabbitHiddenYaml: object(expression: "HEAD:.coderabbit.yaml") { ... on Blob { text } }
     releaseYml: object(expression: "HEAD:.github/workflows/release.yml") { ... on Blob { text } }
     releaseYaml: object(expression: "HEAD:.github/workflows/release.yaml") { ... on Blob { text } }
+    releasePleaseYml: object(expression: "HEAD:.github/workflows/release-please.yml") { ... on Blob { text } }
     readmeMd: object(expression: "HEAD:README.md") { ... on Blob { text } }
     agentsMd: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
     skillsDir: object(expression: "HEAD:.agents/skills") { ... on Tree { entries { name } } }
@@ -593,11 +603,26 @@ function blobText(blob: typeof BlobObjectSchema.Type | null): string | null {
   return blob?.text ?? null;
 }
 
+function pickPreferredRenovateConfig(
+  candidates: readonly (string | null)[]
+): string | null {
+  const present = candidates.filter((text): text is string => text !== null);
+  return (
+    present.find((text) => text.includes("Hebilicious/renovate-config")) ??
+    present[0] ??
+    null
+  );
+}
+
 function extractFilesSummary(
   raw: typeof RawRepositorySchema.Type
 ): GitHubRepoFilesSummary {
-  const renovatePrimary = blobText(raw.renovateJson);
-  const renovateFallback = blobText(raw.renovateHiddenJson);
+  const renovateConfigText = pickPreferredRenovateConfig([
+    blobText(raw.renovateJson),
+    blobText(raw.renovateHiddenJson),
+    blobText(raw.renovateJson5 ?? null),
+    blobText(raw.renovatercJson ?? null),
+  ]);
   const skillsEntries = raw.skillsDir?.entries;
   return {
     agentsMdText: blobText(raw.agentsMd),
@@ -607,15 +632,19 @@ function extractFilesSummary(
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
     moonWorkspaceText: blobText(raw.moonYml),
-    oxfmtConfigText: blobText(raw.oxfmtConfig ?? null),
-    oxlintConfigText: blobText(raw.oxlintConfig ?? null),
+    oxfmtConfigText:
+      blobText(raw.oxfmtConfig ?? null) ?? blobText(raw.oxfmtrcJson ?? null),
+    oxlintConfigText:
+      blobText(raw.oxlintConfig ?? null) ?? blobText(raw.oxlintrcJson ?? null),
     packageJsonText: blobText(raw.packageJson),
     pnpmWorkspaceText: blobText(raw.pnpmWorkspace),
     pyprojectText: blobText(raw.pyprojectToml),
     readmeText: blobText(raw.readmeMd),
     releaseWorkflowText:
-      blobText(raw.releaseYml) ?? blobText(raw.releaseYaml ?? null),
-    renovateConfigText: renovatePrimary ?? renovateFallback,
+      blobText(raw.releaseYml) ??
+      blobText(raw.releaseYaml ?? null) ??
+      blobText(raw.releasePleaseYml ?? null),
+    renovateConfigText,
   };
 }
 
