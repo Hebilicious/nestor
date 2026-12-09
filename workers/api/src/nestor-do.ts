@@ -129,8 +129,9 @@ export interface NestorDoStorageInitResult {
 }
 
 /**
- * Initialize Durable Object SQLite schema and idempotently seed portfolio policies
- * and pilot runtime config inside a single synchronous transaction on DO cold start.
+ * Initialize Durable Object SQLite schema via `durableObjectStoreLayer` and then
+ * idempotently seed portfolio policies and pilot runtime config inside a synchronous
+ * `transactionSync` block on DO cold start.
  */
 export function initializeNestorDoStorage(
   sqlStorage: DurableObjectSqlStorage,
