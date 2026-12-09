@@ -260,13 +260,13 @@ function buildTemplateSyncInstructions(
   if (kind === "skills") {
     return [
       "- Propagate canonical `.agents/skills` files cleanly for this repository (keeping `.claude/skills` symlinked to `../.agents/skills` where appropriate) and update ONLY the `<!-- nestor:agents-core:start -->...<!-- nestor:agents-core:end -->` section of `AGENTS.md` without modifying prose outside those markers.",
-      "- Never add `.coderabbit.yaml` or any CodeRabbit configuration or compliance checks.",
+      "- Never add third-party PR review bot configuration files.",
     ];
   }
   if (kind === "readme") {
     return [
       "- Update ONLY the HTML-marker-delimited README sections (`<!-- nestor:badges:start -->`, `<!-- nestor:install:start -->`, `<!-- nestor:docs:start -->`, `<!-- nestor:license:start -->` and their matching `...:end -->` markers) without changing hand-written prose outside those markers.",
-      "- Never add `.coderabbit.yaml` or any CodeRabbit configuration or compliance checks.",
+      "- Never add third-party PR review bot configuration files.",
     ];
   }
   return [];

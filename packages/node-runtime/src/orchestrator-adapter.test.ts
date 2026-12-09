@@ -898,7 +898,9 @@ testEffect(
         const [templatePrompt] = templatePrompts;
         assert.ok(templatePrompt !== undefined);
         assert.equal(
-          templatePrompt.includes("Never add `.coderabbit.yaml`"),
+          templatePrompt.includes(
+            "Never add third-party PR review bot configuration files."
+          ),
           true
         );
         if (templateKind === "skills") {
