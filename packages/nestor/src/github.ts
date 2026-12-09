@@ -117,7 +117,6 @@ export interface GitHubPullRequestSummary {
 export interface GitHubRepoFilesSummary {
   readonly agentsMdText: string | null;
   readonly cargoTomlText: string | null;
-  readonly hasCodeRabbitConfig: boolean;
   readonly hasSkillsDir: boolean;
   readonly jsrJsonText: string | null;
   readonly moonWorkspaceText: string | null;
@@ -135,7 +134,6 @@ export interface GitHubRepoSnapshot {
   readonly defaultBranch: string;
   readonly files: GitHubRepoFilesSummary;
   readonly isArchived: boolean;
-  readonly isPrivate?: boolean;
   readonly issues: readonly GitHubIssueSummary[];
   readonly latestRelease: string | null;
   readonly openIssuesCount: number;
@@ -323,11 +321,8 @@ const RawPullRequestSchema = Schema.Struct({
 const RawRepositorySchema = Schema.Struct({
   agentsMd: Schema.NullOr(BlobObjectSchema),
   cargoToml: Schema.NullOr(BlobObjectSchema),
-  coderabbitHiddenYaml: Schema.NullOr(BlobObjectSchema),
-  coderabbitYaml: Schema.NullOr(BlobObjectSchema),
   defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String })),
   isArchived: Schema.Boolean,
-  isPrivate: Schema.optionalKey(Schema.Boolean),
   issues: Schema.Struct({
     nodes: Schema.Array(RawIssueSchema),
     totalCount: Schema.Int,
@@ -432,7 +427,6 @@ const REPO_SNAPSHOT_FRAGMENT = `
   fragment NestorRepoFields on Repository {
     nameWithOwner
     isArchived
-    isPrivate
     stargazerCount
     defaultBranchRef { name }
     latestRelease { tagName }
@@ -503,8 +497,6 @@ const REPO_SNAPSHOT_FRAGMENT = `
     renovateHiddenJson: object(expression: "HEAD:.github/renovate.json") { ... on Blob { text } }
     renovateJson5: object(expression: "HEAD:renovate.json5") { ... on Blob { text } }
     renovatercJson: object(expression: "HEAD:.renovaterc.json") { ... on Blob { text } }
-    coderabbitYaml: object(expression: "HEAD:coderabbit.yaml") { ... on Blob { text } }
-    coderabbitHiddenYaml: object(expression: "HEAD:.coderabbit.yaml") { ... on Blob { text } }
     releaseYml: object(expression: "HEAD:.github/workflows/release.yml") { ... on Blob { text } }
     releaseYaml: object(expression: "HEAD:.github/workflows/release.yaml") { ... on Blob { text } }
     releasePleaseYml: object(expression: "HEAD:.github/workflows/release-please.yml") { ... on Blob { text } }
@@ -653,8 +645,6 @@ function extractFilesSummary(
   return {
     agentsMdText: blobText(raw.agentsMd),
     cargoTomlText: blobText(raw.cargoToml),
-    hasCodeRabbitConfig:
-      raw.coderabbitYaml !== null || raw.coderabbitHiddenYaml !== null,
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
     moonWorkspaceText: blobText(raw.moonYml),
@@ -762,7 +752,6 @@ function mapRawRepository(
     defaultBranch: raw.defaultBranchRef?.name ?? "main",
     files: extractFilesSummary(raw),
     isArchived: raw.isArchived,
-    isPrivate: raw.isPrivate ?? false,
     issues: raw.issues.nodes.map(mapRawIssue),
     latestRelease: raw.latestRelease?.tagName ?? null,
     openIssuesCount: raw.issues.totalCount,

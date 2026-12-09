@@ -215,11 +215,8 @@ testEffect(
                       r0: {
                         agentsMd: { text: "# AGENTS" },
                         cargoToml: null,
-                        coderabbitHiddenYaml: { text: "reviews: {}" },
-                        coderabbitYaml: null,
                         defaultBranchRef: { name: "main" },
                         isArchived: false,
-                        isPrivate: false,
                         issues: {
                           nodes: [
                             {
@@ -309,11 +306,8 @@ testEffect(
                       r1: {
                         agentsMd: null,
                         cargoToml: null,
-                        coderabbitHiddenYaml: null,
-                        coderabbitYaml: null,
                         defaultBranchRef: { name: "master" },
                         isArchived: true,
-                        isPrivate: true,
                         issues: { nodes: [], totalCount: 0 },
                         jsrJson: null,
                         latestRelease: null,
@@ -395,7 +389,6 @@ testEffect(
           assert.fail("Expected active and archived snapshots");
         }
         assert.equal(activeRepo.isArchived, false);
-        assert.equal(activeRepo.isPrivate, false);
         assert.equal(activeRepo.issues[0]?.authorAssociation, "OWNER");
         assert.equal(activeRepo.latestRelease, "v0.1.0");
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
@@ -408,12 +401,10 @@ testEffect(
           activeRepo.pullRequests[0]?.hasUnresolvedReviewThreads,
           false
         );
-        assert.equal(activeRepo.files.hasCodeRabbitConfig, true);
         assert.equal(activeRepo.files.hasSkillsDir, true);
         assert.equal(activeRepo.files.oxlintConfigText, "export default {};");
         assert.equal(activeRepo.files.oxfmtConfigText, "export default {};");
         assert.equal(archivedRepo.isArchived, true);
-        assert.equal(archivedRepo.isPrivate, true);
         assert.equal(archivedRepo.stars, 105);
         assert.equal(archivedRepo.files.oxlintConfigText, "{}");
         assert.equal(archivedRepo.files.oxfmtConfigText, "{}");

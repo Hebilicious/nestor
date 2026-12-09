@@ -31,7 +31,6 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
-    hasCodeRabbitConfig: true,
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText,
@@ -514,7 +513,6 @@ testEffect(
           tx.upsertRepoSnapshot({
             compliance: {
               blueprintDrift: false,
-              coderabbit: true,
               hebRelease: true,
               readme: true,
               renovate: true,

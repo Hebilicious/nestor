@@ -27,7 +27,7 @@
   },
   "capabilities": {
     "nestor.compliance.audit": {
-      "description": "Inspect Renovate, CodeRabbit, heb-release, skills, README, and blueprint compliance across repositories.",
+      "description": "Inspect Renovate, heb-release, skills, README, and blueprint compliance across repositories.",
       "audience": [
         "mcp",
         "cli",
@@ -75,13 +75,7 @@
                     "blueprintDrift": {
                       "type": "boolean"
                     },
-                    "coderabbit": {
-                      "type": "boolean"
-                    },
                     "hebRelease": {
-                      "type": "boolean"
-                    },
-                    "isPrivate": {
                       "type": "boolean"
                     },
                     "readme": {
@@ -96,7 +90,6 @@
                   },
                   "required": [
                     "blueprintDrift",
-                    "coderabbit",
                     "hebRelease",
                     "readme",
                     "renovate",
@@ -983,13 +976,7 @@
                             "blueprintDrift": {
                               "type": "boolean"
                             },
-                            "coderabbit": {
-                              "type": "boolean"
-                            },
                             "hebRelease": {
-                              "type": "boolean"
-                            },
-                            "isPrivate": {
                               "type": "boolean"
                             },
                             "readme": {
@@ -1004,7 +991,6 @@
                           },
                           "required": [
                             "blueprintDrift",
-                            "coderabbit",
                             "hebRelease",
                             "readme",
                             "renovate",

@@ -4,7 +4,6 @@ import type { GitHubRepoFilesSummary } from "./github.ts";
 
 export type BlueprintCheckId =
   | "cargo_toml"
-  | "coderabbit_config"
   | "heb_release_workflow"
   | "moon_workspace"
   | "oxfmt_config"
@@ -18,10 +17,6 @@ export interface BlueprintProfileDefinition {
   readonly description: string;
   readonly requiredChecks: readonly BlueprintCheckId[];
   readonly templateRepo: string | null;
-}
-
-export interface BlueprintDriftOptions {
-  readonly isPrivate?: boolean;
 }
 
 export interface BlueprintDriftReport {
@@ -46,7 +41,6 @@ export const BLUEPRINT_PROFILES: Readonly<
       "oxlint_config",
       "oxfmt_config",
       "renovate_preset",
-      "coderabbit_config",
       "heb_release_workflow",
       "skills_and_agents",
     ],
@@ -55,14 +49,13 @@ export const BLUEPRINT_PROFILES: Readonly<
   "nuxt-module": {
     blueprint: "nuxt-module",
     description:
-      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, CodeRabbit, and heb-release OIDC.",
+      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, and heb-release OIDC.",
     requiredChecks: [
       "moon_workspace",
       "pnpm_workspace",
       "oxlint_config",
       "oxfmt_config",
       "renovate_preset",
-      "coderabbit_config",
       "heb_release_workflow",
       "skills_and_agents",
     ],
@@ -71,11 +64,10 @@ export const BLUEPRINT_PROFILES: Readonly<
   "rust-cli": {
     blueprint: "rust-cli",
     description:
-      "Rust CLI blueprint with Cargo, Renovate preset, CodeRabbit, agent skills, and heb-release OIDC.",
+      "Rust CLI blueprint with Cargo, Renovate preset, agent skills, and heb-release OIDC.",
     requiredChecks: [
       "cargo_toml",
       "renovate_preset",
-      "coderabbit_config",
       "heb_release_workflow",
       "skills_and_agents",
     ],
@@ -84,12 +76,11 @@ export const BLUEPRINT_PROFILES: Readonly<
   "ts-lib": {
     blueprint: "ts-lib",
     description:
-      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, CodeRabbit, agent skills, and heb-release OIDC.",
+      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, agent skills, and heb-release OIDC.",
     requiredChecks: [
       "oxlint_config",
       "oxfmt_config",
       "renovate_preset",
-      "coderabbit_config",
       "heb_release_workflow",
       "skills_and_agents",
     ],
@@ -119,9 +110,6 @@ function satisfiesBlueprintCheck(
   switch (check) {
     case "cargo_toml": {
       return files.cargoTomlText !== null;
-    }
-    case "coderabbit_config": {
-      return files.hasCodeRabbitConfig;
     }
     case "heb_release_workflow": {
       return hasHebReleaseWorkflow(files);
@@ -166,8 +154,7 @@ export function listBlueprintProfiles(): readonly BlueprintProfileDefinition[] {
 
 export function evaluateBlueprintDrift(
   blueprint: BlueprintKind | null,
-  files: GitHubRepoFilesSummary,
-  options?: BlueprintDriftOptions
+  files: GitHubRepoFilesSummary
 ): BlueprintDriftReport {
   const profile = getBlueprintProfile(blueprint);
   if (profile === null) {
@@ -179,11 +166,7 @@ export function evaluateBlueprintDrift(
     };
   }
 
-  const isPrivate = options?.isPrivate === true;
-  const requiredChecks = isPrivate
-    ? profile.requiredChecks.filter((check) => check !== "coderabbit_config")
-    : profile.requiredChecks;
-  const missingChecks = requiredChecks.filter(
+  const missingChecks = profile.requiredChecks.filter(
     (check) => !satisfiesBlueprintCheck(check, files)
   );
   return {

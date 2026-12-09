@@ -122,7 +122,7 @@ export const metricsCollectCapability = Capability.make({
 export const complianceAuditCapability = Capability.make({
   audience: READ_AUDIENCE,
   description:
-    "Inspect Renovate, CodeRabbit, heb-release, skills, README, and blueprint compliance across repositories.",
+    "Inspect Renovate, heb-release, skills, README, and blueprint compliance across repositories.",
   failures: [NestorStorageErrorSchema],
   id: "nestor.compliance.audit",
   input: ComplianceAuditInputSchema,
