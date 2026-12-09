@@ -20,6 +20,10 @@ export interface BlueprintProfileDefinition {
   readonly templateRepo: string | null;
 }
 
+export interface BlueprintDriftOptions {
+  readonly isPrivate?: boolean;
+}
+
 export interface BlueprintDriftReport {
   readonly blueprint: BlueprintKind | null;
   readonly hasDrift: boolean;
@@ -162,7 +166,8 @@ export function listBlueprintProfiles(): readonly BlueprintProfileDefinition[] {
 
 export function evaluateBlueprintDrift(
   blueprint: BlueprintKind | null,
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  options?: BlueprintDriftOptions
 ): BlueprintDriftReport {
   const profile = getBlueprintProfile(blueprint);
   if (profile === null) {
@@ -174,7 +179,11 @@ export function evaluateBlueprintDrift(
     };
   }
 
-  const missingChecks = profile.requiredChecks.filter(
+  const isPrivate = options?.isPrivate === true;
+  const requiredChecks = isPrivate
+    ? profile.requiredChecks.filter((check) => check !== "coderabbit_config")
+    : profile.requiredChecks;
+  const missingChecks = requiredChecks.filter(
     (check) => !satisfiesBlueprintCheck(check, files)
   );
   return {

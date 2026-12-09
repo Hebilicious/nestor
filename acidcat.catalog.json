@@ -81,6 +81,9 @@
                     "hebRelease": {
                       "type": "boolean"
                     },
+                    "isPrivate": {
+                      "type": "boolean"
+                    },
                     "readme": {
                       "type": "boolean"
                     },
@@ -984,6 +987,9 @@
                               "type": "boolean"
                             },
                             "hebRelease": {
+                              "type": "boolean"
+                            },
+                            "isPrivate": {
                               "type": "boolean"
                             },
                             "readme": {

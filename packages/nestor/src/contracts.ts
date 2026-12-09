@@ -141,6 +141,7 @@ export const ComplianceFlagsSchema = Schema.Struct({
   blueprintDrift: Schema.Boolean,
   coderabbit: Schema.Boolean,
   hebRelease: Schema.Boolean,
+  isPrivate: Schema.optionalKey(Schema.Boolean),
   readme: Schema.Boolean,
   renovate: Schema.Boolean,
   skills: Schema.Boolean,
