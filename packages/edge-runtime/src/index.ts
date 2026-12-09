@@ -5,8 +5,14 @@ import { unconfiguredControlPlaneLayer } from "@nestor/acidcat/nestor";
 import { nestorRpcResponse } from "@nestor/rpc/server";
 
 export {
+  AUTH_LOGIN_PATH,
+  AUTH_LOGOUT_PATH,
+  SESSION_COOKIE_NAME,
   authorizeWorkerRequest,
+  browserUnauthorizedResponse,
   createJwksCache,
+  handleAuthLoginRequest,
+  handleAuthLogoutRequest,
   unauthorizedResponse,
   workerAuthConfigFromEnv,
 } from "./auth.ts";

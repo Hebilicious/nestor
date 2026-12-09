@@ -4,8 +4,11 @@ import { Effect, Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import {
+  SESSION_COOKIE_NAME,
   authorizeWorkerRequest,
   createJwksCache,
+  handleAuthLoginRequest,
+  handleAuthLogoutRequest,
   workerAuthConfigFromEnv,
 } from "./auth.ts";
 import type { JwkKeyEntry, WorkerAuthConfig } from "./auth.ts";
@@ -356,5 +359,154 @@ testEffect(
           )
       );
       assert.equal(expiredOutcome.authenticated, false);
+    })
+);
+
+testEffect(
+  "authenticates valid derived session cookies from /auth/login and clears on /auth/logout",
+  () =>
+    Effect.gen(function* () {
+      const config: WorkerAuthConfig = { bearerToken: "secret-browser-token" };
+
+      const badLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: "token=wrong-token",
+              headers: {
+                Accept: "text/html",
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(badLogin.status, 401);
+      assert.equal(badLogin.headers.get("Set-Cookie"), null);
+      assert.equal(
+        (yield* Effect.promise(async () => await badLogin.text())).includes(
+          "Invalid token."
+        ),
+        true
+      );
+
+      const goodLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: "token=secret-browser-token",
+              headers: {
+                Accept: "text/html",
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(goodLogin.status, 303);
+      assert.equal(goodLogin.headers.get("Location"), "/");
+      const setCookie = goodLogin.headers.get("Set-Cookie") ?? "";
+      assert.equal(setCookie.startsWith(`${SESSION_COOKIE_NAME}=`), true);
+      assert.equal(setCookie.includes("HttpOnly"), true);
+      assert.equal(setCookie.includes("SameSite=Lax"), true);
+      assert.equal(setCookie.includes("Secure"), true);
+      assert.equal(setCookie.includes("secret-browser-token"), false);
+
+      const cookiePair = setCookie.split(";")[0] ?? "";
+      const cookieAuth = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/rpc", {
+              headers: { Cookie: cookiePair },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.deepEqual(cookieAuth, {
+        authenticated: true,
+        method: "session-cookie",
+        subject: "bearer-session",
+      });
+
+      const forgedCookie = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/rpc", {
+              headers: { Cookie: `${SESSION_COOKIE_NAME}=deadbeef` },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(forgedCookie.authenticated, false);
+
+      const jsonLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("http://localhost:1337/auth/login", {
+              body: JSON.stringify({ token: "secret-browser-token" }),
+              headers: { "Content-Type": "application/json" },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(jsonLogin.status, 200);
+      assert.equal(
+        (jsonLogin.headers.get("Set-Cookie") ?? "").includes("Secure"),
+        false
+      );
+
+      const logout = handleAuthLogoutRequest(
+        new Request("https://nestor.example.com/auth/logout", {
+          headers: { Accept: "text/html" },
+          method: "POST",
+        })
+      );
+      assert.equal(logout.status, 303);
+      assert.equal(
+        (logout.headers.get("Set-Cookie") ?? "").includes("Max-Age=0"),
+        true
+      );
+    })
+);
+
+testEffect(
+  "allows local loopback dev passthrough only when no auth secrets are configured",
+  () =>
+    Effect.gen(function* () {
+      const localUnconfigured = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("http://localhost:1337/", { method: "GET" }),
+            {}
+          )
+      );
+      assert.deepEqual(localUnconfigured, {
+        authenticated: true,
+        method: "local-dev",
+        subject: "local-dev",
+      });
+
+      const localConfigured = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("http://localhost:1337/", { method: "GET" }),
+            { bearerToken: "local-secret" }
+          )
+      );
+      assert.equal(localConfigured.authenticated, false);
+
+      const httpsLocalUnconfigured = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://localhost:1337/", { method: "GET" }),
+            {}
+          )
+      );
+      assert.equal(httpsLocalUnconfigured.authenticated, false);
     })
 );
