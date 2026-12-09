@@ -78,14 +78,51 @@
                     "hebRelease": {
                       "type": "boolean"
                     },
+                    "missingChecks": {
+                      "items": {
+                        "enum": [
+                          "cargo_toml",
+                          "heb_release_workflow",
+                          "moon_workspace",
+                          "oxfmt_config",
+                          "oxlint_config",
+                          "pnpm_workspace",
+                          "renovate_preset",
+                          "sha_pinned_actions",
+                          "skills_and_agents"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "readme": {
                       "type": "boolean"
                     },
                     "renovate": {
                       "type": "boolean"
                     },
+                    "shaPinnedActions": {
+                      "type": "boolean"
+                    },
                     "skills": {
                       "type": "boolean"
+                    },
+                    "skippedChecks": {
+                      "items": {
+                        "enum": [
+                          "cargo_toml",
+                          "heb_release_workflow",
+                          "moon_workspace",
+                          "oxfmt_config",
+                          "oxlint_config",
+                          "pnpm_workspace",
+                          "renovate_preset",
+                          "sha_pinned_actions",
+                          "skills_and_agents"
+                        ],
+                        "type": "string"
+                      },
+                      "type": "array"
                     }
                   },
                   "required": [
@@ -110,8 +147,42 @@
                 "isMoonrepo": {
                   "type": "boolean"
                 },
+                "missingChecks": {
+                  "items": {
+                    "enum": [
+                      "cargo_toml",
+                      "heb_release_workflow",
+                      "moon_workspace",
+                      "oxfmt_config",
+                      "oxlint_config",
+                      "pnpm_workspace",
+                      "renovate_preset",
+                      "sha_pinned_actions",
+                      "skills_and_agents"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
                 "repo": {
                   "type": "string"
+                },
+                "skippedChecks": {
+                  "items": {
+                    "enum": [
+                      "cargo_toml",
+                      "heb_release_workflow",
+                      "moon_workspace",
+                      "oxfmt_config",
+                      "oxlint_config",
+                      "pnpm_workspace",
+                      "renovate_preset",
+                      "sha_pinned_actions",
+                      "skills_and_agents"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
                 },
                 "templateRepo": {
                   "anyOf": [
@@ -979,14 +1050,51 @@
                             "hebRelease": {
                               "type": "boolean"
                             },
+                            "missingChecks": {
+                              "items": {
+                                "enum": [
+                                  "cargo_toml",
+                                  "heb_release_workflow",
+                                  "moon_workspace",
+                                  "oxfmt_config",
+                                  "oxlint_config",
+                                  "pnpm_workspace",
+                                  "renovate_preset",
+                                  "sha_pinned_actions",
+                                  "skills_and_agents"
+                                ],
+                                "type": "string"
+                              },
+                              "type": "array"
+                            },
                             "readme": {
                               "type": "boolean"
                             },
                             "renovate": {
                               "type": "boolean"
                             },
+                            "shaPinnedActions": {
+                              "type": "boolean"
+                            },
                             "skills": {
                               "type": "boolean"
+                            },
+                            "skippedChecks": {
+                              "items": {
+                                "enum": [
+                                  "cargo_toml",
+                                  "heb_release_workflow",
+                                  "moon_workspace",
+                                  "oxfmt_config",
+                                  "oxlint_config",
+                                  "pnpm_workspace",
+                                  "renovate_preset",
+                                  "sha_pinned_actions",
+                                  "skills_and_agents"
+                                ],
+                                "type": "string"
+                              },
+                              "type": "array"
                             }
                           },
                           "required": [

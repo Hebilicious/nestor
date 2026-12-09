@@ -526,7 +526,9 @@ export function collectPortfolioMetrics(
         clones: 0,
         views: 0,
       };
-      const blueprint = policyByRepo.get(remote.repo)?.blueprint ?? null;
+      const policy = policyByRepo.get(remote.repo);
+      const blueprint = policy?.blueprint ?? null;
+      const overrides = policy?.overrides ?? null;
       const breakdown = buildRepoSnapshotBreakdown({
         packageResult: collected,
         releaseDelta1d,
@@ -539,7 +541,7 @@ export function collectPortfolioMetrics(
 
       yield* store.withSyncTx((tx) => {
         tx.upsertRepoSnapshot({
-          compliance: deriveComplianceFlags(remote.files, blueprint),
+          compliance: deriveComplianceFlags(remote.files, blueprint, overrides),
           defaultBranch: remote.defaultBranch,
           isArchived: remote.isArchived,
           isMoonrepo:

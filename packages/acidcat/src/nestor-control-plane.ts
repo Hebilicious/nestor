@@ -17,13 +17,16 @@ export type {
 } from "@nestor/nestor/automerge-policy";
 export {
   BLUEPRINT_PROFILES,
+  applyStoredComplianceOverrides,
   evaluateBlueprintDrift,
   getBlueprintProfile,
   hasCompliantReleaseSetup,
   hasHebReleaseWorkflow,
   hasKazixReleaseSetup,
   hasRenovatePreset,
+  hasShaPinnedWorkflowActions,
   listBlueprintProfiles,
+  parsePolicyComplianceOverrides,
 } from "@nestor/nestor/blueprints";
 export type {
   BlueprintCheckId,

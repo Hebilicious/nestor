@@ -270,7 +270,8 @@ body {
   white-space: nowrap;
 }
 
-.pkg-cell {
+.pkg-cell,
+.badge-row {
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-size-1);

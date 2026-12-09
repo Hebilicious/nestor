@@ -234,6 +234,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
             files: {
               agentsMdText: null,
               cargoTomlText: null,
+              ciWorkflowText: null,
               hasSkillsDir: false,
               jsrJsonText: null,
               kazixConfigText: null,

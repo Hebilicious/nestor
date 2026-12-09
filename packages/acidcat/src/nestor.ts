@@ -1,5 +1,6 @@
 export {
   AgentLedgerRecordSchema,
+  BlueprintCheckIdSchema,
   ComplianceAuditOutputSchema,
   ConfigGetOutputSchema,
   ConfigSetOutputSchema,
@@ -28,6 +29,7 @@ export {
   RenovateBatchItemSchema,
   SweepRunOutputSchema,
   type AgentLedgerRecord,
+  type BlueprintCheckId,
   type ClaimedJob,
   type ComplianceAuditEntry,
   type ComplianceAuditInput,

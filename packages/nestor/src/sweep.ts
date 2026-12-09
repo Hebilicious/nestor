@@ -11,9 +11,11 @@ import {
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import {
+  applyStoredComplianceOverrides,
   evaluateBlueprintDrift,
   getBlueprintProfile,
   hasCompliantReleaseSetup,
+  hasShaPinnedWorkflowActions,
 } from "./blueprints.ts";
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
@@ -106,16 +108,21 @@ export function deriveEffectiveTier(
 
 export function deriveComplianceFlags(
   files: GitHubRepoFilesSummary,
-  blueprint: BlueprintKind | null = null
+  blueprint: BlueprintKind | null = null,
+  overrides: Schema.JsonObject | null = null
 ): ComplianceFlags {
   const hebRelease = hasCompliantReleaseSetup(files);
-  const drift = evaluateBlueprintDrift(blueprint, files);
+  const shaPinnedActions = hasShaPinnedWorkflowActions(files);
+  const drift = evaluateBlueprintDrift(blueprint, files, overrides);
   return {
     blueprintDrift: drift.hasDrift,
     hebRelease,
+    missingChecks: [...drift.missingChecks],
     readme: files.readmeText !== null && files.readmeText.trim().length > 0,
     renovate: files.renovateConfigText !== null,
+    shaPinnedActions,
     skills: files.hasSkillsDir && files.agentsMdText !== null,
+    skippedChecks: [...drift.skippedChecks],
   };
 }
 
@@ -148,10 +155,11 @@ function buildSnapshotUpsertInput(
   snapshot: GitHubRepoSnapshot,
   existingSnapshot: RepoSnapshotRecord | null,
   syncedAt: string,
-  blueprint: BlueprintKind | null = null
+  blueprint: BlueprintKind | null = null,
+  overrides: Schema.JsonObject | null = null
 ) {
   return {
-    compliance: deriveComplianceFlags(snapshot.files, blueprint),
+    compliance: deriveComplianceFlags(snapshot.files, blueprint, overrides),
     defaultBranch: snapshot.defaultBranch,
     isArchived: snapshot.isArchived,
     isMoonrepo: snapshot.files.moonWorkspaceText !== null,
@@ -257,13 +265,13 @@ export function setRepoPolicy(
 }
 
 function isFullyCompliant(flags: ComplianceFlags): boolean {
-  return (
-    flags.renovate &&
-    flags.hebRelease &&
-    flags.skills &&
-    flags.readme &&
-    !flags.blueprintDrift
-  );
+  if (flags.blueprintDrift || !flags.readme) {
+    return false;
+  }
+  if (flags.missingChecks !== undefined) {
+    return flags.missingChecks.length === 0;
+  }
+  return flags.renovate && flags.hebRelease && flags.skills;
 }
 
 export function auditCompliance(
@@ -271,40 +279,63 @@ export function auditCompliance(
 ): Effect.Effect<ComplianceAuditOutput, NestorStorageError, NestorStore> {
   return Effect.gen(function* () {
     const store = yield* NestorStore;
-    const data = yield* store.withSyncTx((tx) => ({
-      policies: tx.listRepoPolicies(),
-      snapshots: new Map(
+    return yield* store.withSyncTx((tx) => {
+      const policies = tx.listRepoPolicies();
+      const snapshots = new Map(
         tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
-      ),
-    }));
+      );
 
-    const items: ComplianceAuditEntry[] = [];
-    for (const policy of data.policies) {
-      if (input.repo !== undefined && policy.repo !== input.repo) {
-        continue;
-      }
-      const snapshot = data.snapshots.get(policy.repo);
-      if (snapshot === undefined) {
-        continue;
-      }
-      if (
-        input.onlyNonCompliant === true &&
-        isFullyCompliant(snapshot.compliance)
-      ) {
-        continue;
-      }
-      const profile = getBlueprintProfile(policy.blueprint);
-      items.push({
-        blueprint: policy.blueprint,
-        compliance: snapshot.compliance,
-        effectiveTier: deriveEffectiveTier(policy.tier, snapshot.isArchived),
-        isMoonrepo: snapshot.isMoonrepo,
-        repo: policy.repo,
-        templateRepo: profile?.templateRepo ?? null,
-      });
-    }
+      const items: ComplianceAuditEntry[] = [];
+      for (const policy of policies) {
+        if (input.repo !== undefined && policy.repo !== input.repo) {
+          continue;
+        }
+        const snapshot = snapshots.get(policy.repo);
+        if (snapshot === undefined) {
+          continue;
+        }
 
-    return { items };
+        const effectiveCompliance = applyStoredComplianceOverrides(
+          snapshot.compliance,
+          policy.blueprint,
+          policy.overrides
+        );
+        const persisted = tx.upsertRepoSnapshot({
+          compliance: effectiveCompliance,
+          defaultBranch: snapshot.defaultBranch,
+          isArchived: snapshot.isArchived,
+          isMoonrepo: snapshot.isMoonrepo,
+          latestRelease: snapshot.latestRelease,
+          openIssues: snapshot.openIssues,
+          openPrs: snapshot.openPrs,
+          packages: snapshot.packages,
+          repo: snapshot.repo,
+          stars: snapshot.stars,
+          syncedAt: snapshot.syncedAt,
+        });
+
+        if (
+          input.onlyNonCompliant === true &&
+          isFullyCompliant(persisted.compliance)
+        ) {
+          continue;
+        }
+
+        const profile = getBlueprintProfile(policy.blueprint);
+        items.push({
+          blueprint: policy.blueprint,
+          compliance: persisted.compliance,
+          effectiveTier: deriveEffectiveTier(policy.tier, persisted.isArchived),
+          isMoonrepo: persisted.isMoonrepo,
+          missingChecks: persisted.compliance.missingChecks ?? [],
+          repo: policy.repo,
+          skippedChecks: persisted.compliance.skippedChecks ?? [],
+          templateRepo: profile?.templateRepo ?? null,
+        });
+      }
+
+      return { items };
+    });
   });
 }
 
@@ -352,9 +383,15 @@ export function syncRepoInventory(
       let syncedRepos = 0;
       for (const remote of snapshots) {
         const existing = tx.getRepoSnapshot(remote.repo);
-        const blueprint = policyByRepo.get(remote.repo)?.blueprint ?? null;
+        const policy = policyByRepo.get(remote.repo);
         tx.upsertRepoSnapshot(
-          buildSnapshotUpsertInput(remote, existing, syncedAt, blueprint)
+          buildSnapshotUpsertInput(
+            remote,
+            existing,
+            syncedAt,
+            policy?.blueprint ?? null,
+            policy?.overrides ?? null
+          )
         );
         if (remote.isArchived) {
           skippedArchived += 1;
@@ -1259,10 +1296,15 @@ export function runMaintenanceSweep(
       }[] = [];
       for (const remote of remoteSnapshots) {
         const existing = tx.getRepoSnapshot(remote.repo);
-        const blueprint =
-          targetPolicyByRepo.get(remote.repo)?.blueprint ?? null;
+        const policy = targetPolicyByRepo.get(remote.repo);
         const stored = tx.upsertRepoSnapshot(
-          buildSnapshotUpsertInput(remote, existing, nowIso, blueprint)
+          buildSnapshotUpsertInput(
+            remote,
+            existing,
+            nowIso,
+            policy?.blueprint ?? null,
+            policy?.overrides ?? null
+          )
         );
         if (!remote.isArchived) {
           saved.push({ remote, stored });

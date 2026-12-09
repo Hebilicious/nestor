@@ -75,6 +75,7 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
+    ciWorkflowText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
     kazixConfigText: null,

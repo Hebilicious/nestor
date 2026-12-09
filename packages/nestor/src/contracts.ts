@@ -137,12 +137,28 @@ export const PackageSnapshotSchema = Schema.Struct({
 });
 export type PackageSnapshot = typeof PackageSnapshotSchema.Type;
 
+export const BlueprintCheckIdSchema = Schema.Literals([
+  "cargo_toml",
+  "heb_release_workflow",
+  "moon_workspace",
+  "oxfmt_config",
+  "oxlint_config",
+  "pnpm_workspace",
+  "renovate_preset",
+  "sha_pinned_actions",
+  "skills_and_agents",
+]);
+export type BlueprintCheckId = typeof BlueprintCheckIdSchema.Type;
+
 export const ComplianceFlagsSchema = Schema.Struct({
   blueprintDrift: Schema.Boolean,
   hebRelease: Schema.Boolean,
+  missingChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
   readme: Schema.Boolean,
   renovate: Schema.Boolean,
+  shaPinnedActions: Schema.optionalKey(Schema.Boolean),
   skills: Schema.Boolean,
+  skippedChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
 });
 export type ComplianceFlags = typeof ComplianceFlagsSchema.Type;
 
@@ -293,7 +309,9 @@ export const ComplianceAuditEntrySchema = Schema.Struct({
   compliance: ComplianceFlagsSchema,
   effectiveTier: DerivedTierSchema,
   isMoonrepo: Schema.Boolean,
+  missingChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
   repo: Schema.String,
+  skippedChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
   templateRepo: Schema.NullOr(Schema.String),
 });
 export type ComplianceAuditEntry = typeof ComplianceAuditEntrySchema.Type;
