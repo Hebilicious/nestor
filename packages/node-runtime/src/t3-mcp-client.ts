@@ -41,7 +41,7 @@ export interface T3McpClientConfig extends T3CliCommandOptions {
 export type T3McpAccessLevel = "approval-required" | "full-access";
 
 export interface T3ReconfigureAndSendInput {
-  readonly access?: T3McpAccessLevel;
+  readonly access: T3McpAccessLevel;
   readonly freshContext: boolean;
   readonly message: string;
   readonly model: ModelCandidate;
@@ -754,52 +754,48 @@ export function createT3McpThreadControl(
         })
       ),
     reconfigureAndSend: (input) =>
-      withT3McpSession(
-        runner,
-        config,
-        input.access ?? "full-access",
-        (session) =>
-          Effect.gen(function* () {
-            const outcome = yield* Effect.gen(function* () {
-              const modelSelection = toModelSelectionJson(input.model);
-              yield* callT3McpToolWithQuota(
-                session,
-                2,
-                "t3_thread_configure",
-                {
-                  modelSelection,
-                  threadId: input.threadId,
-                },
-                input.model.provider
-              );
-              const sentResult = yield* callT3McpToolWithQuota(
-                session,
-                3,
-                "t3_thread_send",
-                {
-                  freshContext: input.freshContext,
-                  message: input.message,
-                  mode: "auto",
-                  threadId: input.threadId,
-                },
-                input.model.provider
-              );
-              return yield* decodeSendRunId(sentResult);
-            }).pipe(Effect.result);
-
-            if (Result.isFailure(outcome)) {
-              if (Predicate.isTagged(outcome.failure, "QuotaLimitError")) {
-                return yield* Effect.fail(outcome.failure);
-              }
-              yield* callT3McpTool(session, 4, "t3_thread_organize", {
-                action: "archive",
+      withT3McpSession(runner, config, input.access, (session) =>
+        Effect.gen(function* () {
+          const outcome = yield* Effect.gen(function* () {
+            const modelSelection = toModelSelectionJson(input.model);
+            yield* callT3McpToolWithQuota(
+              session,
+              2,
+              "t3_thread_configure",
+              {
+                modelSelection,
                 threadId: input.threadId,
-              }).pipe(Effect.ignore);
+              },
+              input.model.provider
+            );
+            const sentResult = yield* callT3McpToolWithQuota(
+              session,
+              3,
+              "t3_thread_send",
+              {
+                freshContext: input.freshContext,
+                message: input.message,
+                mode: "auto",
+                threadId: input.threadId,
+              },
+              input.model.provider
+            );
+            return yield* decodeSendRunId(sentResult);
+          }).pipe(Effect.result);
+
+          if (Result.isFailure(outcome)) {
+            if (Predicate.isTagged(outcome.failure, "QuotaLimitError")) {
               return yield* Effect.fail(outcome.failure);
             }
+            yield* callT3McpTool(session, 4, "t3_thread_organize", {
+              action: "archive",
+              threadId: input.threadId,
+            }).pipe(Effect.ignore);
+            return yield* Effect.fail(outcome.failure);
+          }
 
-            return { runId: outcome.success };
-          })
+          return { runId: outcome.success };
+        })
       ),
   };
 }

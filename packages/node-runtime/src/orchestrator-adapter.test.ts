@@ -311,6 +311,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -366,6 +367,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -409,6 +411,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -468,6 +471,7 @@ testEffect(
                 summary: "Recovered standalone APPROVED verdict",
               };
             }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -517,6 +521,7 @@ testEffect(
               refNumber: 34,
               summary: "Review thread finished without NESTOR_VERDICT",
             }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -557,6 +562,7 @@ testEffect(
               return { threadRef: "forbidden" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: (repo, refNumber) =>
             Effect.sync(() => {
               verifiedPrs.push({ refNumber, repo });
@@ -590,6 +596,7 @@ testEffect(
           findExistingThreadByClientRequestId: () => Effect.succeed(null),
           launchWorktreeThread: () => Effect.die("unexpected launch"),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -615,6 +622,7 @@ testEffect(
               })
             ),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -672,6 +680,7 @@ testEffect(
                       summary: "Opened PR #7",
                     }
               ),
+            verifyIssueIsTrustedOwner: () => Effect.succeed(true),
             verifyPullRequestIsInternal: () => Effect.succeed(true),
           })
         );

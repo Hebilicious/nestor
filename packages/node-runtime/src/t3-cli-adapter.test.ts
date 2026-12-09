@@ -19,6 +19,7 @@ import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
+  PullRequestInspector,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";
@@ -2242,5 +2243,119 @@ testEffect(
           launchCall.args.message.includes("UNTRUSTED-INPUT BOUNDARY"),
         true
       );
+    })
+);
+
+testEffect(
+  "githubCliPullRequestInspectorLayer.verifyIssueIsTrustedOwner enforces owner/bot allowlist and fails closed on gh errors or malformed JSON",
+  () =>
+    Effect.gen(function* () {
+      const fakeRunner = makeFakeCommandRunner((request) => {
+        const endpoint = request.args[1] ?? "";
+        if (endpoint === "repos/Hebilicious/gommage/issues/10") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: { login: "hebilicious" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/11") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "NONE",
+              user: { login: "outsider" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/12") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: { login: "impostor" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/13") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "NONE",
+              user: { login: "heb-release[bot]" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/14") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: null,
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/15") {
+          return {
+            exitCode: 1,
+            stderr: "gh: Not Found (HTTP 404)",
+            stdout: "",
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/16") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "{not-json",
+          };
+        }
+        return { exitCode: 1, stderr: `unexpected ${endpoint}`, stdout: "" };
+      });
+
+      const inspector = yield* PullRequestInspector.pipe(
+        Effect.provide(
+          githubCliPullRequestInspectorLayer.pipe(
+            Layer.provide(fakeRunner.layer)
+          )
+        )
+      );
+
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 10),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 11),
+        false
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 12),
+        false
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 13),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 14),
+        false
+      );
+
+      const exitErr = yield* Effect.flip(
+        inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 15)
+      );
+      assert.equal(exitErr._tag, "OrchestratorAdapterError");
+
+      const jsonErr = yield* Effect.flip(
+        inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 16)
+      );
+      assert.equal(jsonErr._tag, "OrchestratorAdapterError");
     })
 );

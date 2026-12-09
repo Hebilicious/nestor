@@ -168,6 +168,7 @@ const okOrchestratorLayer = Layer.succeed(
         refNumber: null,
         summary: "Done",
       }),
+    verifyIssueIsTrustedOwner: () => Effect.succeed(true),
     verifyPullRequestIsInternal: () => Effect.succeed(true),
   })
 );
@@ -322,6 +323,7 @@ testEffect(
               refNumber: null,
               summary: "Done",
             }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
