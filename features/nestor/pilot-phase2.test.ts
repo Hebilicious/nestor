@@ -231,7 +231,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
             files: {
               agentsMdText: null,
               cargoTomlText: null,
-              hasCodeRabbitConfig: false,
               hasSkillsDir: false,
               jsrJsonText: null,
               moonWorkspaceText: null,
@@ -273,7 +272,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 body: "Fixes Nuxt 4 hydration typing",
                 changedFiles: 2,
                 checksState: "PENDING",
-                codeRabbitReviewState: "NONE",
                 createdAt: "2026-12-08T00:00:00Z",
                 deletions: 3,
                 files: ["src/module.ts", "test/basic.test.ts"],
@@ -299,7 +297,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                 body: "Broken build PR",
                 changedFiles: 1,
                 checksState: "FAILURE",
-                codeRabbitReviewState: "CHANGES_REQUESTED",
                 createdAt: "2026-12-08T00:00:00Z",
                 deletions: 2,
                 files: ["src/plugin.ts"],
@@ -352,7 +349,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
                         ? {
                             ...pr,
                             checksState: "SUCCESS",
-                            codeRabbitReviewState: "APPROVED",
                           }
                         : pr
                     ),
@@ -411,7 +407,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
         })
     ),
     step(
-      "the per-project digest for {string} surfaces external PR #{int} with CI, CodeRabbit, and Clef advisory metadata plus external issue #{int}",
+      "the per-project digest for {string} surfaces external PR #{int} with CI and Clef advisory metadata plus external issue #{int}",
       decodeExternalSetupArguments,
       (world, repo, prNumber, issueNumber) =>
         withCatalog(world, async (catalog) => {
@@ -429,7 +425,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           assert.ok(prItem !== undefined);
           assert.equal(prItem.summary?.includes("[external-pr]"), true);
           assert.equal(prItem.summary?.includes("CI=SUCCESS"), true);
-          assert.equal(prItem.summary?.includes("CodeRabbit=APPROVED"), true);
           assert.equal(
             prItem.summary?.includes("Clef(bugfix, risk=low, conf=0.91)"),
             true
@@ -440,10 +435,6 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           );
           assert.ok(failedPrItem !== undefined);
           assert.equal(failedPrItem.summary?.includes("CI=FAILURE"), true);
-          assert.equal(
-            failedPrItem.summary?.includes("CodeRabbit=CHANGES_REQUESTED"),
-            true
-          );
           assert.equal(
             failedPrItem.summary?.includes(
               "Clef unavailable (fail-closed needs_review)"

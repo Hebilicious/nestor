@@ -81,12 +81,6 @@ export type GitHubChecksState =
   | "PENDING"
   | "SUCCESS";
 
-export type GitHubCodeRabbitReviewState =
-  | "APPROVED"
-  | "CHANGES_REQUESTED"
-  | "COMMENTED"
-  | "NONE";
-
 export interface GitHubPullRequestSummary {
   readonly additions: number;
   readonly authorAssociation: string;
@@ -96,7 +90,6 @@ export interface GitHubPullRequestSummary {
   readonly body: string;
   readonly changedFiles: number;
   readonly checksState: GitHubChecksState | null;
-  readonly codeRabbitReviewState?: GitHubCodeRabbitReviewState;
   readonly createdAt: string;
   readonly deletions: number;
   readonly files: readonly string[];
@@ -304,16 +297,6 @@ const RawPullRequestSchema = Schema.Struct({
       })
     ),
   }),
-  reviews: Schema.optionalKey(
-    Schema.Struct({
-      nodes: Schema.Array(
-        Schema.Struct({
-          author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
-          state: Schema.String,
-        })
-      ),
-    })
-  ),
   title: Schema.String,
   updatedAt: Schema.String,
 });
@@ -466,12 +449,6 @@ const REPO_SNAPSHOT_FRAGMENT = `
         files(first: 40) { nodes { path } }
         labels(first: 15) { nodes { name } }
         reviewThreads(first: 30) { nodes { isResolved } }
-        reviews(last: 10) {
-          nodes {
-            author { login }
-            state
-          }
-        }
         commits(last: 1) {
           nodes {
             commit {
@@ -677,39 +654,6 @@ function mapRawIssue(issue: typeof RawIssueSchema.Type): GitHubIssueSummary {
   };
 }
 
-function isCodeRabbitAuthor(login: string | null): boolean {
-  if (login === null) {
-    return false;
-  }
-  const normalized = login.toLowerCase();
-  return normalized === "coderabbitai" || normalized === "coderabbitai[bot]";
-}
-
-function extractCodeRabbitReviewState(
-  reviews: (typeof RawPullRequestSchema.Type)["reviews"]
-): GitHubCodeRabbitReviewState {
-  const nodes = reviews?.nodes ?? [];
-  for (let idx = nodes.length - 1; idx >= 0; idx -= 1) {
-    const review = nodes[idx];
-    if (
-      review === undefined ||
-      !isCodeRabbitAuthor(review.author?.login ?? null)
-    ) {
-      continue;
-    }
-    if (review.state === "APPROVED") {
-      return "APPROVED";
-    }
-    if (review.state === "CHANGES_REQUESTED") {
-      return "CHANGES_REQUESTED";
-    }
-    if (review.state === "COMMENTED") {
-      return "COMMENTED";
-    }
-  }
-  return "NONE";
-}
-
 function mapRawPullRequest(
   pr: typeof RawPullRequestSchema.Type
 ): GitHubPullRequestSummary {
@@ -724,7 +668,6 @@ function mapRawPullRequest(
     body: pr.body,
     changedFiles: pr.changedFiles,
     checksState,
-    codeRabbitReviewState: extractCodeRabbitReviewState(pr.reviews),
     createdAt: pr.createdAt,
     deletions: pr.deletions,
     files: pr.files?.nodes.map((file) => file.path) ?? [],

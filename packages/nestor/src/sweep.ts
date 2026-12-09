@@ -592,9 +592,8 @@ function formatExternalPrSummary(
 ): string {
   const author = pr.authorLogin ?? "unknown";
   const checks = pr.checksState ?? "UNKNOWN";
-  const codeRabbit = pr.codeRabbitReviewState ?? "NONE";
   const unresolved = String(pr.hasUnresolvedReviewThreads);
-  const base = `[external-pr] PR #${String(pr.number)} (@${author}, ${pr.authorAssociation}): ${pr.title} [CI=${checks} CodeRabbit=${codeRabbit} unresolved=${unresolved} diff=${String(pr.changedFiles)}f +${String(pr.additions)}/-${String(pr.deletions)}]`;
+  const base = `[external-pr] PR #${String(pr.number)} (@${author}, ${pr.authorAssociation}): ${pr.title} [CI=${checks} unresolved=${unresolved} diff=${String(pr.changedFiles)}f +${String(pr.additions)}/-${String(pr.deletions)}]`;
   if (!advisory.attempted) {
     return base;
   }
@@ -642,7 +641,6 @@ function buildExternalPrObservation(params: {
       advisoryAttempted: advisory.attempted,
       advisorySummary: advisoryJson,
       checksState: pr.checksState,
-      codeRabbitReviewState: pr.codeRabbitReviewState ?? "NONE",
       deterministicOutcome: outcome.outcome,
       diffStats: {
         additions: pr.additions,

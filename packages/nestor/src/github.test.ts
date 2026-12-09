@@ -272,18 +272,6 @@ testEffect(
                               reviewThreads: {
                                 nodes: [{ isResolved: true }],
                               },
-                              reviews: {
-                                nodes: [
-                                  {
-                                    author: { login: "coderabbitai[bot]" },
-                                    state: "COMMENTED",
-                                  },
-                                  {
-                                    author: { login: "coderabbitai[bot]" },
-                                    state: "APPROVED",
-                                  },
-                                ],
-                              },
                               title: "chore(deps): update vitest",
                               updatedAt: "2026-12-03T01:00:00Z",
                             },
@@ -393,10 +381,6 @@ testEffect(
         assert.equal(activeRepo.latestRelease, "v0.1.0");
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
         assert.equal(activeRepo.pullRequests[0]?.checksState, "SUCCESS");
-        assert.equal(
-          activeRepo.pullRequests[0]?.codeRabbitReviewState,
-          "APPROVED"
-        );
         assert.equal(
           activeRepo.pullRequests[0]?.hasUnresolvedReviewThreads,
           false
