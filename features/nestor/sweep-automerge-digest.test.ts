@@ -73,7 +73,8 @@ function toChecksState(raw: string): GitHubChecksState {
 
 function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
-    agentsMdText: "# AGENTS",
+    agentsMdText:
+      "# AGENTS\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
     cargoTomlText: null,
     ciWorkflowText: null,
     hasSkillsDir: true,
@@ -89,11 +90,13 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
     }),
     pnpmWorkspaceText: null,
     pyprojectText: null,
-    readmeText: "# gommage",
+    readmeText:
+      "# gommage\n\n<!-- nestor:badges:start -->\nb\n<!-- nestor:badges:end -->\n<!-- nestor:install:start -->\ni\n<!-- nestor:install:end -->\n<!-- nestor:docs:start -->\nd\n<!-- nestor:docs:end -->\n<!-- nestor:license:start -->\nl\n<!-- nestor:license:end -->\n",
     releaseWorkflowText: hasRelease
       ? "uses: actions/create-github-app-token"
       : null,
     renovateConfigText: hasRenovate ? '{"extends": []}' : null,
+    skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
   };
 }
 

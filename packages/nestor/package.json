@@ -28,6 +28,7 @@
     "./seed": "./src/seed.ts",
     "./store": "./src/store.ts",
     "./sweep": "./src/sweep.ts",
+    "./templates": "./src/templates.ts",
     "./workspace-discovery": "./src/workspace-discovery.ts"
   },
   "dependencies": {

@@ -58,7 +58,8 @@ function makeSnapshot(
   return {
     defaultBranch: "main",
     files: {
-      agentsMdText: "# AGENTS",
+      agentsMdText:
+        "# AGENTS\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
       cargoTomlText: null,
       ciWorkflowText:
         "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
@@ -75,9 +76,11 @@ function makeSnapshot(
       }),
       pnpmWorkspaceText: "packages:\n  - packages/*",
       pyprojectText: null,
-      readmeText: "# gommage",
+      readmeText:
+        "# gommage\n\n<!-- nestor:badges:start -->\nb\n<!-- nestor:badges:end -->\n<!-- nestor:install:start -->\ni\n<!-- nestor:install:end -->\n<!-- nestor:docs:start -->\nd\n<!-- nestor:docs:end -->\n<!-- nestor:license:start -->\nl\n<!-- nestor:license:end -->\n",
       releaseWorkflowText: "uses: Hebilicious/kazix@v1",
       renovateConfigText: '{"extends": ["github>Hebilicious/renovate-config"]}',
+      skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
     },
     isArchived: false,
     issues: [],

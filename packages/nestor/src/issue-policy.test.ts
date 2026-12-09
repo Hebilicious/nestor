@@ -71,6 +71,7 @@ function emptyRepoFiles() {
     readmeText: "# vue-query-nuxt",
     releaseWorkflowText: "uses: actions/create-github-app-token",
     renovateConfigText: "{}",
+    skillNames: [],
   };
 }
 

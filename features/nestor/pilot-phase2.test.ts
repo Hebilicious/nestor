@@ -251,6 +251,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
               readmeText: "# vue-query-nuxt",
               releaseWorkflowText: null,
               renovateConfigText: null,
+              skillNames: [],
             },
             isArchived: false,
             issues: [

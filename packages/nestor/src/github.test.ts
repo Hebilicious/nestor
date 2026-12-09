@@ -391,6 +391,7 @@ testEffect(
           false
         );
         assert.equal(activeRepo.files.hasSkillsDir, true);
+        assert.deepEqual(activeRepo.files.skillNames, ["release"]);
         assert.equal(
           activeRepo.files.kazixConfigText,
           '{"release":{"mode":"deterministic"}}'

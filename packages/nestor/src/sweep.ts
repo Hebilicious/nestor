@@ -83,6 +83,11 @@ import {
   toRenovateBatchItem,
 } from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
+import {
+  AGENTS_CORE_MARKER,
+  detectTemplateSyncDrift,
+  README_SECTION_MARKERS,
+} from "./templates.ts";
 
 const RootPackageJsonSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -939,6 +944,150 @@ function handleSinglePullRequest(params: {
   });
 }
 
+const ACTIVE_TEMPLATE_LEDGER_STATUSES = new Set<AgentLedgerRecord["status"]>([
+  "queued",
+  "claimed",
+  "running",
+]);
+
+interface PendingTemplateSyncJob {
+  readonly classifierJson: Schema.JsonObject;
+  readonly fingerprint: string;
+  readonly idempotencyKey: string;
+  readonly kind: "readme" | "skills";
+  readonly summary: string;
+}
+
+function enqueueTemplateSyncJobs(params: {
+  readonly blueprint: BlueprintKind | null;
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly overrides: Schema.JsonObject | null;
+  readonly snapshot: GitHubRepoSnapshot;
+  readonly stats: SweepStats;
+  readonly tier: DerivedTier;
+}): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
+  return Effect.gen(function* () {
+    if (params.dryRun) {
+      return;
+    }
+
+    const drift = detectTemplateSyncDrift({
+      blueprint: params.blueprint,
+      files: params.snapshot.files,
+      overrides: params.overrides,
+      tier: params.tier,
+    });
+
+    const candidates: PendingTemplateSyncJob[] = [];
+    if (drift.needsSkillsSync) {
+      const sigParts = [
+        ...drift.missingSkills,
+        ...(drift.missingAgentsCore ? [AGENTS_CORE_MARKER] : []),
+      ].toSorted((left, right) => left.localeCompare(right));
+      const fingerprint = sigParts.length === 0 ? "skills" : sigParts.join(",");
+      const summaryParts: string[] = [];
+      if (drift.missingSkills.length > 0) {
+        summaryParts.push(
+          `canonical skills (${drift.missingSkills.join(", ")})`
+        );
+      }
+      if (drift.missingAgentsCore) {
+        summaryParts.push(`AGENTS.md (${AGENTS_CORE_MARKER} marker)`);
+      }
+      candidates.push({
+        classifierJson: {
+          templateSync: {
+            missingAgentsCore: drift.missingAgentsCore,
+            missingSkills: [...drift.missingSkills],
+          },
+        },
+        fingerprint,
+        idempotencyKey: `${params.snapshot.repo}:skills:${params.snapshot.defaultBranch}:${fingerprint}`,
+        kind: "skills",
+        summary: `Sync ${summaryParts.join(" and ")}`,
+      });
+    }
+
+    if (drift.needsReadmeSync) {
+      const sortedMarkers = [...drift.missingReadmeMarkers].toSorted(
+        (left, right) => left.localeCompare(right)
+      );
+      const fingerprint =
+        sortedMarkers.length === 0
+          ? README_SECTION_MARKERS.join(",")
+          : sortedMarkers.join(",");
+      candidates.push({
+        classifierJson: {
+          templateSync: {
+            missingReadmeMarkers: [...drift.missingReadmeMarkers],
+          },
+        },
+        fingerprint,
+        idempotencyKey: `${params.snapshot.repo}:readme:${params.snapshot.defaultBranch}:${fingerprint}`,
+        kind: "readme",
+        summary: `Sync marker-managed README sections (${drift.missingReadmeMarkers.join(", ")})`,
+      });
+    }
+
+    if (candidates.length === 0) {
+      return;
+    }
+
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+
+    for (const candidate of candidates) {
+      const generated = yield* tokenGen.nextToken();
+      const enqueued = yield* store.withSyncTx((tx) => {
+        if (tx.getLedgerJobByKey(candidate.idempotencyKey) !== null) {
+          return false;
+        }
+        const activeSameKind = tx
+          .listLedgerJobs()
+          .some(
+            (row) =>
+              row.repo === params.snapshot.repo &&
+              row.kind === candidate.kind &&
+              ACTIVE_TEMPLATE_LEDGER_STATUSES.has(row.status)
+          );
+        if (activeSameKind) {
+          return false;
+        }
+        tx.enqueueLedgerJob({
+          attempts: 0,
+          claimToken: null,
+          claimedUntil: null,
+          classifierJson: candidate.classifierJson,
+          createdAt: params.nowIso,
+          digestSeenAt: null,
+          headSha: params.snapshot.defaultBranch,
+          id: `job-${generated}`,
+          idempotencyKey: candidate.idempotencyKey,
+          implFamily: null,
+          implModel: null,
+          kind: candidate.kind,
+          orchestrator: null,
+          orchestratorRef: null,
+          refNumber: null,
+          repo: params.snapshot.repo,
+          reviewFamily: null,
+          reviewModel: null,
+          round: 1,
+          shadowDecision: null,
+          status: "queued",
+          summary: candidate.summary,
+          updatedAt: params.nowIso,
+        });
+        return true;
+      });
+      if (enqueued) {
+        params.stats.jobsEnqueued += 1;
+      }
+    }
+  });
+}
+
 function enqueueRenovateBatchJob(params: {
   readonly dryRun: boolean;
   readonly items: readonly RenovateBatchItem[];
@@ -1366,6 +1515,19 @@ export function runMaintenanceSweep(
         nowIso,
         snapshot: remote,
         stats,
+      });
+
+      yield* enqueueTemplateSyncJobs({
+        blueprint: policy?.blueprint ?? null,
+        dryRun,
+        nowIso,
+        overrides: policy?.overrides ?? null,
+        snapshot: remote,
+        stats,
+        tier:
+          policy === undefined
+            ? "maintenance"
+            : deriveEffectiveTier(policy.tier, remote.isArchived),
       });
     }
 
