@@ -264,11 +264,14 @@ export function setRepoPolicy(
   });
 }
 
-function isFullyCompliant(flags: ComplianceFlags): boolean {
+function isFullyCompliant(
+  flags: ComplianceFlags,
+  blueprint: BlueprintKind | null
+): boolean {
   if (flags.blueprintDrift || !flags.readme) {
     return false;
   }
-  if (flags.missingChecks !== undefined) {
+  if (blueprint !== null && flags.missingChecks !== undefined) {
     return flags.missingChecks.length === 0;
   }
   return flags.renovate && flags.hebRelease && flags.skills;
@@ -316,7 +319,7 @@ export function auditCompliance(
 
         if (
           input.onlyNonCompliant === true &&
-          isFullyCompliant(persisted.compliance)
+          isFullyCompliant(persisted.compliance, policy.blueprint)
         ) {
           continue;
         }

@@ -331,10 +331,7 @@ export function applyStoredComplianceOverrides(
   }
 
   const skipSet = new Set(parsed.skipChecks);
-  const previouslyFlagged = new Set<BlueprintCheckId>([
-    ...(compliance.missingChecks ?? []),
-    ...(compliance.skippedChecks ?? []),
-  ]);
+  const previouslyFlagged = new Set<BlueprintCheckId>(compliance.missingChecks);
   if (!compliance.renovate) {
     previouslyFlagged.add("renovate_preset");
   }

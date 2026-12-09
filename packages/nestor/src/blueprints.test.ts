@@ -449,6 +449,34 @@ testEffect(
             repo: "Hebilicious/custom-ts",
           });
           assert.equal(onlyNonCompliant.items.length, 0);
+
+          // Regression check: enabling skipCompliance then disabling it again does not fabricate drift on satisfied checks.
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: { skipCompliance: true },
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+          const skippedAll = yield* auditCompliance({
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.equal(skippedAll.items[0]?.compliance.blueprintDrift, false);
+          assert.equal(skippedAll.items[0]?.skippedChecks?.length, 6);
+
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: {},
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+          const reEnabled = yield* auditCompliance({
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.deepEqual(reEnabled.items[0]?.missingChecks, [
+            "sha_pinned_actions",
+          ]);
         }).pipe(Effect.provide(layer));
       } finally {
         db.close();
