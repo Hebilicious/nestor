@@ -18,7 +18,8 @@ import { NestorControlPlane } from "./service.ts";
 
 /**
  * Initial 29 managed non-archived repositories from `prd/nestor.md` §2.
- * Only `Hebilicious/gommage` starts with `enabled: true` for Pilot Phase 1.
+ * `Hebilicious/gommage` (Pilot Phase 1) and `Hebilicious/vue-query-nuxt` (Pilot Phase 2)
+ * start with `enabled: true`.
  */
 export const INITIAL_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
   // Active (8)
@@ -82,7 +83,8 @@ export const INITIAL_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
   // Maintenance (16)
   {
     blueprint: "nuxt-module",
-    enabled: false,
+    enabled: true,
+    overrides: { summarizeExternalPrs: true },
     repo: "Hebilicious/vue-query-nuxt",
     tier: "maintenance",
   },

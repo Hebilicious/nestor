@@ -41,7 +41,7 @@ function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
 }
 
 testEffect(
-  "INITIAL_PORTFOLIO_SEEDS matches all 29 managed repos with only Hebilicious/gommage enabled and shadow automerge",
+  "INITIAL_PORTFOLIO_SEEDS matches all 29 managed repos with Pilot Phase 1+2 repos enabled and shadow automerge",
   () =>
     Effect.sync(() => {
       assert.equal(INITIAL_PORTFOLIO_SEEDS.length, 29);
@@ -57,10 +57,15 @@ testEffect(
       const enabled = INITIAL_PORTFOLIO_SEEDS.filter(
         (entry) => entry.enabled === true
       );
-      assert.deepEqual(
-        enabled.map((entry) => entry.repo),
-        ["Hebilicious/gommage"]
+      assert.deepEqual(enabled.map((entry) => entry.repo).toSorted(), [
+        "Hebilicious/gommage",
+        "Hebilicious/vue-query-nuxt",
+      ]);
+      const pilotP2 = enabled.find(
+        (entry) => entry.repo === "Hebilicious/vue-query-nuxt"
       );
+      assert.equal(pilotP2?.blueprint, "nuxt-module");
+      assert.deepEqual(pilotP2?.overrides, { summarizeExternalPrs: true });
       assert.equal(PILOT_RUNTIME_CONFIG.automerge.mode, "shadow");
       assert.equal(PILOT_RUNTIME_CONFIG.automerge.maxLoc, 400);
     })
@@ -73,7 +78,10 @@ testEffect(
       const firstPass = yield* seedInitialPortfolio();
       assert.equal(firstPass.seededRepos, 29);
       assert.equal(firstPass.skippedRepos, 0);
-      assert.deepEqual(firstPass.enabledRepos, ["Hebilicious/gommage"]);
+      assert.deepEqual([...firstPass.enabledRepos].toSorted(), [
+        "Hebilicious/gommage",
+        "Hebilicious/vue-query-nuxt",
+      ]);
       assert.deepEqual(firstPass.configKeys, [
         "automerge",
         "classifier",
@@ -110,6 +118,7 @@ testEffect(
       assert.deepEqual([...idempotentPass.enabledRepos].toSorted(), [
         "Hebilicious/acidcat",
         "Hebilicious/gommage",
+        "Hebilicious/vue-query-nuxt",
       ]);
 
       const afterIdempotentConfig = yield* controlPlane.configGet({
@@ -122,7 +131,10 @@ testEffect(
       });
       assert.equal(overwritePass.seededRepos, 29);
       assert.equal(overwritePass.skippedRepos, 0);
-      assert.deepEqual(overwritePass.enabledRepos, ["Hebilicious/gommage"]);
+      assert.deepEqual([...overwritePass.enabledRepos].toSorted(), [
+        "Hebilicious/gommage",
+        "Hebilicious/vue-query-nuxt",
+      ]);
 
       const resetConfig = yield* controlPlane.configGet({ key: "automerge" });
       assert.equal(resetConfig.entries[0]?.value.mode, "shadow");

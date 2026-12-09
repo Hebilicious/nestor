@@ -328,11 +328,12 @@ function runVerifyCommand(liveSync: boolean) {
 
       const enabledRepos = inventory.items
         .filter((item) => item.enabled)
-        .map((item) => item.repo);
+        .map((item) => item.repo)
+        .toSorted();
       assert.deepEqual(
         enabledRepos,
-        ["Hebilicious/gommage"],
-        `Expected only Hebilicious/gommage enabled, got ${JSON.stringify(enabledRepos)}`
+        ["Hebilicious/gommage", "Hebilicious/vue-query-nuxt"],
+        `Expected Pilot Phase 1+2 repos enabled, got ${JSON.stringify(enabledRepos)}`
       );
       const automerge = configEntries.entries.find(
         (entry) => entry.key === "automerge"

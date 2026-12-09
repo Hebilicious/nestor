@@ -15,6 +15,7 @@ export type {
   EnableAutoMergeOutput,
   GitHubAppConfig,
   GitHubChecksState,
+  GitHubCodeRabbitReviewState,
   GitHubIssueSummary,
   GitHubPullRequestSummary,
   GitHubRepoFilesSummary,
