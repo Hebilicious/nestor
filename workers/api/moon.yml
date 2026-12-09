@@ -41,6 +41,10 @@ tasks:
     description: "Run the Worker locally in workerd with alchemy dev."
     command: "alchemy"
     args: ["dev"]
+    env:
+      NESTOR_ACCESS_AUD: ""
+      NESTOR_ACCESS_TEAM_DOMAIN: ""
+      NESTOR_BEARER_TOKEN: ""
     deps:
       - "nestor:db-generate"
       - target: "web:build"
