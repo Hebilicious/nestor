@@ -47,6 +47,7 @@ import type {
   PackageSnapshot,
   PolicySetInput,
   PolicySetOutput,
+  RenovateBatchItem,
   RepoInventoryEntry,
   RepoSnapshotRecord,
   SweepRunInput,
@@ -72,6 +73,13 @@ import {
   PackageVersionChecker,
   selectReleaseTargets,
 } from "./release-verify.ts";
+import {
+  buildRenovateBatchSpec,
+  encodeRenovateBatchMetadata,
+  hasActiveRenovateBatchJob,
+  isBlockedRenovatePr,
+  toRenovateBatchItem,
+} from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
 
 const RootPackageJsonSchema = Schema.fromJsonString(
@@ -677,7 +685,7 @@ function handleSinglePullRequest(params: {
   readonly stats: SweepStats;
   readonly summarizeExternalPrs: boolean;
 }): Effect.Effect<
-  void,
+  RenovateBatchItem | null,
   NestorStorageError | NestorUpstreamError | NestorInvariantError,
   NestorStore | GitHubClient | DecisionClassifier | ClaimTokenGenerator
 > {
@@ -697,6 +705,10 @@ function handleSinglePullRequest(params: {
       maxLoc: automergeConfig.maxLoc,
     });
 
+    if (isBlockedRenovatePr(pr, policyOutcome, automergeConfig.maxLoc)) {
+      return toRenovateBatchItem(pr, policyOutcome);
+    }
+
     const generatedId = yield* tokenGen.nextToken();
     const rowId = `job-${generatedId}`;
 
@@ -715,7 +727,7 @@ function handleSinglePullRequest(params: {
           repo,
           stats,
         });
-        return;
+        return null;
       }
       yield* store.withSyncTx((tx) => {
         const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
@@ -734,7 +746,7 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(shadowObs);
         }
       });
-      return;
+      return null;
     }
 
     if (policyOutcome.outcome === "external_needs_review") {
@@ -797,7 +809,7 @@ function handleSinglePullRequest(params: {
         tx.upsertLedgerObservation(observation);
       });
       stats.needsReview += 1;
-      return;
+      return null;
     }
 
     if (!policyOutcome.enqueueClassifier) {
@@ -818,7 +830,7 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(obs);
         }
       });
-      return;
+      return null;
     }
 
     const classification = yield* classifier
@@ -863,7 +875,7 @@ function handleSinglePullRequest(params: {
 
     if (recorded.gate.mode === "shadow") {
       stats.shadowLogged += 1;
-      return;
+      return null;
     }
 
     if (recorded.gate.shouldEnableAutoMerge) {
@@ -879,10 +891,68 @@ function handleSinglePullRequest(params: {
         repo,
         stats,
       });
-      return;
+      return null;
     }
 
     stats.needsReview += 1;
+    return null;
+  });
+}
+
+function enqueueRenovateBatchJob(params: {
+  readonly dryRun: boolean;
+  readonly items: readonly RenovateBatchItem[];
+  readonly nowIso: string;
+  readonly repo: string;
+  readonly stats: SweepStats;
+}): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
+  return Effect.gen(function* () {
+    if (params.dryRun || params.items.length === 0) {
+      return;
+    }
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+    const spec = buildRenovateBatchSpec(params.repo, params.items);
+    const generated = yield* tokenGen.nextToken();
+
+    const enqueued = yield* store.withSyncTx((tx) => {
+      if (tx.getLedgerJobByKey(spec.idempotencyKey) !== null) {
+        return false;
+      }
+      if (hasActiveRenovateBatchJob(tx.listLedgerJobs(), params.repo)) {
+        return false;
+      }
+      tx.enqueueLedgerJob({
+        attempts: 0,
+        claimToken: null,
+        claimedUntil: null,
+        classifierJson: encodeRenovateBatchMetadata(spec.context),
+        createdAt: params.nowIso,
+        digestSeenAt: null,
+        headSha: spec.fingerprint,
+        id: `job-${generated}`,
+        idempotencyKey: spec.idempotencyKey,
+        implFamily: null,
+        implModel: null,
+        kind: "renovate",
+        orchestrator: null,
+        orchestratorRef: null,
+        refNumber: null,
+        repo: params.repo,
+        reviewFamily: null,
+        reviewModel: null,
+        round: 1,
+        shadowDecision: null,
+        status: "queued",
+        summary: spec.summary,
+        updatedAt: params.nowIso,
+      });
+      return true;
+    });
+
+    if (enqueued) {
+      params.stats.jobsEnqueued += 1;
+    }
   });
 }
 
@@ -1213,8 +1283,9 @@ export function runMaintenanceSweep(
       const policy = targetPolicyByRepo.get(remote.repo);
       const summarizeExternalPrs =
         policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
+      const blockedRenovateItems: RenovateBatchItem[] = [];
       for (const pr of remote.pullRequests) {
-        yield* handleSinglePullRequest({
+        const blockedRenovate = yield* handleSinglePullRequest({
           automergeConfig: initial.automergeConfig,
           dryRun,
           ledgerRows: initial.ledgerRows,
@@ -1224,7 +1295,18 @@ export function runMaintenanceSweep(
           stats,
           summarizeExternalPrs,
         });
+        if (blockedRenovate !== null) {
+          blockedRenovateItems.push(blockedRenovate);
+        }
       }
+
+      yield* enqueueRenovateBatchJob({
+        dryRun,
+        items: blockedRenovateItems,
+        nowIso,
+        repo: remote.repo,
+        stats,
+      });
 
       yield* verifyLatestReleaseEffect({
         latestRelease: remote.latestRelease,

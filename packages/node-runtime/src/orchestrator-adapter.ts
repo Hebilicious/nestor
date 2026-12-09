@@ -269,6 +269,28 @@ function buildJobPrompt(job: ClaimedJob): string {
       '- If no human assistance is needed when you finish, settle this thread via `t3_thread_organize` (`action: "settle"`).',
     ].join("\n");
   }
+  if (job.kind === "renovate" && job.renovateBatch !== undefined) {
+    const prLines = job.renovateBatch.prs.map(
+      (pr) =>
+        `- PR #${String(pr.number)} "${pr.title}" (branch: ${pr.headRefName}, head: ${pr.headRefOid}, major: ${String(pr.isMajor)}, checks: ${pr.checksState ?? "NONE"}, mergeable: ${pr.mergeable}, reason: ${pr.reason})`
+    );
+    return [
+      `Repository: ${job.repo}`,
+      `Task: Resolve blocked Renovate PRs in a single dedicated session (job: ${job.id}, batch: ${job.renovateBatch.fingerprint}, round: ${String(job.round)})`,
+      `ClientRequestId: ${job.clientRequestId}`,
+      `Summary: ${job.summary ?? "Resolve all blocked Renovate PRs together."}`,
+      "Blocked Renovate PRs:",
+      ...prLines,
+      "Instructions:",
+      "- Handle ALL listed blocked/failing/conflicting/major Renovate PRs for this repository together in this single dedicated session (do not open separate unrelated PRs unless explicitly required to supersede broken Renovate branches cleanly).",
+      "- Read the repository AGENTS.md/skills, inspect each listed PR with `gh pr view` / `gh pr checks`, and rebase, update lockfiles/code, or fix breaking changes as needed.",
+      "- Run the full repository verification suite locally until completely green.",
+      "- Commit cleanly with ZERO AI attribution (`gommage`), push the updated Renovate branch(es) or consolidation PR, and never merge PRs directly.",
+      `- Include \`ClientRequestId: ${job.clientRequestId}\` on PR comments/bodies you create or update.`,
+      "- Hard invariant: never check out, build, or execute external contributor PRs locally.",
+      '- If no human assistance is needed when you finish, settle this thread via `t3_thread_organize` (`action: "settle"`).',
+    ].join("\n");
+  }
   const targetRef =
     job.refNumber === null ? job.id : `${job.kind} #${String(job.refNumber)}`;
   const closesLine =

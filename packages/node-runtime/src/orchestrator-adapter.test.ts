@@ -782,5 +782,80 @@ testEffect(
         { refNumber: 89, repo: "Hebilicious/gommage" },
       ]);
       assert.equal(unmarkedCycle.action, "blocked_untrusted_issue");
+
+      const renovateBatchJob = makeClaimedJob({
+        id: "job-renovate-batch",
+        idempotencyKey:
+          "Hebilicious/gommage:renovate-batch:12@sha-major-12,14@sha-fail-14",
+        kind: "renovate",
+        refNumber: null,
+        renovateBatch: {
+          fingerprint: "12@sha-major-12,14@sha-fail-14",
+          prs: [
+            {
+              checksState: "SUCCESS",
+              headRefName: "renovate/vite-major",
+              headRefOid: "sha-major-12",
+              isMajor: true,
+              mergeable: "MERGEABLE",
+              number: 12,
+              reason: "Major Renovate update requires human review.",
+              title: "chore(deps): update vite to v8 (major)",
+            },
+            {
+              checksState: "FAILURE",
+              headRefName: "renovate/effect-4",
+              headRefOid: "sha-fail-14",
+              isMajor: false,
+              mergeable: "MERGEABLE",
+              number: 14,
+              reason: 'CI status check rollup is "FAILURE", expected SUCCESS.',
+              title: "chore(deps): update effect minor",
+            },
+          ],
+        },
+        summary:
+          "Resolve 2 blocked Renovate PRs (#12, #14) in one dedicated Renovate session",
+      });
+      const batchMock = createMockMcpControlPlane({ job: renovateBatchJob });
+      const batchPrompts: string[] = [];
+      const batchAdapter = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () => Effect.succeed(null),
+          launchWorktreeThread: (request) =>
+            Effect.sync(() => {
+              batchPrompts.push(request.prompt);
+              return { threadRef: "thread-renovate-batch" };
+            }),
+          readThreadOutcome: () =>
+            Effect.succeed({
+              headSha: "batch-resolved-sha",
+              outcome: "pr_opened",
+              refNumber: 90,
+              summary: "Resolved blocked Renovate PRs #12 and #14",
+            }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const batchCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(Effect.provide(Layer.mergeAll(batchMock.layer, batchAdapter)));
+      assert.equal(batchCycle.action, "dispatched");
+      const [batchPrompt] = batchPrompts;
+      assert.ok(batchPrompt !== undefined);
+      assert.equal(batchPrompt.includes("PR #12"), true);
+      assert.equal(batchPrompt.includes("renovate/vite-major"), true);
+      assert.equal(batchPrompt.includes("sha-major-12"), true);
+      assert.equal(batchPrompt.includes("PR #14"), true);
+      assert.equal(batchPrompt.includes("renovate/effect-4"), true);
+      assert.equal(batchPrompt.includes("sha-fail-14"), true);
+      assert.equal(batchPrompt.includes("ZERO AI attribution"), true);
+      assert.equal(
+        batchPrompt.includes("full repository verification suite"),
+        true
+      );
     })
 );

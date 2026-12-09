@@ -1620,6 +1620,71 @@
                       }
                     ]
                   },
+                  "renovateBatch": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "fingerprint": {
+                        "type": "string"
+                      },
+                      "prs": {
+                        "items": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "checksState": {
+                              "anyOf": [
+                                {
+                                  "type": "string"
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            },
+                            "headRefName": {
+                              "type": "string"
+                            },
+                            "headRefOid": {
+                              "type": "string"
+                            },
+                            "isMajor": {
+                              "type": "boolean"
+                            },
+                            "mergeable": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            },
+                            "reason": {
+                              "type": "string"
+                            },
+                            "title": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "checksState",
+                            "headRefName",
+                            "headRefOid",
+                            "isMajor",
+                            "mergeable",
+                            "number",
+                            "reason",
+                            "title"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "fingerprint",
+                      "prs"
+                    ],
+                    "type": "object"
+                  },
                   "repo": {
                     "type": "string"
                   },
