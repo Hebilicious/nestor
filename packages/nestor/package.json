@@ -17,6 +17,7 @@
     "./control-plane": "./src/control-plane.ts",
     "./digest": "./src/digest.ts",
     "./github": "./src/github.ts",
+    "./issue-policy": "./src/issue-policy.ts",
     "./metrics": "./src/metrics.ts",
     "./queue": "./src/queue.ts",
     "./release-verify": "./src/release-verify.ts",

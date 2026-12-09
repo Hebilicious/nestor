@@ -12,6 +12,7 @@ import {
 import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
+  approveExternalIssueJob,
   claimNextJob,
   getRuntimeConfig,
   reportJobOutcome,
@@ -82,6 +83,8 @@ export const nestorControlPlaneLayer: Layer.Layer<
         listRepoInventory(input).pipe(Effect.provide(depsLayer)),
       inventorySync: (input) =>
         syncRepoInventory(input).pipe(Effect.provide(depsLayer)),
+      jobsApprove: (input) =>
+        approveExternalIssueJob(input).pipe(Effect.provide(depsLayer)),
       jobsClaim: (input) => claimNextJob(input).pipe(Effect.provide(depsLayer)),
       jobsReport: (input) =>
         reportJobOutcome(input).pipe(Effect.provide(depsLayer)),

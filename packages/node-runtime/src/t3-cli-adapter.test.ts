@@ -19,6 +19,7 @@ import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
+  PullRequestInspector,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";
@@ -46,6 +47,14 @@ function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
     id: "job-issue-5",
     idempotencyKey: "Hebilicious/gommage:issue:5:sha-initial",
     implFamily: "anthropic",
+    issueTrust: {
+      authorAssociation: "OWNER",
+      authorLogin: "Hebilicious",
+      authorTrust: "owner",
+      executionProfile: "unrestricted",
+      gateStatus: "trusted_owner",
+      ownerApproved: true,
+    },
     kind: "issue",
     refNumber: 5,
     repo: "Hebilicious/gommage",
@@ -108,6 +117,7 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
         Effect.succeed({ items: [] }),
       inventorySync: unusedMethod,
+      jobsApprove: unusedMethod,
       jobsClaim: () =>
         Effect.sync(() => {
           const claimed = job;
@@ -2086,5 +2096,266 @@ testEffect(
       if (nonLoopbackCycle.action === "dispatched") {
         assert.equal(nonLoopbackCycle.threadRef, "safe-non-loopback-27");
       }
+
+      const approvedExternalIssue = makeClaimedJob({
+        clientRequestId: "req-restricted-external-issue-119",
+        id: "job-restricted-external-119",
+        issueTrust: {
+          approvalNote: "Confirmed safe repro",
+          approvedAt: "2026-12-09T01:30:00Z",
+          authorAssociation: "NONE",
+          authorLogin: "n0099",
+          authorTrust: "external",
+          executionProfile: "restricted_untrusted",
+          gateStatus: "owner_approved",
+          ownerApproved: true,
+        },
+        kind: "issue",
+        refNumber: 119,
+        repo: "Hebilicious/gommage",
+        summary: "[external-issue] Issue #119 (@n0099, NONE): External report",
+      });
+      const cpRestricted = makeControlPlaneMock(approvedExternalIssue);
+      let restrictedShowCalls = 0;
+      const restrictedRunner = makeFakeCommandRunner((request) => {
+        if (request.command === "gh" && request.args[0] === "api") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "list") {
+          return { exitCode: 0, stderr: "", stdout: "[]" };
+        }
+        if (
+          request.args[1] === "auth" &&
+          request.args[2] === "mcp" &&
+          request.args[3] === "issue"
+        ) {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: [
+              "Issued MCP client session sess-restricted-119",
+              "Token: tok-restricted-119",
+            ].join("\n"),
+          };
+        }
+        if (request.args[1] === "auth" && request.args[2] === "session") {
+          return { exitCode: 0, stderr: "", stdout: "revoked" };
+        }
+        if (request.args[1] === "thread" && request.args[2] === "show") {
+          restrictedShowCalls += 1;
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: null,
+              messages: [
+                {
+                  role: "assistant",
+                  text: "Fixed issue in approval-required worktree",
+                },
+              ],
+              thread: {
+                latestRunId: "run-restricted-119",
+                link: "https://app.t3.codes/threads/env/thread-restricted-119",
+                pendingRequestCount: 0,
+                pullRequests: [{ number: 128 }],
+                status: restrictedShowCalls >= 1 ? "completed" : "running",
+                threadId: "thread-restricted-119",
+                title: "Restricted external issue",
+              },
+            }),
+          };
+        }
+        return {
+          exitCode: 1,
+          stderr: "unexpected unrestricted call",
+          stdout: "",
+        };
+      });
+      const restrictedMcp = makeFakeT3McpFetch((toolName) => {
+        if (toolName === "t3_project_list") {
+          return {
+            isError: false,
+            structuredContent: {
+              nextCursor: null,
+              projects: [
+                {
+                  id: "proj-gommage",
+                  title: "gommage",
+                  workspaceRoot: "/home/heb/GitHub/gommage",
+                },
+              ],
+            },
+          };
+        }
+        if (toolName === "t3_thread_launch") {
+          return {
+            isError: false,
+            structuredContent: {
+              projectId: "proj-gommage",
+              runId: "run-restricted-119",
+              threadId: "thread-restricted-119",
+            },
+          };
+        }
+        return {
+          isError: true,
+          structuredContent: { message: "unexpected tool" },
+        };
+      });
+
+      const restrictedCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(restrictedRunner.layer, cpRestricted.layer, {
+            fetch: restrictedMcp.fetchFn,
+            mcpUrl: "http://127.0.0.1:41234",
+          })
+        )
+      );
+      assert.equal(restrictedCycle.action, "dispatched");
+      if (restrictedCycle.action === "dispatched") {
+        assert.equal(restrictedCycle.threadRef, "thread-restricted-119");
+      }
+      assert.equal(
+        restrictedRunner.calls.some(
+          (call) => call.args[1] === "thread" && call.args[2] === "start"
+        ),
+        false
+      );
+      const issueTokenCall = restrictedRunner.calls.find(
+        (call) =>
+          call.args[1] === "auth" &&
+          call.args[2] === "mcp" &&
+          call.args[3] === "issue"
+      );
+      assert.ok(issueTokenCall !== undefined);
+      assert.equal(issueTokenCall.args.includes("approval-required"), true);
+      const launchCall = restrictedMcp.calls.find(
+        (call) => call.name === "t3_thread_launch"
+      );
+      assert.ok(launchCall !== undefined);
+      assert.equal(launchCall.args?.runtimeMode, "approval-required");
+      assert.equal(launchCall.args?.projectId, "proj-gommage");
+      assert.equal(
+        Predicate.isString(launchCall.args?.message) &&
+          launchCall.args.message.includes("UNTRUSTED-INPUT BOUNDARY"),
+        true
+      );
+    })
+);
+
+testEffect(
+  "githubCliPullRequestInspectorLayer.verifyIssueIsTrustedOwner enforces owner/bot allowlist and fails closed on gh errors or malformed JSON",
+  () =>
+    Effect.gen(function* () {
+      const fakeRunner = makeFakeCommandRunner((request) => {
+        const endpoint = request.args[1] ?? "";
+        if (endpoint === "repos/Hebilicious/gommage/issues/10") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: { login: "hebilicious" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/11") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "NONE",
+              user: { login: "outsider" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/12") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: { login: "impostor" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/13") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "NONE",
+              user: { login: "heb-release[bot]" },
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/14") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              author_association: "OWNER",
+              user: null,
+            }),
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/15") {
+          return {
+            exitCode: 1,
+            stderr: "gh: Not Found (HTTP 404)",
+            stdout: "",
+          };
+        }
+        if (endpoint === "repos/Hebilicious/gommage/issues/16") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: "{not-json",
+          };
+        }
+        return { exitCode: 1, stderr: `unexpected ${endpoint}`, stdout: "" };
+      });
+
+      const inspector = yield* PullRequestInspector.pipe(
+        Effect.provide(
+          githubCliPullRequestInspectorLayer.pipe(
+            Layer.provide(fakeRunner.layer)
+          )
+        )
+      );
+
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 10),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 11),
+        false
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 12),
+        false
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 13),
+        true
+      );
+      assert.equal(
+        yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 14),
+        false
+      );
+
+      const exitErr = yield* Effect.flip(
+        inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 15)
+      );
+      assert.equal(exitErr._tag, "OrchestratorAdapterError");
+
+      const jsonErr = yield* Effect.flip(
+        inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 16)
+      );
+      assert.equal(jsonErr._tag, "OrchestratorAdapterError");
     })
 );

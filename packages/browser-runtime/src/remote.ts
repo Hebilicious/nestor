@@ -185,6 +185,7 @@ export function nestorControlPlaneRemoteLayer(
           InventoryAnswerSchema
         ),
       inventorySync: () => unsupportedInBrowser("inventory.sync"),
+      jobsApprove: () => unsupportedInBrowser("jobs.approve"),
       jobsClaim: () => unsupportedInBrowser("jobs.claim"),
       jobsReport: () => unsupportedInBrowser("jobs.report"),
       metricsCollect: () => unsupportedInBrowser("metrics.collect"),

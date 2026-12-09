@@ -16,6 +16,7 @@ import { GitHubClient } from "@nestor/acidcat/nestor-github";
 import type {
   EnableAutoMergeInput,
   GitHubChecksState,
+  GitHubIssueSummary,
   GitHubPullRequestSummary,
   GitHubRepoSnapshot,
 } from "@nestor/acidcat/nestor-github";
@@ -300,6 +301,8 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
     "nestor.policy.set",
     "nestor.config.set",
     "nestor.sweep.run",
+    "nestor.jobs.approve",
+    "nestor.jobs.claim",
     "nestor.digest.get",
     "nestor.digest.ack",
   ],
@@ -372,6 +375,29 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
           ...snapshot,
           openPrsCount: prs.length,
           pullRequests: prs,
+        };
+      }
+    ),
+    step(
+      "the repository has open issues on sweep:",
+      dataTableStepArgument,
+      (world, table: DataTable) => {
+        const [snapshot] = world.snapshots;
+        assert.ok(snapshot !== undefined);
+        const issues: GitHubIssueSummary[] = table.hashes.map((row) => ({
+          authorAssociation: row.assoc ?? "NONE",
+          authorLogin: row.author ?? null,
+          body: row.title ?? "",
+          createdAt: "2026-12-08T00:00:00Z",
+          labels: [],
+          number: Number(row.number ?? "0"),
+          title: row.title ?? "",
+          updatedAt: "2026-12-08T00:00:00Z",
+        }));
+        world.snapshots[0] = {
+          ...snapshot,
+          issues,
+          openIssuesCount: issues.length,
         };
       }
     ),
@@ -634,6 +660,89 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
           if (digest.ok) {
             assert.equal(digest.value.totalItems, total);
           }
+        })
+    ),
+    step(
+      "claiming the next job for {string} yields issue #{int} with executionProfile {string}",
+      (arguments_): [string, number, string] => {
+        const [repo, issueNumber, executionProfile] = arguments_;
+        if (
+          !Predicate.isString(repo) ||
+          !Predicate.isNumber(issueNumber) ||
+          !Number.isSafeInteger(issueNumber) ||
+          !Predicate.isString(executionProfile)
+        ) {
+          throw new TypeError(
+            "Expected [string, integer, string] Gherkin arguments"
+          );
+        }
+        return [repo, issueNumber, executionProfile];
+      },
+      (world, repo, issueNumber, executionProfile) =>
+        withCatalog(world, async (catalog) => {
+          const claim = await catalog.nestor.jobs.claim.execute({
+            orchestrator: "t3",
+            repo,
+          });
+          assert.equal(claim.ok, true);
+          if (claim.ok) {
+            assert.ok(claim.value.job !== null);
+            assert.equal(claim.value.job.refNumber, issueNumber);
+            assert.equal(
+              claim.value.job.issueTrust?.executionProfile,
+              executionProfile
+            );
+          }
+        })
+    ),
+    step(
+      "claiming the next job for {string} yields no job",
+      stringStepArgument,
+      (world, repo) =>
+        withCatalog(world, async (catalog) => {
+          const claim = await catalog.nestor.jobs.claim.execute({
+            orchestrator: "t3",
+            repo,
+          });
+          assert.equal(claim.ok, true);
+          if (claim.ok) {
+            assert.equal(claim.value.job, null);
+          }
+        })
+    ),
+    step(
+      "the owner approves external issue #{int} for repository {string}",
+      integerStringStepArguments,
+      (world, issueNumber, repo) =>
+        Effect.gen(function* () {
+          const baseLayer = buildScenarioLayer(world);
+          const jobId = yield* Effect.gen(function* () {
+            const store = yield* NestorStore;
+            const rows = yield* store.withSyncTx((tx) => tx.listLedgerJobs());
+            const found = rows.find(
+              (row) =>
+                row.repo === repo &&
+                row.kind === "issue" &&
+                row.refNumber === issueNumber
+            );
+            assert.ok(found !== undefined);
+            return found.id;
+          }).pipe(Effect.provide(baseLayer));
+
+          yield* withCatalog(world, async (catalog) => {
+            const approved = await catalog.nestor.jobs.approve.execute({
+              id: jobId,
+              note: "Confirmed safe reproduction",
+            });
+            assert.equal(approved.ok, true);
+            if (approved.ok) {
+              assert.equal(approved.value.status, "queued");
+              assert.equal(
+                approved.value.executionProfile,
+                "restricted_untrusted"
+              );
+            }
+          });
         })
     ),
   ],

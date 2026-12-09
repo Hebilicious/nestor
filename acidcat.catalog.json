@@ -1238,6 +1238,157 @@
       "destructive": false,
       "idempotent": true
     },
+    "nestor.jobs.approve": {
+      "description": "Approve an untrusted external-author issue for restricted laptop execution.",
+      "audience": [
+        "mcp",
+        "cli"
+      ],
+      "input": {
+        "additionalProperties": true,
+        "properties": {
+          "executionProfile": {
+            "enum": [
+              "unrestricted",
+              "restricted_untrusted"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "output": {
+        "additionalProperties": true,
+        "properties": {
+          "approvedAt": {
+            "type": "string"
+          },
+          "executionProfile": {
+            "enum": [
+              "unrestricted",
+              "restricted_untrusted"
+            ],
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "claimed",
+              "running",
+              "needs_review",
+              "automerged",
+              "released",
+              "done",
+              "blocked",
+              "failed"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "approvedAt",
+          "executionProfile",
+          "id",
+          "status"
+        ],
+        "type": "object"
+      },
+      "failures": {
+        "NestorInvariantError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorInvariantError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        },
+        "NestorNotFoundError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorNotFoundError"
+              ],
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "id",
+            "resource"
+          ],
+          "type": "object"
+        },
+        "NestorStorageError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorStorageError"
+              ],
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "NestorValidationError": {
+          "additionalProperties": true,
+          "properties": {
+            "_tag": {
+              "enum": [
+                "NestorValidationError"
+              ],
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "_tag",
+            "message"
+          ],
+          "type": "object"
+        }
+      },
+      "destructive": false
+    },
     "nestor.jobs.claim": {
       "description": "Atomically claim the next queued job with a lease token and Worker-assigned model selection.",
       "audience": [
@@ -1343,6 +1494,85 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "issueTrust": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "approvalNote": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "approvedAt": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "authorAssociation": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "authorLogin": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "authorTrust": {
+                        "enum": [
+                          "owner",
+                          "external"
+                        ],
+                        "type": "string"
+                      },
+                      "executionProfile": {
+                        "enum": [
+                          "unrestricted",
+                          "restricted_untrusted"
+                        ],
+                        "type": "string"
+                      },
+                      "gateStatus": {
+                        "enum": [
+                          "trusted_owner",
+                          "awaiting_owner_approval",
+                          "owner_approved"
+                        ],
+                        "type": "string"
+                      },
+                      "ownerApproved": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "authorAssociation",
+                      "authorLogin",
+                      "authorTrust",
+                      "executionProfile",
+                      "gateStatus",
+                      "ownerApproved"
+                    ],
+                    "type": "object"
                   },
                   "kind": {
                     "enum": [

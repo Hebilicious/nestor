@@ -4,6 +4,7 @@ import {
   ackAllDigestJobs as ackAllDigestJobsQuery,
   ackDigestJob as ackDigestJobQuery,
   ackDigestJobsByRepo as ackDigestJobsByRepoQuery,
+  approveExternalIssueJob as approveExternalIssueJobQuery,
   enqueueLedgerJob as enqueueLedgerJobQuery,
   failExpiredLeases as failExpiredLeasesQuery,
   findNextQueuedJob as findNextQueuedJobQuery,
@@ -205,6 +206,14 @@ export interface UpdateLedgerJobReportSqlParams {
   readonly updated_at: string;
 }
 
+export interface ApproveExternalIssueJobSqlParams {
+  readonly classifier_json: string;
+  readonly digest_seen_at: string;
+  readonly id: string;
+  readonly summary: string | null;
+  readonly updated_at: string;
+}
+
 export interface UpsertRuntimeConfigSqlParams {
   readonly key: string;
   readonly updated_at: string;
@@ -359,6 +368,13 @@ export function runUpdateLedgerJobReport(
   params: UpdateLedgerJobReportSqlParams
 ): AgentLedgerRow | null {
   return updateLedgerJobReportQuery.runSync(client, params);
+}
+
+export function runApproveExternalIssueJob(
+  client: SyncClientFor<"sqlite">,
+  params: ApproveExternalIssueJobSqlParams
+): AgentLedgerRow | null {
+  return approveExternalIssueJobQuery.runSync(client, params);
 }
 
 export function runAckDigestJob(

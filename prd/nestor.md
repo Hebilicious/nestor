@@ -339,7 +339,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 ### AcidCat Catalog (`packages/nestor/src/capabilities.ts`)
 
 - **Read (`mcp`, `cli`, `web`, `rpc`)**: `nestor.inventory.list`, `nestor.metrics.overview`, `nestor.compliance.audit`, `nestor.digest.get`, `nestor.config.get`.
-- **Write (Authenticated `mcp`, `cli` only — plus `digest.ack` on authenticated `web` / `rpc`)**: `nestor.inventory.sync`, `nestor.policy.set`, `nestor.metrics.collect`, `nestor.sweep.run`, `nestor.jobs.claim`, `nestor.jobs.report`, `nestor.digest.ack`, `nestor.config.set`.
+- **Write (Authenticated `mcp`, `cli` only — plus `digest.ack` on authenticated `web` / `rpc`)**: `nestor.inventory.sync`, `nestor.policy.set`, `nestor.metrics.collect`, `nestor.sweep.run`, `nestor.jobs.approve`, `nestor.jobs.claim`, `nestor.jobs.report`, `nestor.digest.ack`, `nestor.config.set`.
 
 ### Minimal Web UI (`apps/web` — Vue 3.6 Vapor + `vize` + `cssforge`)
 

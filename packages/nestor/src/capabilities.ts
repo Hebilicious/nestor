@@ -15,6 +15,8 @@ import {
   InventoryListOutputSchema,
   InventorySyncInputSchema,
   InventorySyncOutputSchema,
+  JobsApproveInputSchema,
+  JobsApproveOutputSchema,
   JobsClaimInputSchema,
   JobsClaimOutputSchema,
   JobsReportInputSchema,
@@ -147,6 +149,25 @@ export const sweepRunCapability = Capability.make({
   run: (input) => NestorControlPlane.use((service) => service.sweepRun(input)),
 });
 
+export const jobsApproveCapability = Capability.make({
+  audience: ADMIN_WRITE_AUDIENCE,
+  description:
+    "Approve an untrusted external-author issue for restricted laptop execution.",
+  destructive: false,
+  failures: [
+    NestorStorageErrorSchema,
+    NestorNotFoundErrorSchema,
+    NestorValidationErrorSchema,
+    NestorInvariantErrorSchema,
+  ],
+  id: "nestor.jobs.approve",
+  input: JobsApproveInputSchema,
+  output: JobsApproveOutputSchema,
+  readOnly: false,
+  run: (input) =>
+    NestorControlPlane.use((service) => service.jobsApprove(input)),
+});
+
 export const jobsClaimCapability = Capability.make({
   audience: ADMIN_WRITE_AUDIENCE,
   description:
@@ -241,6 +262,7 @@ export const nestorCapabilities = [
   metricsCollectCapability,
   complianceAuditCapability,
   sweepRunCapability,
+  jobsApproveCapability,
   jobsClaimCapability,
   jobsReportCapability,
   digestGetCapability,

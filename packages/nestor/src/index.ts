@@ -6,6 +6,7 @@ export {
   digestGetCapability,
   inventoryListCapability,
   inventorySyncCapability,
+  jobsApproveCapability,
   jobsClaimCapability,
   jobsReportCapability,
   metricsCollectCapability,

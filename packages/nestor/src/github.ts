@@ -64,6 +64,7 @@ export interface GitHubAppConfig {
 }
 
 export interface GitHubIssueSummary {
+  readonly authorAssociation: string;
   readonly authorLogin: string | null;
   readonly body: string;
   readonly createdAt: string;
@@ -234,6 +235,7 @@ const LabelConnectionSchema = Schema.Struct({
 
 const RawIssueSchema = Schema.Struct({
   author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  authorAssociation: Schema.String,
   body: Schema.String,
   createdAt: Schema.String,
   labels: LabelConnectionSchema,
@@ -413,6 +415,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
         createdAt
         updatedAt
         author { login }
+        authorAssociation
         labels(first: 15) { nodes { name } }
       }
     }
@@ -607,6 +610,7 @@ function extractFilesSummary(
 
 function mapRawIssue(issue: typeof RawIssueSchema.Type): GitHubIssueSummary {
   return {
+    authorAssociation: issue.authorAssociation,
     authorLogin: issue.author?.login ?? null,
     body: issue.body,
     createdAt: issue.createdAt,

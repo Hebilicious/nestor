@@ -139,6 +139,77 @@ export declare namespace ackDigestJobsByRepo {
 
 /**
  * ```sql
+ * UPDATE agent_ledger
+ * SET
+ *   status = 'queued',
+ *   classifier_json = :classifier_json,
+ *   digest_seen_at = :digest_seen_at,
+ *   summary = :summary,
+ *   updated_at = :updated_at
+ * WHERE id = :id AND status = 'needs_review' AND kind = 'issue'
+ * RETURNING
+ *   id,
+ *   idempotency_key,
+ *   repo,
+ *   kind,
+ *   ref_number,
+ *   head_sha,
+ *   status,
+ *   claim_token,
+ *   claimed_until,
+ *   attempts,
+ *   round,
+ *   impl_model,
+ *   impl_family,
+ *   review_model,
+ *   review_family,
+ *   orchestrator,
+ *   orchestrator_ref,
+ *   classifier_json,
+ *   shadow_decision,
+ *   summary,
+ *   digest_seen_at,
+ *   created_at,
+ *   updated_at;
+ * ```
+ */
+export const approveExternalIssueJob = reylo.defineSqliteQuery({
+  sql: "UPDATE agent_ledger\nSET\n  status = 'queued',\n  classifier_json = :classifier_json,\n  digest_seen_at = :digest_seen_at,\n  summary = :summary,\n  updated_at = :updated_at\nWHERE id = :id AND status = 'needs_review' AND kind = 'issue'\nRETURNING\n  id,\n  idempotency_key,\n  repo,\n  kind,\n  ref_number,\n  head_sha,\n  status,\n  claim_token,\n  claimed_until,\n  attempts,\n  round,\n  impl_model,\n  impl_family,\n  review_model,\n  review_family,\n  orchestrator,\n  orchestrator_ref,\n  classifier_json,\n  shadow_decision,\n  summary,\n  digest_seen_at,\n  created_at,\n  updated_at;\n",
+  params: ["classifier_json","digest_seen_at","summary","updated_at","id"],
+  cardinality: "maybeOne",
+  text: "UPDATE agent_ledger\nSET\n  status = 'queued',\n  classifier_json = ?,\n  digest_seen_at = ?,\n  summary = ?,\n  updated_at = ?\nWHERE id = ? AND status = 'needs_review' AND kind = 'issue'\nRETURNING\n  id,\n  idempotency_key,\n  repo,\n  kind,\n  ref_number,\n  head_sha,\n  status,\n  claim_token,\n  claimed_until,\n  attempts,\n  round,\n  impl_model,\n  impl_family,\n  review_model,\n  review_family,\n  orchestrator,\n  orchestrator_ref,\n  classifier_json,\n  shadow_decision,\n  summary,\n  digest_seen_at,\n  created_at,\n  updated_at;",
+  order: ["classifier_json","digest_seen_at","summary","updated_at","id"],
+  marks: [[65,66],[87,88],[102,103],[120,121],[133,134]],
+  inputs: {"classifier_json":{"type":{"kind":"text","encoding":"UTF-8","ill_formed":true},"kind":"text","nullable":true},"digest_seen_at":{"type":{"kind":"text","encoding":"UTF-8","ill_formed":true},"kind":"text","nullable":true},"summary":{"type":{"kind":"text","encoding":"UTF-8","ill_formed":true},"kind":"text","nullable":true},"updated_at":{"type":{"kind":"text","encoding":"UTF-8","ill_formed":true},"kind":"text","nullable":false},"id":{"type":{"kind":"text","encoding":"UTF-8","ill_formed":true},"kind":"text","nullable":false}},
+  columns: [["id","text"],["idempotency_key","text"],["repo","text"],["kind","text"],["ref_number","int"],["head_sha","text"],["status","text"],["claim_token","text"],["claimed_until","text"],["attempts","int"],["round","int"],["impl_model","text"],["impl_family","text"],["review_model","text"],["review_family","text"],["orchestrator","text"],["orchestrator_ref","text"],["classifier_json","text"],["shadow_decision","text"],["summary","text"],["digest_seen_at","text"],["created_at","text"],["updated_at","text"]],
+  row: (v) => ({ "id": v[0], "idempotency_key": v[1], "repo": v[2], "kind": v[3], "ref_number": v[4], "head_sha": v[5], "status": v[6], "claim_token": v[7], "claimed_until": v[8], "attempts": v[9], "round": v[10], "impl_model": v[11], "impl_family": v[12], "review_model": v[13], "review_family": v[14], "orchestrator": v[15], "orchestrator_ref": v[16], "classifier_json": v[17], "shadow_decision": v[18], "summary": v[19], "digest_seen_at": v[20], "created_at": v[21], "updated_at": v[22] }),
+  valueChecks: { nonFinite: reylo.nonFiniteCheck },
+  source: "src/sql/approve_external_issue_job.sql",
+  drivers: [reylo.knexDriver, reylo.effectSqliteDriver, reylo.durableObjectDriver, reylo.sqliteWasmDriver, reylo.sqlJsDriver, reylo.syncSqliteDriver, reylo.bunSqliteDriver, reylo.libsqlDriver, reylo.tursoDriver, reylo.sqlitePackageDriver, reylo.sqlite3Driver, reylo.d1Driver],
+}) as Query<{ classifier_json?: string | null; digest_seen_at?: string | null; summary?: string | null; updated_at: string; id: string }, { id: string; idempotency_key: string; repo: string; kind: string; ref_number: number | null; head_sha: string | null; status: string; claim_token: string | null; claimed_until: string | null; attempts: number; round: number; impl_model: string | null; impl_family: string | null; review_model: string | null; review_family: string | null; orchestrator: string | null; orchestrator_ref: string | null; classifier_json: string | null; shadow_decision: string | null; summary: string | null; digest_seen_at: string | null; created_at: string; updated_at: string }, "maybeOne", "sqlite", import("reylo").SqliteQueryError<{
+  "SQLITE_CONSTRAINT": { columns: readonly ["attempts"] | readonly ["created_at"] | readonly ["id"] | readonly ["idempotency_key"] | readonly ["kind"] | readonly ["repo"] | readonly ["repo", "kind", "ref_number", "head_sha"] | readonly ["round"] | readonly ["rowid"] | readonly ["status"] | readonly ["updated_at"]; table: "agent_ledger" };
+  "SQLITE_CONSTRAINT_NOTNULL": { columns: readonly ["attempts"] | readonly ["created_at"] | readonly ["id"] | readonly ["idempotency_key"] | readonly ["kind"] | readonly ["repo"] | readonly ["round"] | readonly ["status"] | readonly ["updated_at"]; table: "agent_ledger" };
+  "SQLITE_CONSTRAINT_PRIMARYKEY": { columns: readonly ["id"]; table: "agent_ledger" };
+  "SQLITE_CONSTRAINT_ROWID": { columns: readonly ["rowid"]; table: "agent_ledger" };
+  "SQLITE_CONSTRAINT_UNIQUE": { columns: readonly ["idempotency_key"] | readonly ["repo", "kind", "ref_number", "head_sha"]; table: "agent_ledger" };
+}>> & {
+  readonly source: string;
+  readonly "~standard": { readonly query: { readonly columns: readonly [{ readonly name: "id"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "idempotency_key"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "repo"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "kind"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "ref_number"; decode(value: string | number | bigint | Uint8Array): number }, { readonly name: "head_sha"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "status"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "claim_token"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "claimed_until"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "attempts"; decode(value: string | number | bigint | Uint8Array): number }, { readonly name: "round"; decode(value: string | number | bigint | Uint8Array): number }, { readonly name: "impl_model"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "impl_family"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "review_model"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "review_family"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "orchestrator"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "orchestrator_ref"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "classifier_json"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "shadow_decision"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "summary"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "digest_seen_at"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "created_at"; decode(value: string | number | bigint | Uint8Array): string }, { readonly name: "updated_at"; decode(value: string | number | bigint | Uint8Array): string }] } };
+};
+export declare namespace approveExternalIssueJob {
+  type Params = { classifier_json?: string | null; digest_seen_at?: string | null; summary?: string | null; updated_at: string; id: string };
+  type Row = { id: string; idempotency_key: string; repo: string; kind: string; ref_number: number | null; head_sha: string | null; status: string; claim_token: string | null; claimed_until: string | null; attempts: number; round: number; impl_model: string | null; impl_family: string | null; review_model: string | null; review_family: string | null; orchestrator: string | null; orchestrator_ref: string | null; classifier_json: string | null; shadow_decision: string | null; summary: string | null; digest_seen_at: string | null; created_at: string; updated_at: string };
+  type QueryError = import("reylo").SqliteQueryError<{
+    "SQLITE_CONSTRAINT": { columns: readonly ["attempts"] | readonly ["created_at"] | readonly ["id"] | readonly ["idempotency_key"] | readonly ["kind"] | readonly ["repo"] | readonly ["repo", "kind", "ref_number", "head_sha"] | readonly ["round"] | readonly ["rowid"] | readonly ["status"] | readonly ["updated_at"]; table: "agent_ledger" };
+    "SQLITE_CONSTRAINT_NOTNULL": { columns: readonly ["attempts"] | readonly ["created_at"] | readonly ["id"] | readonly ["idempotency_key"] | readonly ["kind"] | readonly ["repo"] | readonly ["round"] | readonly ["status"] | readonly ["updated_at"]; table: "agent_ledger" };
+    "SQLITE_CONSTRAINT_PRIMARYKEY": { columns: readonly ["id"]; table: "agent_ledger" };
+    "SQLITE_CONSTRAINT_ROWID": { columns: readonly ["rowid"]; table: "agent_ledger" };
+    "SQLITE_CONSTRAINT_UNIQUE": { columns: readonly ["idempotency_key"] | readonly ["repo", "kind", "ref_number", "head_sha"]; table: "agent_ledger" };
+  }>;
+}
+
+/**
+ * ```sql
  * INSERT INTO agent_ledger (
  *   id,
  *   idempotency_key,

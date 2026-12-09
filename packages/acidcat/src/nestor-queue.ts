@@ -6,9 +6,11 @@ export {
   DEFAULT_MODELS_CONFIG,
   DEFAULT_SCHEDULES_CONFIG,
   NestorAlarmScheduler,
+  approveExternalIssueJob,
   claimNextJob,
   computeNextAlarmMillis,
   deterministicTokenGeneratorLayer,
+  evaluateJobApproveTransition,
   evaluateJobClaimTransition,
   evaluateJobReportTransition,
   getRuntimeConfig,
@@ -25,8 +27,10 @@ export {
 } from "@nestor/nestor/queue";
 export type {
   AssignedModels,
+  EvaluateApproveInput,
   EvaluateClaimInput,
   EvaluateReportInput,
+  JobApproveEvaluation,
   JobClaimEvaluation,
   JobLeaseContext,
   JobTransitionResult,

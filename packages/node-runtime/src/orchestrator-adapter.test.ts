@@ -103,6 +103,7 @@ function createMockMcpControlPlane(params: {
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
         Effect.succeed({ items: [] }),
       inventorySync: unsupportedAdapterMethod,
+      jobsApprove: unsupportedAdapterMethod,
       jobsClaim: () =>
         Effect.sync(() => {
           const claimed = currentJob;
@@ -310,6 +311,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -365,6 +367,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -408,6 +411,7 @@ testEffect(
               return { threadRef: "unexpected-duplicate" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -467,6 +471,7 @@ testEffect(
                 summary: "Recovered standalone APPROVED verdict",
               };
             }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -516,6 +521,7 @@ testEffect(
               refNumber: 34,
               summary: "Review thread finished without NESTOR_VERDICT",
             }),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -556,6 +562,7 @@ testEffect(
               return { threadRef: "forbidden" };
             }),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: (repo, refNumber) =>
             Effect.sync(() => {
               verifiedPrs.push({ refNumber, repo });
@@ -589,6 +596,7 @@ testEffect(
           findExistingThreadByClientRequestId: () => Effect.succeed(null),
           launchWorktreeThread: () => Effect.die("unexpected launch"),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -614,6 +622,7 @@ testEffect(
               })
             ),
           readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
           verifyPullRequestIsInternal: () => Effect.succeed(true),
         })
       );
@@ -671,6 +680,7 @@ testEffect(
                       summary: "Opened PR #7",
                     }
               ),
+            verifyIssueIsTrustedOwner: () => Effect.succeed(true),
             verifyPullRequestIsInternal: () => Effect.succeed(true),
           })
         );
@@ -683,5 +693,88 @@ testEffect(
         assert.ok(prompt.includes("t3_thread_organize"));
         assert.ok(prompt.includes('action: "settle"'));
       }
+
+      const gatedIssueJob = makeClaimedJob({
+        id: "job-gated-external-issue",
+        issueTrust: {
+          authorAssociation: "NONE",
+          authorLogin: "attacker",
+          authorTrust: "external",
+          executionProfile: "restricted_untrusted",
+          gateStatus: "awaiting_owner_approval",
+          ownerApproved: false,
+        },
+        kind: "issue",
+        refNumber: 88,
+        summary: "[external-issue] Issue #88 (@attacker, NONE): Malicious",
+      });
+      const mockGated = createMockMcpControlPlane({ job: gatedIssueJob });
+      let gatedLaunchCalls = 0;
+      const gatedAdapter = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () => Effect.succeed(null),
+          launchWorktreeThread: () =>
+            Effect.sync(() => {
+              gatedLaunchCalls += 1;
+              return { threadRef: "forbidden" };
+            }),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const gatedCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(Effect.provide(Layer.mergeAll(mockGated.layer, gatedAdapter)));
+      assert.equal(gatedLaunchCalls, 0);
+      assert.equal(gatedCycle.action, "blocked_untrusted_issue");
+      assert.equal(mockGated.reports[0]?.outcome, "blocked");
+      assert.equal(mockGated.reports[0]?.refNumber, 88);
+
+      const unmarkedExternalIssue = makeClaimedJob({
+        id: "job-unmarked-external-issue",
+        kind: "issue",
+        refNumber: 89,
+        summary: "Issue #89: Normal looking title",
+      });
+      const mockUnmarked = createMockMcpControlPlane({
+        job: unmarkedExternalIssue,
+      });
+      let unmarkedLaunchCalls = 0;
+      const verifiedIssues: {
+        readonly refNumber: number;
+        readonly repo: string;
+      }[] = [];
+      const unmarkedAdapter = Layer.succeed(
+        LaptopOrchestratorPort,
+        LaptopOrchestratorPort.of({
+          findExistingPrByClientRequestId: () => Effect.succeed(null),
+          findExistingThreadByClientRequestId: () => Effect.succeed(null),
+          launchWorktreeThread: () =>
+            Effect.sync(() => {
+              unmarkedLaunchCalls += 1;
+              return { threadRef: "forbidden" };
+            }),
+          readThreadOutcome: () => Effect.die("unexpected read"),
+          verifyIssueIsTrustedOwner: (repo, refNumber) =>
+            Effect.sync(() => {
+              verifiedIssues.push({ refNumber, repo });
+              return false;
+            }),
+          verifyPullRequestIsInternal: () => Effect.succeed(true),
+        })
+      );
+      const unmarkedCycle = yield* runPullCycle({
+        orchestratorName: "t3",
+      }).pipe(
+        Effect.provide(Layer.mergeAll(mockUnmarked.layer, unmarkedAdapter))
+      );
+      assert.equal(unmarkedLaunchCalls, 0);
+      assert.deepEqual(verifiedIssues, [
+        { refNumber: 89, repo: "Hebilicious/gommage" },
+      ]);
+      assert.equal(unmarkedCycle.action, "blocked_untrusted_issue");
     })
 );
