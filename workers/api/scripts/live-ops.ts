@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 
 import { NodeRuntime } from "@effect/platform-node";
 import {
+  FLEET_PORTFOLIO_SEEDS,
+  INITIAL_ARCHIVED_REPOS,
   InventoryListOutputSchema,
   MetricsOverviewOutputSchema,
   NestorControlPlane,
@@ -397,6 +399,77 @@ function runVerifyCommand(liveSync: boolean) {
   });
 }
 
+function runOnboardFleetCommand(apply: boolean, runSync: boolean) {
+  return Effect.gen(function* () {
+    const archivedSet = new Set<string>(INITIAL_ARCHIVED_REPOS);
+    const active = FLEET_PORTFOLIO_SEEDS.filter(
+      (entry) => entry.tier === "active"
+    ).map((entry) => entry.repo);
+    const wip = FLEET_PORTFOLIO_SEEDS.filter(
+      (entry) => entry.tier === "wip"
+    ).map((entry) => entry.repo);
+    const maintenance = FLEET_PORTFOLIO_SEEDS.filter(
+      (entry) => entry.tier === "maintenance"
+    ).map((entry) => entry.repo);
+    const unmaintained = FLEET_PORTFOLIO_SEEDS.filter(
+      (entry) => entry.tier === "unmaintained" && !archivedSet.has(entry.repo)
+    ).map((entry) => entry.repo);
+    const archivedPassive = FLEET_PORTFOLIO_SEEDS.filter((entry) =>
+      archivedSet.has(entry.repo)
+    ).map((entry) => entry.repo);
+
+    if (!apply) {
+      process.stdout.write(
+        `${JSON.stringify({
+          action: "onboard-fleet",
+          apply: false,
+          enabledCount: active.length + wip.length + maintenance.length,
+          passiveCount: unmaintained.length + archivedPassive.length,
+          reposByTier: {
+            active,
+            archivedPassive,
+            maintenance,
+            unmaintained,
+            wip,
+          },
+          totalRepos: FLEET_PORTFOLIO_SEEDS.length,
+        })}\n`
+      );
+      return;
+    }
+
+    const config = yield* requireConfigFromEnv();
+    const outcome = yield* Effect.gen(function* () {
+      const seeded = yield* seedInitialPortfolio({
+        overwriteExisting: true,
+        preserveRuntimeConfig: true,
+        profile: "fleet",
+      });
+      if (!runSync) {
+        return { metrics: null, seeded, synced: null };
+      }
+      const cp = yield* NestorControlPlane;
+      const synced = yield* cp.inventorySync({});
+      const metrics = yield* cp.metricsCollect({});
+      return { metrics, seeded, synced };
+    }).pipe(
+      Effect.provide(nestorControlPlaneMcpLayer(config)),
+      Effect.mapError(toLiveOpsError)
+    );
+
+    process.stdout.write(
+      `${JSON.stringify({
+        action: "onboard-fleet",
+        apply: true,
+        endpoint: config.endpoint,
+        metrics: outcome.metrics,
+        seededRepos: outcome.seeded.seededRepos,
+        synced: outcome.synced,
+      })}\n`
+    );
+  });
+}
+
 function selectLiveOpsProgram(subcommand: string | undefined) {
   if (subcommand === "seed") {
     return runSeedCommand(process.argv.includes("--overwrite"));
@@ -404,10 +477,16 @@ function selectLiveOpsProgram(subcommand: string | undefined) {
   if (subcommand === "verify") {
     return runVerifyCommand(process.argv.includes("--live-sync"));
   }
+  if (subcommand === "onboard-fleet") {
+    return runOnboardFleetCommand(
+      process.argv.includes("--apply"),
+      process.argv.includes("--sync")
+    );
+  }
   return Effect.fail(
     new LiveOpsError({
       message:
-        "Usage: node scripts/live-ops.ts <seed [--overwrite] | verify [--live-sync]>",
+        "Usage: node scripts/live-ops.ts <seed [--overwrite] | verify [--live-sync] | onboard-fleet [--apply] [--sync]>",
     })
   );
 }

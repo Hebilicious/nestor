@@ -602,6 +602,7 @@ function confirmAutoMergeOnGitHub(params: {
 
 // BOUNDARY: Decode repo policy overrides JSON for sweep behavior.
 const RepoPolicySweepOverridesSchema = Schema.Struct({
+  dispatchIssues: Schema.optionalKey(Schema.Boolean),
   summarizeExternalPrs: Schema.optionalKey(Schema.Boolean),
 });
 
@@ -642,6 +643,13 @@ function shouldSummarizeExternalPrs(overrides: Schema.JsonObject): boolean {
     overrides
   );
   return Option.isSome(parsed) && parsed.value.summarizeExternalPrs === true;
+}
+
+function shouldDispatchWipIssues(overrides: Schema.JsonObject): boolean {
+  const parsed = Schema.decodeUnknownOption(RepoPolicySweepOverridesSchema)(
+    overrides
+  );
+  return Option.isSome(parsed) && parsed.value.dispatchIssues === true;
 }
 
 function formatExternalPrSummary(
@@ -726,6 +734,7 @@ function buildExternalPrObservation(params: {
 }
 
 function handleSinglePullRequest(params: {
+  readonly allowReleaseAutomerge: boolean;
   readonly automergeConfig: AutomergeConfig;
   readonly dryRun: boolean;
   readonly ledgerRows: readonly AgentLedgerRecord[];
@@ -763,7 +772,7 @@ function handleSinglePullRequest(params: {
     const rowId = `job-${generatedId}`;
 
     if (policyOutcome.outcome === "deterministic_automerge_release") {
-      if (automergeConfig.mode === "live") {
+      if (automergeConfig.mode === "live" && params.allowReleaseAutomerge) {
         const key = `${repo}:release:${pr.number}:${pr.headRefOid}`;
         yield* confirmAutoMergeOnGitHub({
           classification: null,
@@ -779,15 +788,26 @@ function handleSinglePullRequest(params: {
         });
         return null;
       }
+      const effectiveOutcome: DeterministicPrPolicyOutcome =
+        params.allowReleaseAutomerge
+          ? policyOutcome
+          : {
+              enqueueClassifier: false,
+              enqueueLocalJob: false,
+              kind: "release",
+              outcome: "needs_review",
+              prClass: "release",
+              reason: "WIP tier disables release auto-merge.",
+            };
       yield* store.withSyncTx((tx) => {
-        const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
+        const key = `${repo}:${effectiveOutcome.kind}:${pr.number}:${pr.headRefOid}`;
         const existing = tx.getLedgerJobByKey(key);
         const shadowObs = recordNonClassifiedPrSync({
           automergeConfig,
           existing,
           id: rowId,
           nowIso: params.nowIso,
-          outcome: policyOutcome,
+          outcome: effectiveOutcome,
           pr,
           repo,
           stats,
@@ -1640,11 +1660,21 @@ export function runMaintenanceSweep(
 
     for (const { remote, stored } of persistedSnapshots) {
       const policy = targetPolicyByRepo.get(remote.repo);
+      const effectiveTier =
+        policy === undefined
+          ? ("maintenance" as const)
+          : deriveEffectiveTier(policy.tier, remote.isArchived);
+      if (effectiveTier === "unmaintained" || effectiveTier === "archived") {
+        continue;
+      }
+
+      const allowReleaseAutomerge = effectiveTier !== "wip";
       const summarizeExternalPrs =
         policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
       const blockedRenovateItems: RenovateBatchItem[] = [];
       for (const pr of remote.pullRequests) {
         const blockedRenovate = yield* handleSinglePullRequest({
+          allowReleaseAutomerge,
           automergeConfig: initial.automergeConfig,
           dryRun,
           ledgerRows: initial.ledgerRows,
@@ -1675,17 +1705,17 @@ export function runMaintenanceSweep(
         stats,
       });
 
-      yield* enqueueTriagedIssues({
-        dryRun,
-        nowIso,
-        snapshot: remote,
-        stats,
-      });
-
-      const effectiveTier =
-        policy === undefined
-          ? ("maintenance" as const)
-          : deriveEffectiveTier(policy.tier, remote.isArchived);
+      if (
+        effectiveTier !== "wip" ||
+        (policy !== undefined && shouldDispatchWipIssues(policy.overrides))
+      ) {
+        yield* enqueueTriagedIssues({
+          dryRun,
+          nowIso,
+          snapshot: remote,
+          stats,
+        });
+      }
 
       yield* enqueueTemplateSyncJobs({
         blueprint: policy?.blueprint ?? null,

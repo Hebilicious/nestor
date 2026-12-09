@@ -16,6 +16,7 @@ import {
 } from "./queue.ts";
 import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
 import {
+  FLEET_PORTFOLIO_SEEDS,
   INITIAL_ARCHIVED_REPOS,
   INITIAL_PORTFOLIO_SEEDS,
   PILOT_RUNTIME_CONFIG,
@@ -203,4 +204,75 @@ testEffect(
         db.close();
       }
     })
+);
+
+testEffect(
+  "FLEET_PORTFOLIO_SEEDS covers all 31 audited repos and profile=fleet enables 25 active/wip/maintenance repos while preserving operator runtime config",
+  () =>
+    Effect.gen(function* () {
+      assert.equal(FLEET_PORTFOLIO_SEEDS.length, 31);
+      const uniqueRepos = new Set(
+        FLEET_PORTFOLIO_SEEDS.map((entry) => entry.repo)
+      );
+      assert.equal(uniqueRepos.size, 31);
+
+      const enabledFleet = FLEET_PORTFOLIO_SEEDS.filter(
+        (entry) => entry.enabled === true
+      );
+      const passiveFleet = FLEET_PORTFOLIO_SEEDS.filter(
+        (entry) => entry.enabled === false
+      );
+      assert.equal(enabledFleet.length, 25);
+      assert.equal(passiveFleet.length, 6);
+      assert.equal(
+        passiveFleet.every((entry) => entry.tier === "unmaintained"),
+        true
+      );
+      for (const archivedRepo of INITIAL_ARCHIVED_REPOS) {
+        assert.equal(
+          passiveFleet.some((entry) => entry.repo === archivedRepo),
+          true
+        );
+      }
+
+      const controlPlane = yield* NestorControlPlane;
+      yield* seedInitialPortfolio();
+      yield* controlPlane.configSet({
+        key: "automerge",
+        value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+      });
+
+      const fleetResult = yield* seedInitialPortfolio({
+        overwriteExisting: true,
+        preserveRuntimeConfig: true,
+        profile: "fleet",
+      });
+      assert.equal(fleetResult.seededRepos, 31);
+      assert.equal(fleetResult.enabledRepos.length, 25);
+      assert.deepEqual(fleetResult.configKeys, []);
+
+      const automergeAfter = yield* controlPlane.configGet({
+        key: "automerge",
+      });
+      assert.equal(automergeAfter.entries[0]?.value.mode, "live");
+
+      const inventory = yield* controlPlane.inventoryList({});
+      assert.equal(inventory.items.length, 31);
+      assert.equal(
+        inventory.items.filter((item) => item.tier === "active" && item.enabled)
+          .length,
+        8
+      );
+      assert.equal(
+        inventory.items.filter((item) => item.tier === "wip" && item.enabled)
+          .length,
+        1
+      );
+      assert.equal(
+        inventory.items.filter(
+          (item) => item.tier === "maintenance" && item.enabled
+        ).length,
+        16
+      );
+    }).pipe(Effect.provide(makeInMemoryControlPlaneLayer()))
 );

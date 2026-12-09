@@ -77,6 +77,7 @@ export interface PortfolioRow {
   readonly downloads30d: number;
   readonly effectiveTier: DerivedTier;
   readonly enabled: boolean;
+  readonly latestRelease: string | null;
   readonly openIssues: number;
   readonly openPrs: number;
   readonly packages: readonly PackageSnapshot[];
@@ -128,6 +129,14 @@ export function formatPackageList(
     return "—";
   }
   return packages.map((pkg) => `${pkg.name}@${pkg.version}`).join(", ");
+}
+
+export function packageRegistryTags(
+  packages: readonly PackageSnapshot[]
+): readonly string[] {
+  return [...new Set(packages.map((pkg) => pkg.registry))].toSorted(
+    (left, right) => left.localeCompare(right)
+  );
 }
 
 export function buildSparklineChart(
@@ -227,6 +236,7 @@ function toPortfolioRow(
     effectiveTier:
       summary === undefined ? item.effectiveTier : summary.effectiveTier,
     enabled: item.enabled,
+    latestRelease: item.snapshot?.latestRelease ?? null,
     openIssues:
       summary === undefined ? fallback.openIssues : summary.openIssues,
     openPrs: summary === undefined ? fallback.openPrs : summary.openPrs,
