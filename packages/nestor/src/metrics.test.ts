@@ -875,8 +875,24 @@ testEffect(
             });
             tx.upsertMetricSnapshot({
               breakdown: {
-                githubReleases: { totalAssetDownloads: 120 },
+                githubReleases: {
+                  downloads1dDelta: 10,
+                  totalAssetDownloads: 120,
+                },
               },
+              clones1d: 0,
+              downloads1d: 20,
+              downloads30d: 480,
+              openIssues: 4,
+              openPrs: 0,
+              repo: "Hebilicious/acidcat",
+              snapshotDate: "2026-12-06",
+              stars: 84,
+              views1d: 0,
+            });
+            // Interleaved backfill row without githubReleases validates baseline walk-back.
+            tx.upsertMetricSnapshot({
+              breakdown: { source: "github-traffic-backfill" },
               clones1d: 0,
               downloads1d: 20,
               downloads30d: 500,
@@ -903,9 +919,10 @@ testEffect(
             (row) => row.snapshotDate === "2026-12-08"
           );
           assert.ok(partialToday !== undefined);
-          // 6 (pypi) + 4 (jsr) + 25 (release delta 145 - 120) = 35; failed crate preserves prior 310 dl30d.
+          // 6 (pypi) + 4 (jsr) + 25 (release delta 145 - 120) = 35;
+          // 30d combines 310 (prior crate) + 180 (pypi) + 90 (jsr) + 35 (30d release deltas 10 + 25) = 615.
           assert.equal(partialToday.downloads1d, 35);
-          assert.equal(partialToday.downloads30d, 580);
+          assert.equal(partialToday.downloads30d, 615);
 
           // Recovery pass: crates.io & traffic recover and backfill historical 14-day traffic without overwriting downloads.
           failCrates = false;
@@ -929,9 +946,9 @@ testEffect(
           assert.equal(dec07?.downloads30d, 500);
           assert.equal(dec07?.views1d, 31);
           assert.equal(dec07?.clones1d, 4);
-          // Today combines all recovered registries + release delta + traffic.
+          // Today combines all recovered registries + rolling release deltas + traffic.
           assert.equal(dec08?.downloads1d, 50);
-          assert.equal(dec08?.downloads30d, 620);
+          assert.equal(dec08?.downloads30d, 655);
           assert.equal(dec08?.views1d, 42);
           assert.equal(dec08?.clones1d, 6);
           assert.ok(dec08?.breakdown.byRegistry !== undefined);

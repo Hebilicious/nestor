@@ -108,6 +108,7 @@ const RESERVED_BREAKDOWN_KEYS = new Set([
 const PriorReleaseBreakdownSchema = Schema.Struct({
   githubReleases: Schema.optionalKey(
     Schema.Struct({
+      downloads1dDelta: Schema.optionalKey(Schema.Int),
       totalAssetDownloads: Schema.Int,
     })
   ),
@@ -242,26 +243,52 @@ function readPriorReleaseTotals(
   existingRows: readonly MetricSnapshotRecord[],
   snapshotDate: string
 ): number | null {
-  let latestEarlierRow: MetricSnapshotRecord | null = null;
-  for (const row of existingRows) {
-    if (row.snapshotDate >= snapshotDate) {
+  const earlierDescending = existingRows
+    .filter((row) => row.snapshotDate < snapshotDate)
+    .toSorted((left, right) =>
+      right.snapshotDate.localeCompare(left.snapshotDate)
+    );
+  for (const row of earlierDescending) {
+    const decoded = decodePriorReleaseBreakdown(row.breakdown);
+    if (Option.isNone(decoded)) {
       continue;
     }
-    if (
-      latestEarlierRow === null ||
-      row.snapshotDate > latestEarlierRow.snapshotDate
-    ) {
-      latestEarlierRow = row;
+    const total = decoded.value.githubReleases?.totalAssetDownloads;
+    if (total !== undefined) {
+      return total;
     }
   }
-  if (latestEarlierRow === null) {
-    return null;
+  return null;
+}
+
+const RELEASE_WINDOW_SPAN_MS = 29 * 86_400_000;
+
+function sumPrior30dReleaseDeltas(
+  existingRows: readonly MetricSnapshotRecord[],
+  snapshotDate: string
+): number {
+  const parsedEnd = DateTime.make(`${snapshotDate}T00:00:00Z`);
+  const cutoffDate = Option.isSome(parsedEnd)
+    ? DateTime.formatIso(
+        DateTime.makeUnsafe(
+          DateTime.toEpochMillis(parsedEnd.value) - RELEASE_WINDOW_SPAN_MS
+        )
+      ).slice(0, 10)
+    : null;
+  let total = 0;
+  for (const row of existingRows) {
+    if (
+      row.snapshotDate >= snapshotDate ||
+      (cutoffDate !== null && row.snapshotDate < cutoffDate)
+    ) {
+      continue;
+    }
+    const decoded = decodePriorReleaseBreakdown(row.breakdown);
+    if (Option.isSome(decoded)) {
+      total += decoded.value.githubReleases?.downloads1dDelta ?? 0;
+    }
   }
-  const decoded = decodePriorReleaseBreakdown(latestEarlierRow.breakdown);
-  if (Option.isNone(decoded)) {
-    return null;
-  }
-  return decoded.value.githubReleases?.totalAssetDownloads ?? null;
+  return total;
 }
 
 interface DailyTrafficPair {
@@ -298,6 +325,7 @@ function buildTrafficDateMap(
 function buildRepoSnapshotBreakdown(params: {
   readonly packageResult: PackageBreakdownResult;
   readonly releaseDelta1d: number;
+  readonly releaseDownloads30d: number;
   readonly releases: GitHubReleasesMetrics | null;
   readonly repoFailures: readonly PartialCollectorFailure[];
   readonly todayTraffic: DailyTrafficPair;
@@ -306,6 +334,7 @@ function buildRepoSnapshotBreakdown(params: {
   const {
     packageResult,
     releaseDelta1d,
+    releaseDownloads30d,
     releases,
     repoFailures,
     todayTraffic,
@@ -336,6 +365,7 @@ function buildRepoSnapshotBreakdown(params: {
         ? null
         : {
             downloads1dDelta: releaseDelta1d,
+            downloads30dDelta: releaseDownloads30d,
             releaseCount: releases.releaseCount,
             totalAssetDownloads: releases.totalAssetDownloads,
           },
@@ -441,6 +471,10 @@ export function collectPortfolioMetrics(
         .pipe(Effect.result);
       let releases: GitHubReleasesMetrics | null = null;
       let releaseDelta1d = 0;
+      const priorReleaseDeltas30d = sumPrior30dReleaseDeltas(
+        existingRepoMetrics,
+        snapshotDate
+      );
       if (Result.isSuccess(releasesResult)) {
         releases = releasesResult.success;
         const previousTotal = readPriorReleaseTotals(
@@ -460,6 +494,7 @@ export function collectPortfolioMetrics(
           repo: remote.repo,
         });
       }
+      const releaseDownloads30d = priorReleaseDeltas30d + releaseDelta1d;
 
       const trafficResult = yield* github
         .fetchRepoTraffic(remote.repo)
@@ -467,6 +502,13 @@ export function collectPortfolioMetrics(
       let trafficSummary: GitHubTrafficSummary | null = null;
       if (Result.isSuccess(trafficResult)) {
         trafficSummary = trafficResult.success;
+        for (const err of trafficSummary.partialErrors ?? []) {
+          repoFailures.push({
+            collector: `github:traffic:${err.endpoint}`,
+            message: err.message,
+            repo: remote.repo,
+          });
+        }
       } else {
         repoFailures.push({
           collector: "github:traffic",
@@ -488,6 +530,7 @@ export function collectPortfolioMetrics(
       const breakdown = buildRepoSnapshotBreakdown({
         packageResult: collected,
         releaseDelta1d,
+        releaseDownloads30d,
         releases,
         repoFailures,
         todayTraffic,
@@ -549,7 +592,7 @@ export function collectPortfolioMetrics(
           breakdown,
           clones1d: todayTraffic.clones,
           downloads1d: collected.downloads1d + releaseDelta1d,
-          downloads30d: collected.downloads30d,
+          downloads30d: collected.downloads30d + releaseDownloads30d,
           openIssues: remote.openIssuesCount,
           openPrs: remote.openPrsCount,
           repo: remote.repo,

@@ -796,6 +796,7 @@ testEffect(
         publicKeyEncoding: { format: "pem", type: "spki" },
       });
 
+      let clonesShouldFail = false;
       const mockHttpLayer = Layer.succeed(
         HttpClient.HttpClient,
         HttpClient.make((request) => {
@@ -849,6 +850,14 @@ testEffect(
             );
           }
           if (request.url.endsWith("/traffic/clones")) {
+            if (clonesShouldFail) {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  new Response("forbidden", { status: 403 })
+                )
+              );
+            }
             return Effect.succeed(
               HttpClientResponse.fromWeb(
                 request,
@@ -899,6 +908,14 @@ testEffect(
             { count: 22, date: "2026-12-08", uniques: 11 },
           ],
         });
+
+        clonesShouldFail = true;
+        const partialTraffic = yield* client.fetchRepoTraffic(
+          "Hebilicious/acidcat"
+        );
+        assert.equal(partialTraffic.views.length, 2);
+        assert.equal(partialTraffic.clones.length, 0);
+        assert.equal(partialTraffic.partialErrors?.[0]?.endpoint, "clones");
       }).pipe(Effect.provide(clientLayer));
     })
 );

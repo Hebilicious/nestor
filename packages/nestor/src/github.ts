@@ -5,6 +5,7 @@ import {
   Layer,
   Predicate,
   Ref,
+  Result,
   Schema,
   Semaphore,
 } from "effect";
@@ -178,8 +179,14 @@ export interface GitHubTrafficDay {
   readonly uniques: number;
 }
 
+export interface GitHubTrafficPartialError {
+  readonly endpoint: "clones" | "views";
+  readonly message: string;
+}
+
 export interface GitHubTrafficSummary {
   readonly clones: readonly GitHubTrafficDay[];
+  readonly partialErrors?: readonly GitHubTrafficPartialError[];
   readonly views: readonly GitHubTrafficDay[];
 }
 
@@ -1306,22 +1313,48 @@ export function githubClientLayer(
           Effect.gen(function* () {
             const { name, owner } = yield* splitOwnerRepo(repo);
             const prefix = `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/traffic`;
-            const [viewsPayload, clonesPayload] = yield* Effect.all([
+            const [viewsResult, clonesResult] = yield* Effect.all([
               sendAuthorizedJson(
                 (token) =>
                   Effect.succeed(makeGetRequest(`${prefix}/views`, token)),
                 TrafficViewsResponseSchema
-              ),
+              ).pipe(Effect.result),
               sendAuthorizedJson(
                 (token) =>
                   Effect.succeed(makeGetRequest(`${prefix}/clones`, token)),
                 TrafficClonesResponseSchema
-              ),
+              ).pipe(Effect.result),
             ]);
-            return {
-              clones: normalizeTrafficDays(clonesPayload.clones),
-              views: normalizeTrafficDays(viewsPayload.views),
+            if (
+              Result.isFailure(viewsResult) &&
+              Result.isFailure(clonesResult)
+            ) {
+              return yield* Effect.fail(viewsResult.failure);
+            }
+            const partialErrors: GitHubTrafficPartialError[] = [];
+            if (Result.isFailure(viewsResult)) {
+              partialErrors.push({
+                endpoint: "views",
+                message: viewsResult.failure.message,
+              });
+            }
+            if (Result.isFailure(clonesResult)) {
+              partialErrors.push({
+                endpoint: "clones",
+                message: clonesResult.failure.message,
+              });
+            }
+            const baseSummary = {
+              clones: Result.isSuccess(clonesResult)
+                ? normalizeTrafficDays(clonesResult.success.clones)
+                : [],
+              views: Result.isSuccess(viewsResult)
+                ? normalizeTrafficDays(viewsResult.success.views)
+                : [],
             };
+            return partialErrors.length === 0
+              ? baseSummary
+              : { ...baseSummary, partialErrors };
           }),
       });
     })
