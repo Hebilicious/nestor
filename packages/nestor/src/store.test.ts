@@ -158,7 +158,6 @@ testEffect(
       const fkSnapshotInput = {
         compliance: {
           blueprintDrift: false,
-          coderabbit: true,
           hebRelease: true,
           readme: true,
           renovate: true,
@@ -352,7 +351,6 @@ testEffect(
           const snapshot = tx.upsertRepoSnapshot({
             compliance: {
               blueprintDrift: false,
-              coderabbit: true,
               hebRelease: true,
               readme: true,
               renovate: true,

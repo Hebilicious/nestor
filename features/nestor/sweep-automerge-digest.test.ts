@@ -75,7 +75,6 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
-    hasCodeRabbitConfig: true,
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText: null,
@@ -444,7 +443,6 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
               tx.upsertRepoSnapshot({
                 compliance: {
                   blueprintDrift: false,
-                  coderabbit: true,
                   hebRelease: true,
                   readme: true,
                   renovate: true,

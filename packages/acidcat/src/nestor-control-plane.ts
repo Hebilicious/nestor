@@ -23,7 +23,6 @@ export {
 } from "@nestor/nestor/blueprints";
 export type {
   BlueprintCheckId,
-  BlueprintDriftOptions,
   BlueprintDriftReport,
   BlueprintProfileDefinition,
 } from "@nestor/nestor/blueprints";

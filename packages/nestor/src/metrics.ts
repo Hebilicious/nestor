@@ -301,9 +301,7 @@ export function collectPortfolioMetrics(
 
       yield* store.withSyncTx((tx) => {
         tx.upsertRepoSnapshot({
-          compliance: deriveComplianceFlags(remote.files, blueprint, {
-            isPrivate: remote.isPrivate === true,
-          }),
+          compliance: deriveComplianceFlags(remote.files, blueprint),
           defaultBranch: remote.defaultBranch,
           isArchived: remote.isArchived,
           isMoonrepo:

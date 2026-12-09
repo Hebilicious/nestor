@@ -10,7 +10,6 @@ import {
 
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
-import type { BlueprintDriftOptions } from "./blueprints.ts";
 import {
   evaluateBlueprintDrift,
   getBlueprintProfile,
@@ -98,26 +97,17 @@ export function deriveEffectiveTier(
 
 export function deriveComplianceFlags(
   files: GitHubRepoFilesSummary,
-  blueprint: BlueprintKind | null = null,
-  options?: BlueprintDriftOptions
+  blueprint: BlueprintKind | null = null
 ): ComplianceFlags {
   const hebRelease = hasHebReleaseWorkflow(files);
-  const drift = evaluateBlueprintDrift(blueprint, files, options);
-  const base: ComplianceFlags = {
+  const drift = evaluateBlueprintDrift(blueprint, files);
+  return {
     blueprintDrift: drift.hasDrift,
-    coderabbit: files.hasCodeRabbitConfig,
     hebRelease,
     readme: files.readmeText !== null && files.readmeText.trim().length > 0,
     renovate: files.renovateConfigText !== null,
     skills: files.hasSkillsDir && files.agentsMdText !== null,
   };
-  if (options?.isPrivate === true) {
-    return {
-      ...base,
-      isPrivate: true,
-    };
-  }
-  return base;
 }
 
 function inferRootPackages(
@@ -152,9 +142,7 @@ function buildSnapshotUpsertInput(
   blueprint: BlueprintKind | null = null
 ) {
   return {
-    compliance: deriveComplianceFlags(snapshot.files, blueprint, {
-      isPrivate: snapshot.isPrivate === true,
-    }),
+    compliance: deriveComplianceFlags(snapshot.files, blueprint),
     defaultBranch: snapshot.defaultBranch,
     isArchived: snapshot.isArchived,
     isMoonrepo: snapshot.files.moonWorkspaceText !== null,
@@ -260,10 +248,8 @@ export function setRepoPolicy(
 }
 
 function isFullyCompliant(flags: ComplianceFlags): boolean {
-  const codeRabbitSatisfied = flags.isPrivate === true || flags.coderabbit;
   return (
     flags.renovate &&
-    codeRabbitSatisfied &&
     flags.hebRelease &&
     flags.skills &&
     flags.readme &&
