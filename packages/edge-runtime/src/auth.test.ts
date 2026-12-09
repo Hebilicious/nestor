@@ -471,6 +471,89 @@ testEffect(
         (logout.headers.get("Set-Cookie") ?? "").includes("Max-Age=0"),
         true
       );
+
+      const oversizedLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: `token=${"a".repeat(5000)}`,
+              headers: {
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(oversizedLogin.status, 413);
+
+      const crossOriginLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: "token=secret-browser-token",
+              headers: {
+                "Content-Type": "application/x-www-form-urlencoded",
+                Origin: "https://evil.example.com",
+              },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(crossOriginLogin.status, 403);
+
+      const crossOriginLogout = handleAuthLogoutRequest(
+        new Request("https://nestor.example.com/auth/logout", {
+          headers: { Origin: "https://evil.example.com" },
+          method: "POST",
+        })
+      );
+      assert.equal(crossOriginLogout.status, 403);
+
+      const invalidJsonLogin = yield* Effect.promise(
+        async () =>
+          await handleAuthLoginRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: "{not-json",
+              headers: { "Content-Type": "application/json" },
+              method: "POST",
+            }),
+            config
+          )
+      );
+      assert.equal(invalidJsonLogin.status, 401);
+
+      const differentTokenCookie = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/rpc", {
+              headers: { Cookie: cookiePair },
+              method: "POST",
+            }),
+            { bearerToken: "rotated-different-token" }
+          )
+      );
+      assert.equal(differentTokenCookie.authenticated, false);
+
+      const unconfiguredCookie = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("https://nestor.example.com/rpc", {
+              headers: { Cookie: cookiePair },
+              method: "POST",
+            }),
+            {}
+          )
+      );
+      assert.equal(unconfiguredCookie.authenticated, false);
+
+      const getLogout = handleAuthLogoutRequest(
+        new Request("https://nestor.example.com/auth/logout", {
+          method: "GET",
+        })
+      );
+      assert.equal(getLogout.status, 405);
     })
 );
 
@@ -478,18 +561,45 @@ testEffect(
   "allows local loopback dev passthrough only when no auth secrets are configured",
   () =>
     Effect.gen(function* () {
-      const localUnconfigured = yield* Effect.promise(
+      for (const localUrl of [
+        "http://localhost:1337/",
+        "http://127.0.0.1:1337/",
+        "http://[::1]:1337/",
+      ]) {
+        const localUnconfigured = yield* Effect.promise(
+          async () =>
+            await authorizeWorkerRequest(
+              new Request(localUrl, { method: "GET" }),
+              {}
+            )
+        );
+        assert.deepEqual(localUnconfigured, {
+          authenticated: true,
+          method: "local-dev",
+          subject: "local-dev",
+        });
+      }
+
+      const remoteHttpUnconfigured = yield* Effect.promise(
         async () =>
           await authorizeWorkerRequest(
-            new Request("http://localhost:1337/", { method: "GET" }),
+            new Request("http://nestor.example.com/", { method: "GET" }),
             {}
           )
       );
-      assert.deepEqual(localUnconfigured, {
-        authenticated: true,
-        method: "local-dev",
-        subject: "local-dev",
-      });
+      assert.equal(remoteHttpUnconfigured.authenticated, false);
+
+      const cfEdgeLoopback = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("http://localhost:1337/", {
+              headers: { "CF-Ray": "edge-ray-123" },
+              method: "GET",
+            }),
+            {}
+          )
+      );
+      assert.equal(cfEdgeLoopback.authenticated, false);
 
       const localConfigured = yield* Effect.promise(
         async () =>

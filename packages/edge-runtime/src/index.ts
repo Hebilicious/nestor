@@ -26,6 +26,7 @@ export type {
   AuthSuccess,
   JwkKeyEntry,
   JwksCache,
+  LoginErrorCode,
   WorkerAuthConfig,
 } from "./auth.ts";
 

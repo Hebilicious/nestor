@@ -126,6 +126,9 @@ export const AUTH_LOGIN_PATH = "/auth/login";
 export const AUTH_LOGOUT_PATH = "/auth/logout";
 const SESSION_COOKIE_PREFIX = "nestor-session-v1:";
 const SESSION_COOKIE_MAX_AGE_SECONDS = 2_592_000;
+const LOGIN_BODY_MAX_BYTES = 4096;
+
+export type LoginErrorCode = "invalid-token";
 
 const JsonLoginPayloadSchema = Schema.fromJsonString(
   Schema.Struct({
@@ -149,33 +152,49 @@ export function unauthorizedResponse(): Response {
 }
 
 function acceptsHtml(request: Request): boolean {
-  const accept = request.headers.get("Accept") ?? "";
+  const accept = (request.headers.get("Accept") ?? "").toLowerCase();
   return accept.includes("text/html");
 }
 
-function buildLoginHtml(errorMessage: string | null): string {
+function isSameOriginPost(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin === null) {
+    return true;
+  }
+  try {
+    return origin === new URL(request.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+function buildLoginHtml(errorCode: LoginErrorCode | null): string {
   const errorBlock =
-    errorMessage === null
-      ? ""
-      : `<p role="alert" style="color:#f87171;margin:0 0 12px;font-size:14px">${errorMessage}</p>`;
+    errorCode === "invalid-token"
+      ? '<p role="alert" style="color:#f87171;margin:0 0 12px;font-size:14px">Invalid token.</p>'
+      : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nestor Sign In</title></head><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#09090b;color:#f4f4f5;font-family:system-ui,sans-serif"><form method="POST" action="${AUTH_LOGIN_PATH}" style="width:min(360px,90vw);padding:24px;border:1px solid #27272a;border-radius:12px;background:#18181b"><h1 style="margin:0 0 8px;font-size:18px">Nestor</h1><p style="margin:0 0 16px;color:#a1a1aa;font-size:14px">Enter your bearer token to open the dashboard.</p>${errorBlock}<input type="password" name="token" required autofocus autocomplete="current-password" placeholder="NESTOR_BEARER_TOKEN" style="width:100%;box-sizing:border-box;padding:10px 12px;margin:0 0 12px;border:1px solid #3f3f46;border-radius:8px;background:#09090b;color:#f4f4f5;font-size:14px"><button type="submit" style="width:100%;padding:10px 12px;border:0;border-radius:8px;background:#fafafa;color:#09090b;font-weight:600;cursor:pointer">Sign in</button></form></body></html>`;
 }
 
 export function browserUnauthorizedResponse(
   request: Request,
   config: WorkerAuthConfig,
-  errorMessage: string | null = null
+  errorCode: LoginErrorCode | null = null
 ): Response {
   const hasBearer =
     config.bearerToken !== undefined && config.bearerToken.length > 0;
   if (!hasBearer || !acceptsHtml(request)) {
     return unauthorizedResponse();
   }
-  return new Response(buildLoginHtml(errorMessage), {
+  return new Response(buildLoginHtml(errorCode), {
     headers: {
       "Cache-Control": "no-store",
+      "Content-Security-Policy":
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
       "Content-Type": "text/html; charset=utf-8",
+      "Referrer-Policy": "no-referrer",
       "WWW-Authenticate": 'Bearer realm="nestor"',
+      "X-Frame-Options": "DENY",
     },
     status: 401,
   });
@@ -201,9 +220,67 @@ function buildSessionSetCookieHeader(
   return `${SESSION_COOKIE_NAME}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${String(maxAgeSeconds)}${secureFlag}`;
 }
 
-async function extractLoginToken(request: Request): Promise<string | null> {
-  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
-  const bodyText = await request.text();
+type BoundedBodyResult =
+  | { readonly ok: true; readonly text: string }
+  | { readonly ok: false };
+
+async function readBoundedText(
+  request: Request,
+  maxBytes: number
+): Promise<BoundedBodyResult> {
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false };
+    }
+  }
+  const stream = request.body;
+  if (stream === null) {
+    return { ok: true, text: "" };
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  let exceeded = false;
+  try {
+    for (;;) {
+      // oxlint-disable-next-line no-await-in-loop -- stream chunks must be read sequentially.
+      const next = await reader.read();
+      if (next.done) {
+        break;
+      }
+      totalBytes += next.value.byteLength;
+      if (totalBytes > maxBytes) {
+        exceeded = true;
+        break;
+      }
+      chunks.push(next.value);
+    }
+    if (exceeded) {
+      await reader.cancel();
+      return { ok: false };
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return {
+      ok: true,
+      text: new TextDecoder("utf-8", { fatal: true }).decode(combined),
+    };
+  } catch {
+    return { ok: false };
+  }
+}
+
+function parseLoginToken(contentType: string, bodyText: string): string | null {
   if (contentType.includes("application/json")) {
     try {
       const parsed = decodeJsonLoginPayload(bodyText);
@@ -222,22 +299,39 @@ export async function handleAuthLoginRequest(
   request: Request,
   config: WorkerAuthConfig
 ): Promise<Response> {
+  if (request.method === "GET") {
+    return browserUnauthorizedResponse(request, config);
+  }
   if (request.method !== "POST") {
     return new Response("Method Not Allowed", {
-      headers: { Allow: "POST", "Cache-Control": "no-store" },
+      headers: { Allow: "GET, POST", "Cache-Control": "no-store" },
       status: 405,
+    });
+  }
+  if (!isSameOriginPost(request)) {
+    return new Response("Forbidden", {
+      headers: { "Cache-Control": "no-store" },
+      status: 403,
     });
   }
   const expectedToken = config.bearerToken;
   if (expectedToken === undefined || expectedToken.length === 0) {
     return unauthorizedResponse();
   }
-  const candidate = await extractLoginToken(request);
+  const body = await readBoundedText(request, LOGIN_BODY_MAX_BYTES);
+  if (!body.ok) {
+    return new Response("Payload Too Large", {
+      headers: { "Cache-Control": "no-store" },
+      status: 413,
+    });
+  }
+  const contentType = (request.headers.get("Content-Type") ?? "").toLowerCase();
+  const candidate = parseLoginToken(contentType, body.text);
   if (
     candidate === null ||
     !(await constantTimeEqual(candidate, expectedToken))
   ) {
-    return browserUnauthorizedResponse(request, config, "Invalid token.");
+    return browserUnauthorizedResponse(request, config, "invalid-token");
   }
   const sessionValue = await deriveSessionCookieValue(expectedToken);
   const setCookie = buildSessionSetCookieHeader(
@@ -272,6 +366,12 @@ export function handleAuthLogoutRequest(request: Request): Response {
     return new Response("Method Not Allowed", {
       headers: { Allow: "POST", "Cache-Control": "no-store" },
       status: 405,
+    });
+  }
+  if (!isSameOriginPost(request)) {
+    return new Response("Forbidden", {
+      headers: { "Cache-Control": "no-store" },
+      status: 403,
     });
   }
   const clearCookie = buildSessionSetCookieHeader(request.url, "", 0);
@@ -405,9 +505,15 @@ function extractAccessJwt(request: Request): string | null {
   return extractCookieValue(request, ACCESS_COOKIE);
 }
 
-function isLocalLoopbackHttpRequest(requestUrl: string): boolean {
+function isLocalLoopbackHttpRequest(request: Request): boolean {
+  if (
+    request.headers.has("CF-Connecting-IP") ||
+    request.headers.has("CF-Ray")
+  ) {
+    return false;
+  }
   try {
-    const parsed = new URL(requestUrl);
+    const parsed = new URL(request.url);
     if (parsed.protocol !== "http:") {
       return false;
     }
@@ -663,10 +769,7 @@ export async function authorizeWorkerRequest(
       return verified;
     }
   }
-  if (
-    !hasAnyConfiguredAuth(config) &&
-    isLocalLoopbackHttpRequest(request.url)
-  ) {
+  if (!hasAnyConfiguredAuth(config) && isLocalLoopbackHttpRequest(request)) {
     return {
       authenticated: true,
       method: "local-dev",

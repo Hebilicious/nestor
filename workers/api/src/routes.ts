@@ -53,6 +53,15 @@ function buildEndpointOptions(
   return { origin, services };
 }
 
+function isApiEndpointPath(pathname: string): boolean {
+  return (
+    pathname === NESTOR_RPC_PATH ||
+    pathname.startsWith(`${NESTOR_RPC_PATH}/`) ||
+    pathname === MCP_HTTP_PATH ||
+    pathname.startsWith(`${MCP_HTTP_PATH}/`)
+  );
+}
+
 /**
  * Authorize an edge Worker request before choosing static assets vs. Durable Object endpoints.
  * Keeps `OPTIONS /mcp` open for CORS preflight without bypassing auth on `GET`/`POST`.
@@ -81,9 +90,7 @@ export async function resolveWorkerRoute(
   const authOutcome = await authorizeWorkerRequest(request, auth, authOptions);
   if (!authOutcome.authenticated) {
     const isBrowserPageRequest =
-      request.method === "GET" &&
-      pathname !== NESTOR_RPC_PATH &&
-      pathname !== MCP_HTTP_PATH;
+      request.method === "GET" && !isApiEndpointPath(pathname);
     return {
       action: "unauthorized",
       response: isBrowserPageRequest

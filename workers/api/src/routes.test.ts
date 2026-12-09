@@ -280,6 +280,43 @@ testEffect(
       );
       assert.equal(localDev.status, 200);
       assert.equal(assetFetches, 2);
+
+      const getLoginForm = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              headers: { Accept: "text/html" },
+              method: "GET",
+            }),
+            { assets, auth, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(getLoginForm.status, 401);
+      assert.equal(getLoginForm.headers.get("X-Frame-Options"), "DENY");
+      assert.equal(
+        (getLoginForm.headers.get("Content-Type") ?? "").includes("text/html"),
+        true
+      );
+
+      for (const apiPath of ["/rpc", "/rpc/", "/mcp", "/mcp/sse"]) {
+        const apiHtmlUnauth = yield* Effect.promise(
+          async () =>
+            await routeWorkerRequest(
+              new Request(`https://nestor.example.com${apiPath}`, {
+                headers: { Accept: "text/html" },
+                method: "GET",
+              }),
+              { assets, auth, forwardToDo: echoForwardToDo }
+            )
+        );
+        assert.equal(apiHtmlUnauth.status, 401);
+        assert.equal(
+          (apiHtmlUnauth.headers.get("Content-Type") ?? "").includes(
+            "text/html"
+          ),
+          false
+        );
+      }
     })
 );
 
