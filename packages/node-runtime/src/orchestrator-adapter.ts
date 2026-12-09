@@ -295,7 +295,7 @@ function buildJobPrompt(job: ClaimedJob): string {
     "Instructions:",
     "- Read the repository AGENTS.md/skills and inspect the issue via `gh issue view` if applicable.",
     "- Implement the fix with focused tests and run the repository verification suite until green.",
-    "- If changing published packages, add a concise patch `.changeset/*.md` file so the release workflow cuts a release PR after merge.",
+    '- If changing code or packages in a Kazix repository (where `kazix.pkl`, `kazix.json`, or `.kazix/config.json` is present), record a release note via `kazix note add --name <slug> --kind <fix|feature|improvement> --summary "<summary>" --changes <pkg>:<patch|minor>` and validate with `kazix check`; fall back to `.changeset/*.md` only for legacy Changesets repositories during migration.',
     "- Commit cleanly (zero AI attribution), push your branch, and open a PR targeting `main` via `gh pr create`.",
     closesLine,
     "- Do NOT merge the PR; report the PR number and URL when finished.",

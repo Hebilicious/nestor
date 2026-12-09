@@ -112,6 +112,8 @@ export interface GitHubRepoFilesSummary {
   readonly cargoTomlText: string | null;
   readonly hasSkillsDir: boolean;
   readonly jsrJsonText: string | null;
+  readonly kazixConfigText?: string | null;
+  readonly kazixPklText?: string | null;
   readonly moonWorkspaceText: string | null;
   readonly oxfmtConfigText: string | null;
   readonly oxlintConfigText: string | null;
@@ -311,6 +313,9 @@ const RawRepositorySchema = Schema.Struct({
     totalCount: Schema.Int,
   }),
   jsrJson: Schema.NullOr(BlobObjectSchema),
+  kazixAppConfigJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  kazixJson: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  kazixPkl: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   latestRelease: Schema.NullOr(Schema.Struct({ tagName: Schema.String })),
   moonYml: Schema.NullOr(BlobObjectSchema),
   nameWithOwner: Schema.String,
@@ -465,6 +470,9 @@ const REPO_SNAPSHOT_FRAGMENT = `
     cargoToml: object(expression: "HEAD:Cargo.toml") { ... on Blob { text } }
     pyprojectToml: object(expression: "HEAD:pyproject.toml") { ... on Blob { text } }
     jsrJson: object(expression: "HEAD:jsr.json") { ... on Blob { text } }
+    kazixAppConfigJson: object(expression: "HEAD:.kazix/config.json") { ... on Blob { text } }
+    kazixJson: object(expression: "HEAD:kazix.json") { ... on Blob { text } }
+    kazixPkl: object(expression: "HEAD:kazix.pkl") { ... on Blob { text } }
     moonYml: object(expression: "HEAD:.moon/workspace.yml") { ... on Blob { text } }
     oxlintConfig: object(expression: "HEAD:oxlint.config.ts") { ... on Blob { text } }
     oxlintrcJson: object(expression: "HEAD:.oxlintrc.json") { ... on Blob { text } }
@@ -624,6 +632,10 @@ function extractFilesSummary(
     cargoTomlText: blobText(raw.cargoToml),
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
+    kazixConfigText:
+      blobText(raw.kazixAppConfigJson ?? null) ??
+      blobText(raw.kazixJson ?? null),
+    kazixPklText: blobText(raw.kazixPkl ?? null),
     moonWorkspaceText: blobText(raw.moonYml),
     oxfmtConfigText:
       blobText(raw.oxfmtConfig ?? null) ?? blobText(raw.oxfmtrcJson ?? null),

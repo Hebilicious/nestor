@@ -693,6 +693,8 @@ testEffect(
         assert.ok(prompt.includes("t3_thread_organize"));
         assert.ok(prompt.includes('action: "settle"'));
       }
+      assert.equal(capturedPrompts[0]?.includes("kazix note add"), true);
+      assert.equal(capturedPrompts[0]?.includes("kazix check"), true);
 
       const gatedIssueJob = makeClaimedJob({
         id: "job-gated-external-issue",

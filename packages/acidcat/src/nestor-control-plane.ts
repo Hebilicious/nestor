@@ -3,6 +3,8 @@ export {
   isChangesetsReleasePr,
   isExternalContributorPr,
   isHebReleaseAuthor,
+  isKazixReleaseAuthor,
+  isKazixReleasePr,
   isRenovateAuthor,
   isRenovateMajorPr,
   isRenovateSecurityPr,
@@ -17,7 +19,9 @@ export {
   BLUEPRINT_PROFILES,
   evaluateBlueprintDrift,
   getBlueprintProfile,
+  hasCompliantReleaseSetup,
   hasHebReleaseWorkflow,
+  hasKazixReleaseSetup,
   hasRenovatePreset,
   listBlueprintProfiles,
 } from "@nestor/nestor/blueprints";
