@@ -47,12 +47,14 @@ function makeFilesSummary(
 
 function makeSnapshot(
   repo: string,
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  isPrivate = false
 ): GitHubRepoSnapshot {
   return {
     defaultBranch: "main",
     files,
     isArchived: false,
+    isPrivate,
     issues: [],
     latestRelease: "v1.0.0",
     openIssuesCount: 0,
@@ -169,6 +171,36 @@ testEffect(
       const noBlueprintDrift = evaluateBlueprintDrift(null, legacyVueQuery);
       assert.equal(noBlueprintDrift.hasDrift, false);
       assert.equal(noBlueprintDrift.templateRepo, null);
+
+      const withoutCodeRabbit = makeFilesSummary({
+        hasCodeRabbitConfig: false,
+      });
+      const publicMissingCodeRabbit = evaluateBlueprintDrift(
+        "heb-stack",
+        withoutCodeRabbit,
+        { isPrivate: false }
+      );
+      assert.equal(publicMissingCodeRabbit.hasDrift, true);
+      assert.deepEqual(publicMissingCodeRabbit.missingChecks, [
+        "coderabbit_config",
+      ]);
+
+      const privateWithoutCodeRabbit = evaluateBlueprintDrift(
+        "heb-stack",
+        withoutCodeRabbit,
+        { isPrivate: true }
+      );
+      assert.equal(privateWithoutCodeRabbit.hasDrift, false);
+      assert.deepEqual(privateWithoutCodeRabbit.missingChecks, []);
+
+      const privateFlags = deriveComplianceFlags(
+        withoutCodeRabbit,
+        "heb-stack",
+        { isPrivate: true }
+      );
+      assert.equal(privateFlags.blueprintDrift, false);
+      assert.equal(privateFlags.coderabbit, false);
+      assert.equal(privateFlags.isPrivate, true);
     })
 );
 
@@ -181,6 +213,11 @@ testEffect(
         const templateSnapshot = makeSnapshot(
           "Hebilicious/nuxt-module-template",
           makeFilesSummary()
+        );
+        const privateSnapshot = makeSnapshot(
+          "Hebilicious/nestor",
+          makeFilesSummary({ hasCodeRabbitConfig: false }),
+          true
         );
         const legacySnapshot = makeSnapshot(
           "Hebilicious/vue-query-nuxt",
@@ -204,8 +241,8 @@ testEffect(
             enablePullRequestAutoMerge: () => Effect.die("unused"),
             fetchRepoSnapshots: (repos) =>
               Effect.succeed(
-                [templateSnapshot, legacySnapshot].filter((entry) =>
-                  repos.includes(entry.repo)
+                [templateSnapshot, privateSnapshot, legacySnapshot].filter(
+                  (entry) => repos.includes(entry.repo)
                 )
               ),
           })
@@ -221,6 +258,12 @@ testEffect(
             tier: "active",
           });
           yield* setRepoPolicy({
+            blueprint: "heb-stack",
+            enabled: true,
+            repo: "Hebilicious/nestor",
+            tier: "active",
+          });
+          yield* setRepoPolicy({
             blueprint: "nuxt-module",
             enabled: true,
             repo: "Hebilicious/vue-query-nuxt",
@@ -228,10 +271,18 @@ testEffect(
           });
 
           const synced = yield* syncRepoInventory({});
-          assert.equal(synced.syncedRepos, 2);
+          assert.equal(synced.syncedRepos, 3);
 
           const fullAudit = yield* auditCompliance({});
-          assert.equal(fullAudit.items.length, 2);
+          assert.equal(fullAudit.items.length, 3);
+
+          const privateItem = fullAudit.items.find(
+            (item) => item.repo === "Hebilicious/nestor"
+          );
+          assert.ok(privateItem !== undefined);
+          assert.equal(privateItem.compliance.blueprintDrift, false);
+          assert.equal(privateItem.compliance.coderabbit, false);
+          assert.equal(privateItem.compliance.isPrivate, true);
 
           const templateItem = fullAudit.items.find(
             (item) => item.repo === "Hebilicious/nuxt-module-template"

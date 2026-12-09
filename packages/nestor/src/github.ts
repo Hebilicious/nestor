@@ -135,6 +135,7 @@ export interface GitHubRepoSnapshot {
   readonly defaultBranch: string;
   readonly files: GitHubRepoFilesSummary;
   readonly isArchived: boolean;
+  readonly isPrivate?: boolean;
   readonly issues: readonly GitHubIssueSummary[];
   readonly latestRelease: string | null;
   readonly openIssuesCount: number;
@@ -326,6 +327,7 @@ const RawRepositorySchema = Schema.Struct({
   coderabbitYaml: Schema.NullOr(BlobObjectSchema),
   defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String })),
   isArchived: Schema.Boolean,
+  isPrivate: Schema.optionalKey(Schema.Boolean),
   issues: Schema.Struct({
     nodes: Schema.Array(RawIssueSchema),
     totalCount: Schema.Int,
@@ -430,6 +432,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
   fragment NestorRepoFields on Repository {
     nameWithOwner
     isArchived
+    isPrivate
     stargazerCount
     defaultBranchRef { name }
     latestRelease { tagName }
@@ -759,6 +762,7 @@ function mapRawRepository(
     defaultBranch: raw.defaultBranchRef?.name ?? "main",
     files: extractFilesSummary(raw),
     isArchived: raw.isArchived,
+    isPrivate: raw.isPrivate ?? false,
     issues: raw.issues.nodes.map(mapRawIssue),
     latestRelease: raw.latestRelease?.tagName ?? null,
     openIssuesCount: raw.issues.totalCount,
