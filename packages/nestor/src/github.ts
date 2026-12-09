@@ -114,6 +114,8 @@ export interface GitHubRepoFilesSummary {
   readonly hasSkillsDir: boolean;
   readonly jsrJsonText: string | null;
   readonly moonWorkspaceText: string | null;
+  readonly oxfmtConfigText: string | null;
+  readonly oxlintConfigText: string | null;
   readonly packageJsonText: string | null;
   readonly pnpmWorkspaceText: string | null;
   readonly pyprojectText: string | null;
@@ -315,6 +317,8 @@ const RawRepositorySchema = Schema.Struct({
   latestRelease: Schema.NullOr(Schema.Struct({ tagName: Schema.String })),
   moonYml: Schema.NullOr(BlobObjectSchema),
   nameWithOwner: Schema.String,
+  oxfmtConfig: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  oxlintConfig: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   packageJson: Schema.NullOr(BlobObjectSchema),
   pnpmWorkspace: Schema.NullOr(BlobObjectSchema),
   pullRequests: Schema.Struct({
@@ -323,6 +327,7 @@ const RawRepositorySchema = Schema.Struct({
   }),
   pyprojectToml: Schema.NullOr(BlobObjectSchema),
   readmeMd: Schema.NullOr(BlobObjectSchema),
+  releaseYaml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   releaseYml: Schema.NullOr(BlobObjectSchema),
   renovateHiddenJson: Schema.NullOr(BlobObjectSchema),
   renovateJson: Schema.NullOr(BlobObjectSchema),
@@ -459,11 +464,14 @@ const REPO_SNAPSHOT_FRAGMENT = `
     pyprojectToml: object(expression: "HEAD:pyproject.toml") { ... on Blob { text } }
     jsrJson: object(expression: "HEAD:jsr.json") { ... on Blob { text } }
     moonYml: object(expression: "HEAD:.moon/workspace.yml") { ... on Blob { text } }
+    oxlintConfig: object(expression: "HEAD:oxlint.config.ts") { ... on Blob { text } }
+    oxfmtConfig: object(expression: "HEAD:oxfmt.config.ts") { ... on Blob { text } }
     renovateJson: object(expression: "HEAD:renovate.json") { ... on Blob { text } }
     renovateHiddenJson: object(expression: "HEAD:.github/renovate.json") { ... on Blob { text } }
     coderabbitYaml: object(expression: "HEAD:coderabbit.yaml") { ... on Blob { text } }
     coderabbitHiddenYaml: object(expression: "HEAD:.coderabbit.yaml") { ... on Blob { text } }
     releaseYml: object(expression: "HEAD:.github/workflows/release.yml") { ... on Blob { text } }
+    releaseYaml: object(expression: "HEAD:.github/workflows/release.yaml") { ... on Blob { text } }
     readmeMd: object(expression: "HEAD:README.md") { ... on Blob { text } }
     agentsMd: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
     skillsDir: object(expression: "HEAD:.agents/skills") { ... on Tree { entries { name } } }
@@ -599,11 +607,14 @@ function extractFilesSummary(
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
     moonWorkspaceText: blobText(raw.moonYml),
+    oxfmtConfigText: blobText(raw.oxfmtConfig ?? null),
+    oxlintConfigText: blobText(raw.oxlintConfig ?? null),
     packageJsonText: blobText(raw.packageJson),
     pnpmWorkspaceText: blobText(raw.pnpmWorkspace),
     pyprojectText: blobText(raw.pyprojectToml),
     readmeText: blobText(raw.readmeMd),
-    releaseWorkflowText: blobText(raw.releaseYml),
+    releaseWorkflowText:
+      blobText(raw.releaseYml) ?? blobText(raw.releaseYaml ?? null),
     renovateConfigText: renovatePrimary ?? renovateFallback,
   };
 }

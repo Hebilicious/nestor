@@ -79,6 +79,8 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText: null,
+    oxfmtConfigText: "export default {};",
+    oxlintConfigText: "export default {};",
     packageJsonText: JSON.stringify({
       name: "@gommage/core",
       version: "0.2.0",

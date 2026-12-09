@@ -280,10 +280,12 @@ export const MetricsCollectOutputSchema = Schema.Struct({
 export type MetricsCollectOutput = typeof MetricsCollectOutputSchema.Type;
 
 export const ComplianceAuditEntrySchema = Schema.Struct({
+  blueprint: Schema.NullOr(BlueprintKindSchema),
   compliance: ComplianceFlagsSchema,
   effectiveTier: DerivedTierSchema,
   isMoonrepo: Schema.Boolean,
   repo: Schema.String,
+  templateRepo: Schema.NullOr(Schema.String),
 });
 export type ComplianceAuditEntry = typeof ComplianceAuditEntrySchema.Type;
 

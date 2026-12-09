@@ -53,6 +53,22 @@
             "items": {
               "additionalProperties": true,
               "properties": {
+                "blueprint": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "heb-stack",
+                        "ts-lib",
+                        "rust-cli",
+                        "nuxt-module"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "compliance": {
                   "additionalProperties": true,
                   "properties": {
@@ -100,13 +116,25 @@
                 },
                 "repo": {
                   "type": "string"
+                },
+                "templateRepo": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
+                "blueprint",
                 "compliance",
                 "effectiveTier",
                 "isMoonrepo",
-                "repo"
+                "repo",
+                "templateRepo"
               ],
               "type": "object"
             },

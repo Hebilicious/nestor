@@ -14,6 +14,19 @@ export type {
   PullRequestClass,
 } from "@nestor/nestor/automerge-policy";
 export {
+  BLUEPRINT_PROFILES,
+  evaluateBlueprintDrift,
+  getBlueprintProfile,
+  hasHebReleaseWorkflow,
+  hasRenovatePreset,
+  listBlueprintProfiles,
+} from "@nestor/nestor/blueprints";
+export type {
+  BlueprintCheckId,
+  BlueprintDriftReport,
+  BlueprintProfileDefinition,
+} from "@nestor/nestor/blueprints";
+export {
   nestorControlPlaneLayer,
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,

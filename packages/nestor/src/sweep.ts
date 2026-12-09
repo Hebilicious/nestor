@@ -10,6 +10,11 @@ import {
 
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
+import {
+  evaluateBlueprintDrift,
+  getBlueprintProfile,
+  hasHebReleaseWorkflow,
+} from "./blueprints.ts";
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
   DecisionClassifier,
@@ -23,6 +28,7 @@ import type {
 } from "./classifier.ts";
 import type {
   AgentLedgerRecord,
+  BlueprintKind,
   ComplianceAuditEntry,
   ComplianceAuditInput,
   ComplianceAuditOutput,
@@ -90,15 +96,14 @@ export function deriveEffectiveTier(
 }
 
 export function deriveComplianceFlags(
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  blueprint: BlueprintKind | null = null
 ): ComplianceFlags {
-  const hebRelease =
-    files.releaseWorkflowText !== null &&
-    files.releaseWorkflowText.includes("create-github-app-token") &&
-    !files.releaseWorkflowText.includes("secrets.GITHUB_TOKEN");
+  const hebRelease = hasHebReleaseWorkflow(files);
+  const drift = evaluateBlueprintDrift(blueprint, files);
 
   return {
-    blueprintDrift: false,
+    blueprintDrift: drift.hasDrift,
     coderabbit: files.hasCodeRabbitConfig,
     hebRelease,
     readme: files.readmeText !== null && files.readmeText.trim().length > 0,
@@ -135,10 +140,11 @@ function inferRootPackages(
 function buildSnapshotUpsertInput(
   snapshot: GitHubRepoSnapshot,
   existingSnapshot: RepoSnapshotRecord | null,
-  syncedAt: string
+  syncedAt: string,
+  blueprint: BlueprintKind | null = null
 ) {
   return {
-    compliance: deriveComplianceFlags(snapshot.files),
+    compliance: deriveComplianceFlags(snapshot.files, blueprint),
     defaultBranch: snapshot.defaultBranch,
     isArchived: snapshot.isArchived,
     isMoonrepo: snapshot.files.moonWorkspaceText !== null,
@@ -281,11 +287,14 @@ export function auditCompliance(
       ) {
         continue;
       }
+      const profile = getBlueprintProfile(policy.blueprint);
       items.push({
+        blueprint: policy.blueprint,
         compliance: snapshot.compliance,
         effectiveTier: deriveEffectiveTier(policy.tier, snapshot.isArchived),
         isMoonrepo: snapshot.isMoonrepo,
         repo: policy.repo,
+        templateRepo: profile?.templateRepo ?? null,
       });
     }
 
@@ -330,13 +339,16 @@ export function syncRepoInventory(
       policies.map((entry) => entry.repo)
     );
 
+    const policyByRepo = new Map(policies.map((entry) => [entry.repo, entry]));
+
     return yield* store.withSyncTx((tx) => {
       let skippedArchived = 0;
       let syncedRepos = 0;
       for (const remote of snapshots) {
         const existing = tx.getRepoSnapshot(remote.repo);
+        const blueprint = policyByRepo.get(remote.repo)?.blueprint ?? null;
         tx.upsertRepoSnapshot(
-          buildSnapshotUpsertInput(remote, existing, syncedAt)
+          buildSnapshotUpsertInput(remote, existing, syncedAt, blueprint)
         );
         if (remote.isArchived) {
           skippedArchived += 1;
@@ -979,6 +991,10 @@ export function runMaintenanceSweep(
       .fetchRepoSnapshots(initial.targetPolicies.map((entry) => entry.repo))
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
+    const targetPolicyByRepo = new Map(
+      initial.targetPolicies.map((entry) => [entry.repo, entry])
+    );
+
     const persistedSnapshots = yield* store.withSyncTx((tx) => {
       const saved: {
         readonly remote: GitHubRepoSnapshot;
@@ -986,8 +1002,10 @@ export function runMaintenanceSweep(
       }[] = [];
       for (const remote of remoteSnapshots) {
         const existing = tx.getRepoSnapshot(remote.repo);
+        const blueprint =
+          targetPolicyByRepo.get(remote.repo)?.blueprint ?? null;
         const stored = tx.upsertRepoSnapshot(
-          buildSnapshotUpsertInput(remote, existing, nowIso)
+          buildSnapshotUpsertInput(remote, existing, nowIso, blueprint)
         );
         if (!remote.isArchived) {
           saved.push({ remote, stored });

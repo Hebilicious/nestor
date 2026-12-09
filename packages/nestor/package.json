@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./automerge-policy": "./src/automerge-policy.ts",
+    "./blueprints": "./src/blueprints.ts",
     "./classifier": "./src/classifier.ts",
     "./classifier-clef": "./src/classifier-clef.ts",
     "./classifier-jev": "./src/classifier-jev.ts",

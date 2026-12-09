@@ -282,9 +282,12 @@ testEffect(
                         },
                         pyprojectToml: null,
                         readmeMd: { text: "# gommage" },
+                        releaseYaml: null,
                         releaseYml: {
                           text: "uses: actions/create-github-app-token",
                         },
+                        oxfmtConfig: { text: "export default {};" },
+                        oxlintConfig: { text: "export default {};" },
                         renovateHiddenJson: null,
                         renovateJson: { text: '{"extends":[]}' },
                         skillsDir: { entries: [{ name: "release" }] },
@@ -307,6 +310,9 @@ testEffect(
                         pullRequests: { nodes: [], totalCount: 0 },
                         pyprojectToml: null,
                         readmeMd: { text: "# old" },
+                        releaseYaml: {
+                          text: "uses: actions/create-github-app-token",
+                        },
                         releaseYml: null,
                         renovateHiddenJson: null,
                         renovateJson: null,
@@ -377,8 +383,14 @@ testEffect(
         );
         assert.equal(activeRepo?.files.hasCodeRabbitConfig, true);
         assert.equal(activeRepo?.files.hasSkillsDir, true);
+        assert.equal(activeRepo?.files.oxlintConfigText, "export default {};");
+        assert.equal(activeRepo?.files.oxfmtConfigText, "export default {};");
         assert.equal(archivedRepo?.isArchived, true);
         assert.equal(archivedRepo?.stars, 105);
+        assert.equal(
+          archivedRepo?.files.releaseWorkflowText,
+          "uses: actions/create-github-app-token"
+        );
 
         const autoMerge = yield* github.enablePullRequestAutoMerge({
           expectedHeadOid: "deadbeef1234",

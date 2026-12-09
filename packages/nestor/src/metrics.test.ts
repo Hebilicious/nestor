@@ -35,6 +35,8 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText,
+    oxfmtConfigText: "export default {};",
+    oxlintConfigText: "export default {};",
     packageJsonText: JSON.stringify({ name: "gommage-root", private: true }),
     pnpmWorkspaceText: "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
     pyprojectText: null,
