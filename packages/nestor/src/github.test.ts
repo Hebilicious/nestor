@@ -785,3 +785,120 @@ testEffect(
       }).pipe(Effect.provide(fetcherLayer));
     })
 );
+
+testEffect(
+  "githubClientLayer fetches and decodes GitHub Releases asset downloads and 14-day traffic views/clones",
+  () =>
+    Effect.gen(function* () {
+      const pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      const mockHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          if (request.url.endsWith("/access_tokens")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  { expires_at: "2099-01-01T00:00:00Z", token: "ghs_metrics" },
+                  { status: 201 }
+                )
+              )
+            );
+          }
+          if (request.url.includes("/releases?per_page=100")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  [
+                    { assets: [{ download_count: 15 }, { download_count: 5 }] },
+                    { assets: [{ download_count: 30 }] },
+                  ],
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          if (request.url.endsWith("/traffic/views")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    views: [
+                      {
+                        count: 22,
+                        timestamp: "2026-12-08T00:00:00Z",
+                        uniques: 11,
+                      },
+                      {
+                        count: 10,
+                        timestamp: "2026-12-07T00:00:00Z",
+                        uniques: 7,
+                      },
+                    ],
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          if (request.url.endsWith("/traffic/clones")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    clones: [
+                      {
+                        count: 5,
+                        timestamp: "2026-12-08T00:00:00Z",
+                        uniques: 4,
+                      },
+                    ],
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response("Not found", { status: 404 })
+            )
+          );
+        })
+      );
+
+      const clientLayer = githubClientLayer({
+        apiBaseUrl: "https://api.github.test",
+        appId: "42",
+        installationId: "77",
+        privateKeyPem: pair.privateKey,
+      }).pipe(Layer.provide(Layer.mergeAll(mockHttpLayer, nodeJwtSignerLayer)));
+
+      yield* Effect.gen(function* () {
+        const client = yield* GitHubClient;
+        const releases = yield* client.fetchRepoReleases("Hebilicious/acidcat");
+        assert.deepEqual(releases, {
+          releaseCount: 2,
+          totalAssetDownloads: 50,
+        });
+
+        const traffic = yield* client.fetchRepoTraffic("Hebilicious/acidcat");
+        assert.deepEqual(traffic, {
+          clones: [{ count: 5, date: "2026-12-08", uniques: 4 }],
+          views: [
+            { count: 10, date: "2026-12-07", uniques: 7 },
+            { count: 22, date: "2026-12-08", uniques: 11 },
+          ],
+        });
+      }).pipe(Effect.provide(clientLayer));
+    })
+);

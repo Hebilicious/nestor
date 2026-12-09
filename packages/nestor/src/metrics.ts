@@ -5,9 +5,10 @@ import {
   Effect,
   Layer,
   Option,
+  Result,
   Schema,
 } from "effect";
-import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+import type { HttpClient } from "effect/http";
 
 import type {
   AgentLedgerRecord,
@@ -22,6 +23,8 @@ import type {
   NestorUpstreamError,
   NestorValidationError,
   PackageSnapshot,
+  PartialCollectorFailure,
+  RegistryKind,
   RepoMetricsSummary,
   RepoPolicyRecord,
   RepoSnapshotRecord,
@@ -31,6 +34,12 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import { GitHubClient } from "./github.ts";
+import type { GitHubReleasesMetrics, GitHubTrafficSummary } from "./github.ts";
+import {
+  RegistryMetricsClient,
+  registryMetricsHttpLayer,
+} from "./registry-metrics.ts";
+import type { PackageDownloadsResult } from "./registry-metrics.ts";
 import { NestorStore } from "./store.ts";
 import { deriveComplianceFlags, deriveEffectiveTier } from "./sweep.ts";
 import {
@@ -38,16 +47,15 @@ import {
   discoverWorkspacePackages,
 } from "./workspace-discovery.ts";
 
-export interface PackageDownloadsResult {
-  readonly downloads1d: number;
-  readonly downloads30d: number;
-}
+export {
+  RegistryMetricsClient,
+  aggregateDatedDownloadCounts,
+  registryMetricsHttpLayer,
+  unconfiguredRegistryMetricsLayer,
+} from "./registry-metrics.ts";
+export type { PackageDownloadsResult } from "./registry-metrics.ts";
 
-const NpmDownloadsPointSchema = Schema.Struct({
-  downloads: Schema.Int,
-});
-
-/** Registry downloads port fetching daily and 30-day counts from api.npmjs.org. */
+/** Legacy npm-only downloads port kept for direct test/adapter callers; delegates to RegistryMetricsClient. */
 export class NpmDownloadsClient extends Context.Service<
   NpmDownloadsClient,
   {
@@ -57,65 +65,6 @@ export class NpmDownloadsClient extends Context.Service<
   }
 >()("nestor/NpmDownloadsClient") {}
 
-function npmUpstreamError(
-  status: number,
-  message: string
-): NestorUpstreamError {
-  return NestorUpstreamErrorSchema.make({
-    message,
-    service: "npm-downloads",
-    status,
-  });
-}
-
-function fetchPointCount(
-  http: HttpClient.HttpClient,
-  period: "last-day" | "last-month",
-  packageName: string
-): Effect.Effect<number, NestorUpstreamError> {
-  return Effect.gen(function* () {
-    const url = `https://api.npmjs.org/downloads/point/${period}/${encodeURIComponent(packageName)}`;
-    const request = HttpClientRequest.get(url).pipe(
-      HttpClientRequest.setHeader("Accept", "application/json")
-    );
-    const response = yield* http
-      .execute(request)
-      .pipe(
-        Effect.mapError((cause) =>
-          npmUpstreamError(
-            502,
-            `npm downloads request failed: ${String(cause)}`
-          )
-        )
-      );
-
-    if (response.status === 404) {
-      return 0;
-    }
-    if (response.status < 200 || response.status >= 300) {
-      return yield* Effect.fail(
-        npmUpstreamError(
-          response.status,
-          `npm downloads API returned HTTP ${response.status} for "${packageName}".`
-        )
-      );
-    }
-
-    // BOUNDARY: Untrusted npm downloads API payload decoded via Effect Schema.
-    const decoded = yield* HttpClientResponse.schemaBodyJson(
-      NpmDownloadsPointSchema
-    )(response).pipe(
-      Effect.mapError((cause) =>
-        npmUpstreamError(
-          502,
-          `Invalid npm downloads response for "${packageName}": ${String(cause)}`
-        )
-      )
-    );
-    return decoded.downloads;
-  });
-}
-
 export const npmDownloadsHttpLayer: Layer.Layer<
   NpmDownloadsClient,
   never,
@@ -123,16 +72,13 @@ export const npmDownloadsHttpLayer: Layer.Layer<
 > = Layer.effect(
   NpmDownloadsClient,
   Effect.gen(function* () {
-    const http = yield* HttpClient.HttpClient;
+    const registryClient = yield* RegistryMetricsClient;
     return NpmDownloadsClient.of({
       fetchPackageDownloads: (packageName) =>
-        Effect.all({
-          downloads1d: fetchPointCount(http, "last-day", packageName),
-          downloads30d: fetchPointCount(http, "last-month", packageName),
-        }),
+        registryClient.fetchPackageDownloads("npm", packageName),
     });
   })
-);
+).pipe(Layer.provide(registryMetricsHttpLayer));
 
 export const unconfiguredNpmDownloadsLayer: Layer.Layer<NpmDownloadsClient> =
   Layer.succeed(
@@ -140,12 +86,37 @@ export const unconfiguredNpmDownloadsLayer: Layer.Layer<NpmDownloadsClient> =
     NpmDownloadsClient.of({
       fetchPackageDownloads: () =>
         Effect.fail(
-          npmUpstreamError(503, "NpmDownloadsClient is not configured.")
+          NestorUpstreamErrorSchema.make({
+            message: "NpmDownloadsClient is not configured.",
+            service: "npm-downloads",
+            status: 503,
+          })
         ),
     })
   );
 
 const SNAPSHOT_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u;
+
+const RESERVED_BREAKDOWN_KEYS = new Set([
+  "byRegistry",
+  "collectorErrors",
+  "githubReleases",
+  "packages",
+  "traffic",
+]);
+
+const PriorReleaseBreakdownSchema = Schema.Struct({
+  githubReleases: Schema.optionalKey(
+    Schema.Struct({
+      totalAssetDownloads: Schema.Int,
+    })
+  ),
+});
+
+// BOUNDARY: Decode stored metric breakdown_json to extract prior GitHub Release cumulative downloads.
+const decodePriorReleaseBreakdown = Schema.decodeUnknownOption(
+  PriorReleaseBreakdownSchema
+);
 
 function resolveSnapshotDate(
   explicitDate: string | undefined,
@@ -172,70 +143,215 @@ function resolveSnapshotDate(
   return Effect.succeed(explicitDate);
 }
 
+interface RegistryRollupBucket {
+  downloads1d: number;
+  downloads30d: number;
+  packages: number;
+}
+
 interface PackageBreakdownResult {
-  readonly breakdown: Schema.JsonObject;
+  readonly byRegistry: Readonly<Record<RegistryKind, RegistryRollupBucket>>;
   readonly downloads1d: number;
   readonly downloads30d: number;
+  readonly packageEntries: readonly (readonly [string, Schema.JsonObject])[];
+  readonly partialFailures: readonly PartialCollectorFailure[];
   readonly updatedPackages: readonly PackageSnapshot[];
 }
 
 function collectRepoPackageDownloads(
+  repo: string,
   packages: readonly PackageSnapshot[],
-  downloadsClient: NpmDownloadsClient["Service"]
-): Effect.Effect<PackageBreakdownResult, NestorUpstreamError> {
+  downloadsClient: RegistryMetricsClient["Service"]
+): Effect.Effect<PackageBreakdownResult> {
   return Effect.gen(function* () {
     let total1d = 0;
     let total30d = 0;
+    const byRegistry: Record<RegistryKind, RegistryRollupBucket> = {
+      crates: { downloads1d: 0, downloads30d: 0, packages: 0 },
+      jsr: { downloads1d: 0, downloads30d: 0, packages: 0 },
+      npm: { downloads1d: 0, downloads30d: 0, packages: 0 },
+      pypi: { downloads1d: 0, downloads30d: 0, packages: 0 },
+    };
     const updatedPackages: PackageSnapshot[] = [];
-    const breakdownEntries: [string, Schema.JsonObject][] = [];
+    const packageEntries: [string, Schema.JsonObject][] = [];
+    const partialFailures: PartialCollectorFailure[] = [];
 
     for (const pkg of packages) {
-      if (pkg.registry === "npm") {
-        const counts = yield* downloadsClient.fetchPackageDownloads(pkg.name);
-        total1d += counts.downloads1d;
-        total30d += counts.downloads30d;
-        updatedPackages.push({
-          ...pkg,
-          dl30d: counts.downloads30d,
-        });
-        breakdownEntries.push([
-          pkg.name,
-          {
-            downloads1d: counts.downloads1d,
-            downloads30d: counts.downloads30d,
-            path: pkg.path,
-            registry: pkg.registry,
-            version: pkg.version,
-          },
-        ]);
+      const result = yield* downloadsClient
+        .fetchPackageDownloads(pkg.registry, pkg.name)
+        .pipe(Effect.result);
+
+      let downloads1d = 0;
+      let downloads30d = pkg.dl30d;
+      let collectorError: string | null = null;
+
+      if (Result.isSuccess(result)) {
+        ({ downloads1d, downloads30d } = result.success);
       } else {
-        total30d += pkg.dl30d;
-        updatedPackages.push(pkg);
-        breakdownEntries.push([
-          pkg.name,
-          {
-            downloads1d: 0,
-            downloads30d: pkg.dl30d,
-            path: pkg.path,
-            registry: pkg.registry,
-            version: pkg.version,
-          },
-        ]);
+        collectorError = result.failure.message;
+        partialFailures.push({
+          collector: `registry:${pkg.registry}:${pkg.name}`,
+          message: result.failure.message,
+          repo,
+        });
       }
+
+      total1d += downloads1d;
+      total30d += downloads30d;
+      const bucket = byRegistry[pkg.registry];
+      bucket.downloads1d += downloads1d;
+      bucket.downloads30d += downloads30d;
+      bucket.packages += 1;
+
+      updatedPackages.push({
+        ...pkg,
+        dl30d: downloads30d,
+      });
+      const breakdownPayload =
+        collectorError === null
+          ? {
+              downloads1d,
+              downloads30d,
+              path: pkg.path,
+              registry: pkg.registry,
+              version: pkg.version,
+            }
+          : {
+              downloads1d,
+              downloads30d,
+              error: collectorError,
+              path: pkg.path,
+              registry: pkg.registry,
+              version: pkg.version,
+            };
+      packageEntries.push([pkg.name, breakdownPayload]);
     }
 
     return {
-      breakdown: Object.fromEntries(breakdownEntries),
+      byRegistry,
       downloads1d: total1d,
       downloads30d: total30d,
+      packageEntries,
+      partialFailures,
       updatedPackages,
     };
   });
 }
 
+function readPriorReleaseTotals(
+  existingRows: readonly MetricSnapshotRecord[],
+  snapshotDate: string
+): number | null {
+  let latestEarlierRow: MetricSnapshotRecord | null = null;
+  for (const row of existingRows) {
+    if (row.snapshotDate >= snapshotDate) {
+      continue;
+    }
+    if (
+      latestEarlierRow === null ||
+      row.snapshotDate > latestEarlierRow.snapshotDate
+    ) {
+      latestEarlierRow = row;
+    }
+  }
+  if (latestEarlierRow === null) {
+    return null;
+  }
+  const decoded = decodePriorReleaseBreakdown(latestEarlierRow.breakdown);
+  if (Option.isNone(decoded)) {
+    return null;
+  }
+  return decoded.value.githubReleases?.totalAssetDownloads ?? null;
+}
+
+interface DailyTrafficPair {
+  clones: number;
+  views: number;
+}
+
+function buildTrafficDateMap(
+  summary: GitHubTrafficSummary | null
+): ReadonlyMap<string, DailyTrafficPair> {
+  const byDate = new Map<string, DailyTrafficPair>();
+  if (summary === null) {
+    return byDate;
+  }
+  for (const day of summary.views) {
+    const existing = byDate.get(day.date);
+    if (existing === undefined) {
+      byDate.set(day.date, { clones: 0, views: day.count });
+    } else {
+      existing.views = day.count;
+    }
+  }
+  for (const day of summary.clones) {
+    const existing = byDate.get(day.date);
+    if (existing === undefined) {
+      byDate.set(day.date, { clones: day.count, views: 0 });
+    } else {
+      existing.clones = day.count;
+    }
+  }
+  return byDate;
+}
+
+function buildRepoSnapshotBreakdown(params: {
+  readonly packageResult: PackageBreakdownResult;
+  readonly releaseDelta1d: number;
+  readonly releases: GitHubReleasesMetrics | null;
+  readonly repoFailures: readonly PartialCollectorFailure[];
+  readonly todayTraffic: DailyTrafficPair;
+  readonly trafficArchivedDays: number;
+}): Schema.JsonObject {
+  const {
+    packageResult,
+    releaseDelta1d,
+    releases,
+    repoFailures,
+    todayTraffic,
+    trafficArchivedDays,
+  } = params;
+  const packageObj = Object.fromEntries(packageResult.packageEntries);
+  const topLevelPackages: [string, Schema.JsonObject][] = [];
+  for (const [name, entry] of packageResult.packageEntries) {
+    if (!RESERVED_BREAKDOWN_KEYS.has(name)) {
+      topLevelPackages.push([name, entry]);
+    }
+  }
+
+  return {
+    ...Object.fromEntries(topLevelPackages),
+    byRegistry: {
+      crates: { ...packageResult.byRegistry.crates },
+      jsr: { ...packageResult.byRegistry.jsr },
+      npm: { ...packageResult.byRegistry.npm },
+      pypi: { ...packageResult.byRegistry.pypi },
+    },
+    collectorErrors: repoFailures.map((item) => ({
+      collector: item.collector,
+      message: item.message,
+    })),
+    githubReleases:
+      releases === null
+        ? null
+        : {
+            downloads1dDelta: releaseDelta1d,
+            releaseCount: releases.releaseCount,
+            totalAssetDownloads: releases.totalAssetDownloads,
+          },
+    packages: packageObj,
+    traffic: {
+      archivedDays: trafficArchivedDays,
+      clones1d: todayTraffic.clones,
+      views1d: todayTraffic.views,
+    },
+  };
+}
+
 /**
- * Collect multi-package npm downloads and GitHub repository counts into `metric_snapshots`
- * (idempotent by `(repo, snapshot_date)`) and update `repo_snapshots.packages_json`.
+ * Collect multi-registry package downloads (npm, crates.io, PyPI, JSR), GitHub Releases
+ * asset downloads, GitHub repository counts, and 14-day GitHub Traffic into `metric_snapshots`
+ * (idempotent by `(repo, snapshot_date)`) with per-collector partial-failure resilience.
  * Includes read-only metrics collection for GitHub-archived repositories with zero GitHub writes.
  */
 export function collectPortfolioMetrics(
@@ -243,13 +359,13 @@ export function collectPortfolioMetrics(
 ): Effect.Effect<
   MetricsCollectOutput,
   NestorStorageError | NestorUpstreamError | NestorValidationError,
-  NestorStore | GitHubClient | WorkspaceFileFetcher | NpmDownloadsClient
+  NestorStore | GitHubClient | WorkspaceFileFetcher | RegistryMetricsClient
 > {
   return Effect.gen(function* () {
     const store = yield* NestorStore;
     const github = yield* GitHubClient;
     const fileFetcher = yield* WorkspaceFileFetcher;
-    const downloadsClient = yield* NpmDownloadsClient;
+    const downloadsClient = yield* RegistryMetricsClient;
     const nowMs = yield* Clock.currentTimeMillis;
     const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
     const snapshotDate = yield* resolveSnapshotDate(input.snapshotDate, nowMs);
@@ -270,23 +386,41 @@ export function collectPortfolioMetrics(
       policies.map((entry) => entry.repo)
     );
 
-    const existingSnapshots = yield* store.withSyncTx(
-      (tx) =>
-        new Map(tx.listRepoSnapshots().map((entry) => [entry.repo, entry]))
-    );
+    const existingState = yield* store.withSyncTx((tx) => {
+      const snapshotMap = new Map(
+        tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
+      );
+      const metricsByRepo = new Map<string, MetricSnapshotRecord[]>();
+      for (const row of tx.listMetricSnapshots()) {
+        const bucket = metricsByRepo.get(row.repo);
+        if (bucket === undefined) {
+          metricsByRepo.set(row.repo, [row]);
+        } else {
+          bucket.push(row);
+        }
+      }
+      return { metricsByRepo, snapshotMap };
+    });
 
     const policyByRepo = new Map(
       policies.map((policy) => [policy.repo, policy])
     );
 
     let collectedRepos = 0;
+    const partialFailures: PartialCollectorFailure[] = [];
 
     for (const remote of remoteSnapshots) {
       const manifests = yield* fileFetcher.listPackageManifests(
         remote.repo,
         remote.defaultBranch
       );
-      const existingSnapshot = existingSnapshots.get(remote.repo);
+      const existingSnapshot = existingState.snapshotMap.get(remote.repo);
+      const existingRepoMetrics =
+        existingState.metricsByRepo.get(remote.repo) ?? [];
+      const existingMetricsByDate = new Map(
+        existingRepoMetrics.map((row) => [row.snapshotDate, row])
+      );
+
       const discovered = discoverWorkspacePackages({
         existingPackages: existingSnapshot?.packages ?? [],
         manifests,
@@ -294,10 +428,71 @@ export function collectPortfolioMetrics(
       });
 
       const collected = yield* collectRepoPackageDownloads(
+        remote.repo,
         discovered,
         downloadsClient
       );
+      const repoFailures: PartialCollectorFailure[] = [
+        ...collected.partialFailures,
+      ];
+
+      const releasesResult = yield* github
+        .fetchRepoReleases(remote.repo)
+        .pipe(Effect.result);
+      let releases: GitHubReleasesMetrics | null = null;
+      let releaseDelta1d = 0;
+      if (Result.isSuccess(releasesResult)) {
+        releases = releasesResult.success;
+        const previousTotal = readPriorReleaseTotals(
+          existingRepoMetrics,
+          snapshotDate
+        );
+        if (previousTotal !== null) {
+          releaseDelta1d = Math.max(
+            0,
+            releases.totalAssetDownloads - previousTotal
+          );
+        }
+      } else {
+        repoFailures.push({
+          collector: "github:releases",
+          message: releasesResult.failure.message,
+          repo: remote.repo,
+        });
+      }
+
+      const trafficResult = yield* github
+        .fetchRepoTraffic(remote.repo)
+        .pipe(Effect.result);
+      let trafficSummary: GitHubTrafficSummary | null = null;
+      if (Result.isSuccess(trafficResult)) {
+        trafficSummary = trafficResult.success;
+      } else {
+        repoFailures.push({
+          collector: "github:traffic",
+          message: trafficResult.failure.message,
+          repo: remote.repo,
+        });
+      }
+
+      for (const failure of repoFailures) {
+        partialFailures.push(failure);
+      }
+
+      const trafficByDate = buildTrafficDateMap(trafficSummary);
+      const todayTraffic = trafficByDate.get(snapshotDate) ?? {
+        clones: 0,
+        views: 0,
+      };
       const blueprint = policyByRepo.get(remote.repo)?.blueprint ?? null;
+      const breakdown = buildRepoSnapshotBreakdown({
+        packageResult: collected,
+        releaseDelta1d,
+        releases,
+        repoFailures,
+        todayTraffic,
+        trafficArchivedDays: trafficByDate.size,
+      });
 
       yield* store.withSyncTx((tx) => {
         tx.upsertRepoSnapshot({
@@ -316,24 +511,60 @@ export function collectPortfolioMetrics(
           syncedAt: nowIso,
         });
 
+        for (const [dayDate, traffic] of trafficByDate) {
+          if (dayDate === snapshotDate) {
+            continue;
+          }
+          const priorRow = existingMetricsByDate.get(dayDate);
+          if (priorRow === undefined) {
+            tx.upsertMetricSnapshot({
+              breakdown: { source: "github-traffic-backfill" },
+              clones1d: traffic.clones,
+              downloads1d: 0,
+              downloads30d: 0,
+              openIssues: 0,
+              openPrs: 0,
+              repo: remote.repo,
+              snapshotDate: dayDate,
+              stars: 0,
+              views1d: traffic.views,
+            });
+          } else {
+            tx.upsertMetricSnapshot({
+              breakdown: priorRow.breakdown,
+              clones1d: traffic.clones,
+              downloads1d: priorRow.downloads1d,
+              downloads30d: priorRow.downloads30d,
+              openIssues: priorRow.openIssues,
+              openPrs: priorRow.openPrs,
+              repo: priorRow.repo,
+              snapshotDate: priorRow.snapshotDate,
+              stars: priorRow.stars,
+              views1d: traffic.views,
+            });
+          }
+        }
+
         tx.upsertMetricSnapshot({
-          breakdown: collected.breakdown,
-          clones1d: 0,
-          downloads1d: collected.downloads1d,
+          breakdown,
+          clones1d: todayTraffic.clones,
+          downloads1d: collected.downloads1d + releaseDelta1d,
           downloads30d: collected.downloads30d,
           openIssues: remote.openIssuesCount,
           openPrs: remote.openPrsCount,
           repo: remote.repo,
           snapshotDate,
           stars: remote.stars,
-          views1d: 0,
+          views1d: todayTraffic.views,
         });
       });
 
       collectedRepos += 1;
     }
 
-    return { collectedRepos, snapshotDate };
+    return partialFailures.length === 0
+      ? { collectedRepos, snapshotDate }
+      : { collectedRepos, partialFailures, snapshotDate };
   });
 }
 

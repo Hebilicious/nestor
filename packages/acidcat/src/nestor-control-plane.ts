@@ -48,10 +48,14 @@ export {
 export type { IssueAuthorPolicyOutcome } from "@nestor/nestor/issue-policy";
 export {
   NpmDownloadsClient,
+  RegistryMetricsClient,
+  aggregateDatedDownloadCounts,
   collectPortfolioMetrics,
   getMetricsOverview,
   npmDownloadsHttpLayer,
+  registryMetricsHttpLayer,
   unconfiguredNpmDownloadsLayer,
+  unconfiguredRegistryMetricsLayer,
 } from "@nestor/nestor/metrics";
 export type { PackageDownloadsResult } from "@nestor/nestor/metrics";
 export {

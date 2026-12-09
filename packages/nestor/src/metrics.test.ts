@@ -5,13 +5,14 @@ import { Effect, Layer, Result } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { NestorUpstreamErrorSchema } from "./contracts.ts";
 import {
   nestorControlPlaneLayer,
   unconfiguredDecisionClassifierLayer,
 } from "./control-plane.ts";
 import { GitHubClient } from "./github.ts";
 import type { GitHubRepoSnapshot } from "./github.ts";
-import { npmDownloadsHttpLayer } from "./metrics.ts";
+import { RegistryMetricsClient, registryMetricsHttpLayer } from "./metrics.ts";
 import {
   deterministicTokenGeneratorLayer,
   noopAlarmSchedulerLayer,
@@ -183,7 +184,9 @@ testEffect(
         })
       );
 
-      const npmLayer = npmDownloadsHttpLayer.pipe(Layer.provide(fakeHttpLayer));
+      const registryLayer = registryMetricsHttpLayer.pipe(
+        Layer.provide(fakeHttpLayer)
+      );
 
       const remoteRepos: readonly GitHubRepoSnapshot[] = [
         {
@@ -225,11 +228,14 @@ testEffect(
           addLabels: () => Effect.die("unexpected write during metrics"),
           enablePullRequestAutoMerge: () =>
             Effect.die("unexpected write during metrics"),
+          fetchRepoReleases: () =>
+            Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
           fetchRepoSnapshots: (repos) =>
             Effect.sync(() => {
               liveGitHubCalls += 1;
               return remoteRepos.filter((entry) => repos.includes(entry.repo));
             }),
+          fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
         })
       );
 
@@ -273,7 +279,7 @@ testEffect(
         unconfiguredDecisionClassifierLayer,
         unconfiguredPackageVersionCheckerLayer,
         fileFetcherLayer,
-        npmLayer
+        registryLayer
       );
       const controlLayer = nestorControlPlaneLayer.pipe(
         Layer.provide(depsLayer)
@@ -433,6 +439,8 @@ testEffect(
           addIssueComment: () => Effect.die("unexpected write"),
           addLabels: () => Effect.die("unexpected write"),
           enablePullRequestAutoMerge: () => Effect.die("unexpected write"),
+          fetchRepoReleases: () =>
+            Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
           fetchRepoSnapshots: () =>
             Effect.succeed([
               {
@@ -450,6 +458,7 @@ testEffect(
                 stars: 1,
               },
             ]),
+          fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
         })
       );
 
@@ -477,7 +486,7 @@ testEffect(
             listPackageManifests: () => Effect.succeed([]),
           })
         ),
-        npmDownloadsHttpLayer.pipe(
+        registryMetricsHttpLayer.pipe(
           Layer.provide(
             Layer.succeed(
               HttpClient.HttpClient,
@@ -565,5 +574,371 @@ testEffect(
         });
         assert.equal(idempotentRepeat.releasesVerified, 0);
       }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
+    })
+);
+
+testEffect(
+  "registryMetricsHttpLayer decodes crates.io, PyPI, JSR, and npm responses plus 404 and decode failures",
+  () =>
+    Effect.gen(function* () {
+      let cratesUserAgent = "";
+      const fakeHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          const { url } = request;
+          if (url.startsWith("https://crates.io/api/v1/crates/acidcat/")) {
+            cratesUserAgent = request.headers["user-agent"] ?? "";
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    meta: {
+                      extra_downloads: [
+                        { date: "2026-12-08", downloads: 5 },
+                        { date: "2026-10-01", downloads: 999 },
+                      ],
+                    },
+                    version_downloads: [
+                      { date: "2026-12-08", downloads: 12 },
+                      { date: "2026-12-01", downloads: 40 },
+                    ],
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          if (
+            url === "https://pypistats.org/api/packages/acid-cat-catalog/recent"
+          ) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    data: { last_day: 9, last_month: 280, last_week: 70 },
+                    package: "acid-cat-catalog",
+                    type: "recent_downloads",
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          if (
+            url ===
+            "https://api.jsr.io/scopes/hebilicious/packages/cssforge/downloads"
+          ) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  {
+                    total: [
+                      { count: 100, timeBucket: "2026-10-01T00:00:00Z" },
+                      { count: 25, timeBucket: "2026-12-07T00:00:00Z" },
+                      { count: 8, timeBucket: "2026-12-08T00:00:00Z" },
+                      { count: 4, timeBucket: "2026-12-08T12:00:00Z" },
+                    ],
+                  },
+                  { status: 200 }
+                )
+              )
+            );
+          }
+          if (url.includes("missing-crate") || url.includes("missing-pypi")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ detail: "not found" }, { status: 404 })
+              )
+            );
+          }
+          if (url.includes("bad-json-pkg")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({ unexpected: "shape" }, { status: 200 })
+              )
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              Response.json({ downloads: 3 }, { status: 200 })
+            )
+          );
+        })
+      );
+
+      yield* Effect.gen(function* () {
+        const client = yield* RegistryMetricsClient;
+
+        const crates = yield* client.fetchPackageDownloads("crates", "acidcat");
+        assert.equal(crates.downloads1d, 17);
+        assert.equal(crates.downloads30d, 57);
+        assert.equal(cratesUserAgent.includes("nestor-metrics"), true);
+
+        const pypi = yield* client.fetchPackageDownloads(
+          "pypi",
+          "acid-cat-catalog"
+        );
+        assert.equal(pypi.downloads1d, 9);
+        assert.equal(pypi.downloads30d, 280);
+
+        const jsr = yield* client.fetchPackageDownloads(
+          "jsr",
+          "@hebilicious/cssforge"
+        );
+        assert.equal(jsr.downloads1d, 12);
+        assert.equal(jsr.downloads30d, 37);
+
+        const notFoundCrates = yield* client.fetchPackageDownloads(
+          "crates",
+          "missing-crate"
+        );
+        assert.deepEqual(notFoundCrates, { downloads1d: 0, downloads30d: 0 });
+
+        const invalidJsrSlug = yield* client
+          .fetchPackageDownloads("jsr", "not-scoped")
+          .pipe(Effect.result);
+        assert.ok(Result.isFailure(invalidJsrSlug));
+
+        const malformed = yield* client
+          .fetchPackageDownloads("pypi", "bad-json-pkg")
+          .pipe(Effect.result);
+        assert.ok(Result.isFailure(malformed));
+      }).pipe(
+        Effect.provide(
+          registryMetricsHttpLayer.pipe(Layer.provide(fakeHttpLayer))
+        )
+      );
+    })
+);
+
+testEffect(
+  "collectPortfolioMetrics archives 14-day traffic idempotently, adds GitHub Releases deltas, and isolates partial collector failures",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      const storeLayer = nodeSqliteStoreLayer(db);
+      let failCrates = true;
+      let failTraffic = true;
+
+      const registryLayer = Layer.succeed(
+        RegistryMetricsClient,
+        RegistryMetricsClient.of({
+          fetchPackageDownloads: (registry, packageName) => {
+            if (registry === "crates" && failCrates) {
+              return Effect.fail(
+                NestorUpstreamErrorSchema.make({
+                  message: "crates.io 503",
+                  service: "crates-downloads",
+                  status: 503,
+                })
+              );
+            }
+            if (registry === "pypi" && packageName === "acid-cat-catalog") {
+              return Effect.succeed({ downloads1d: 6, downloads30d: 180 });
+            }
+            if (registry === "jsr" && packageName === "@hebilicious/cssforge") {
+              return Effect.succeed({ downloads1d: 4, downloads30d: 90 });
+            }
+            if (registry === "crates" && packageName === "acidcat") {
+              return Effect.succeed({ downloads1d: 15, downloads30d: 350 });
+            }
+            return Effect.succeed({ downloads1d: 2, downloads30d: 50 });
+          },
+        })
+      );
+
+      const snapshot: GitHubRepoSnapshot = {
+        defaultBranch: "main",
+        files: {
+          ...emptyFiles("projects: []"),
+          cargoTomlText: '[package]\nname = "acidcat"\nversion = "0.4.0"\n',
+          jsrJsonText: JSON.stringify({
+            name: "@hebilicious/cssforge",
+            version: "0.2.0",
+          }),
+          packageJsonText: null,
+          pyprojectText:
+            '[project]\nname = "acid-cat-catalog"\nversion = "0.1.2"\n',
+        },
+        isArchived: false,
+        issues: [],
+        latestRelease: "v0.4.0",
+        openIssuesCount: 3,
+        openPrsCount: 1,
+        pullRequests: [],
+        repo: "Hebilicious/acidcat",
+        stars: 88,
+      };
+
+      const githubLayer = Layer.succeed(
+        GitHubClient,
+        GitHubClient.of({
+          addIssueComment: () => Effect.die("unexpected write"),
+          addLabels: () => Effect.die("unexpected write"),
+          enablePullRequestAutoMerge: () => Effect.die("unexpected write"),
+          fetchRepoReleases: () =>
+            Effect.succeed({ releaseCount: 3, totalAssetDownloads: 145 }),
+          fetchRepoSnapshots: () => Effect.succeed([snapshot]),
+          fetchRepoTraffic: () => {
+            if (failTraffic) {
+              return Effect.fail(
+                NestorUpstreamErrorSchema.make({
+                  message: "Traffic endpoint 403",
+                  service: "github",
+                  status: 403,
+                })
+              );
+            }
+            return Effect.succeed({
+              clones: [
+                { count: 2, date: "2026-12-01", uniques: 1 },
+                { count: 4, date: "2026-12-07", uniques: 3 },
+                { count: 6, date: "2026-12-08", uniques: 5 },
+              ],
+              views: [
+                { count: 14, date: "2026-12-01", uniques: 9 },
+                { count: 31, date: "2026-12-07", uniques: 18 },
+                { count: 42, date: "2026-12-08", uniques: 25 },
+              ],
+            });
+          },
+        })
+      );
+
+      const depsLayer = Layer.mergeAll(
+        storeLayer,
+        noopAlarmSchedulerLayer,
+        deterministicTokenGeneratorLayer("multi"),
+        githubLayer,
+        unconfiguredDecisionClassifierLayer,
+        unconfiguredPackageVersionCheckerLayer,
+        Layer.succeed(
+          WorkspaceFileFetcher,
+          WorkspaceFileFetcher.of({
+            listPackageManifests: () => Effect.succeed([]),
+          })
+        ),
+        registryLayer
+      );
+      const controlLayer = nestorControlPlaneLayer.pipe(
+        Layer.provide(depsLayer)
+      );
+
+      try {
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          const cp = yield* NestorControlPlane;
+
+          yield* store.withSyncTx((tx) => {
+            tx.upsertRepoPolicy({
+              blueprint: "rust-cli",
+              docsRepo: null,
+              enabled: true,
+              overrides: {},
+              readmeTemplate: null,
+              repo: "Hebilicious/acidcat",
+              tier: "active",
+              updatedAt: "2026-12-07T00:00:00Z",
+            });
+            tx.upsertRepoSnapshot({
+              compliance: {
+                blueprintDrift: false,
+                hebRelease: true,
+                readme: true,
+                renovate: true,
+                skills: true,
+              },
+              defaultBranch: "main",
+              isArchived: false,
+              isMoonrepo: false,
+              latestRelease: "v0.4.0",
+              openIssues: 4,
+              openPrs: 0,
+              packages: [
+                {
+                  dl30d: 310,
+                  name: "acidcat",
+                  path: "Cargo.toml",
+                  registry: "crates",
+                  version: "0.4.0",
+                },
+              ],
+              repo: "Hebilicious/acidcat",
+              stars: 85,
+              syncedAt: "2026-12-07T00:00:00Z",
+            });
+            tx.upsertMetricSnapshot({
+              breakdown: {
+                githubReleases: { totalAssetDownloads: 120 },
+              },
+              clones1d: 0,
+              downloads1d: 20,
+              downloads30d: 500,
+              openIssues: 4,
+              openPrs: 0,
+              repo: "Hebilicious/acidcat",
+              snapshotDate: "2026-12-07",
+              stars: 85,
+              views1d: 0,
+            });
+          });
+
+          // Partial failure pass: crates.io & traffic fail, but PyPI, JSR, and GitHub Releases persist cleanly.
+          const partialRun = yield* cp.metricsCollect({
+            snapshotDate: "2026-12-08",
+          });
+          assert.equal(partialRun.collectedRepos, 1);
+          assert.equal(partialRun.partialFailures?.length, 2);
+
+          const partialRows = yield* store.withSyncTx((tx) =>
+            tx.listMetricSnapshotsByRepo("Hebilicious/acidcat")
+          );
+          const partialToday = partialRows.find(
+            (row) => row.snapshotDate === "2026-12-08"
+          );
+          assert.ok(partialToday !== undefined);
+          // 6 (pypi) + 4 (jsr) + 25 (release delta 145 - 120) = 35; failed crate preserves prior 310 dl30d.
+          assert.equal(partialToday.downloads1d, 35);
+          assert.equal(partialToday.downloads30d, 580);
+
+          // Recovery pass: crates.io & traffic recover and backfill historical 14-day traffic without overwriting downloads.
+          failCrates = false;
+          failTraffic = false;
+          const recoveredRun = yield* cp.metricsCollect({
+            snapshotDate: "2026-12-08",
+          });
+          assert.equal(recoveredRun.collectedRepos, 1);
+          assert.equal(recoveredRun.partialFailures, undefined);
+
+          const allRows = yield* store.withSyncTx((tx) =>
+            tx.listMetricSnapshotsByRepo("Hebilicious/acidcat")
+          );
+          const dec01 = allRows.find((r) => r.snapshotDate === "2026-12-01");
+          const dec07 = allRows.find((r) => r.snapshotDate === "2026-12-07");
+          const dec08 = allRows.find((r) => r.snapshotDate === "2026-12-08");
+          assert.equal(dec01?.views1d, 14);
+          assert.equal(dec01?.clones1d, 2);
+          // Existing 2026-12-07 row keeps its download counts while gaining archived views/clones.
+          assert.equal(dec07?.downloads1d, 20);
+          assert.equal(dec07?.downloads30d, 500);
+          assert.equal(dec07?.views1d, 31);
+          assert.equal(dec07?.clones1d, 4);
+          // Today combines all recovered registries + release delta + traffic.
+          assert.equal(dec08?.downloads1d, 50);
+          assert.equal(dec08?.downloads30d, 620);
+          assert.equal(dec08?.views1d, 42);
+          assert.equal(dec08?.clones1d, 6);
+          assert.ok(dec08?.breakdown.byRegistry !== undefined);
+          assert.ok(dec08?.breakdown.githubReleases !== undefined);
+        }).pipe(Effect.provide(Layer.mergeAll(depsLayer, controlLayer)));
+      } finally {
+        db.close();
+      }
     })
 );

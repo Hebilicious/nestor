@@ -9,7 +9,7 @@ import {
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,
 } from "./control-plane.ts";
-import { unconfiguredNpmDownloadsLayer } from "./metrics.ts";
+import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
 import {
   deterministicTokenGeneratorLayer,
   noopAlarmSchedulerLayer,
@@ -36,7 +36,7 @@ function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
     unconfiguredDecisionClassifierLayer,
     unconfiguredPackageVersionCheckerLayer,
     emptyWorkspaceFileFetcherLayer,
-    unconfiguredNpmDownloadsLayer
+    unconfiguredRegistryMetricsLayer
   );
   return nestorControlPlaneLayer.pipe(Layer.provide(deps));
 }

@@ -167,6 +167,22 @@ export interface EnableAutoMergeOutput {
   readonly pullRequestId: string;
 }
 
+export interface GitHubReleasesMetrics {
+  readonly releaseCount: number;
+  readonly totalAssetDownloads: number;
+}
+
+export interface GitHubTrafficDay {
+  readonly count: number;
+  readonly date: string;
+  readonly uniques: number;
+}
+
+export interface GitHubTrafficSummary {
+  readonly clones: readonly GitHubTrafficDay[];
+  readonly views: readonly GitHubTrafficDay[];
+}
+
 interface CachedInstallationToken {
   readonly expiresAtMs: number;
   readonly token: string;
@@ -227,6 +243,44 @@ const TreeObjectSchema = Schema.Struct({
     )
   ),
 });
+
+const RepoReleasesResponseSchema = Schema.Array(
+  Schema.Struct({
+    assets: Schema.optionalKey(
+      Schema.Array(
+        Schema.Struct({
+          download_count: Schema.Int,
+        })
+      )
+    ),
+  })
+);
+
+const TrafficEntrySchema = Schema.Struct({
+  count: Schema.Int,
+  timestamp: Schema.String,
+  uniques: Schema.Int,
+});
+
+const TrafficViewsResponseSchema = Schema.Struct({
+  views: Schema.Array(TrafficEntrySchema),
+});
+
+const TrafficClonesResponseSchema = Schema.Struct({
+  clones: Schema.Array(TrafficEntrySchema),
+});
+
+function normalizeTrafficDays(
+  entries: readonly (typeof TrafficEntrySchema.Type)[]
+): readonly GitHubTrafficDay[] {
+  return entries
+    .map((entry) => ({
+      count: entry.count,
+      date: entry.timestamp.slice(0, 10),
+      uniques: entry.uniques,
+    }))
+    .toSorted((left, right) => left.date.localeCompare(right.date));
+}
 
 const LabelConnectionSchema = Schema.Struct({
   nodes: Schema.Array(
@@ -1017,10 +1071,22 @@ export class GitHubClient extends Context.Service<
     readonly enablePullRequestAutoMerge: (
       input: EnableAutoMergeInput
     ) => Effect.Effect<EnableAutoMergeOutput, NestorUpstreamError>;
+    readonly fetchRepoReleases: (
+      repo: string
+    ) => Effect.Effect<
+      GitHubReleasesMetrics,
+      NestorUpstreamError | NestorValidationError
+    >;
     readonly fetchRepoSnapshots: (
       repos: readonly string[]
     ) => Effect.Effect<
       readonly GitHubRepoSnapshot[],
+      NestorUpstreamError | NestorValidationError
+    >;
+    readonly fetchRepoTraffic: (
+      repo: string
+    ) => Effect.Effect<
+      GitHubTrafficSummary,
       NestorUpstreamError | NestorValidationError
     >;
   }
@@ -1037,7 +1103,7 @@ export function githubClientLayer(
   return Layer.effect(
     GitHubClient,
     Effect.gen(function* () {
-      const { baseUrl, sendAuthorizedJson } =
+      const { baseUrl, sendAuthorizedJson, sendAuthorizedOptionalJson } =
         yield* createAuthorizedGitHubRequester(config);
 
       return GitHubClient.of({
@@ -1153,6 +1219,30 @@ export function githubClientLayer(
             };
           }),
 
+        fetchRepoReleases: (repo) =>
+          Effect.gen(function* () {
+            const { name, owner } = yield* splitOwnerRepo(repo);
+            const url = `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/releases?per_page=100`;
+            const releases = yield* sendAuthorizedOptionalJson(
+              (token) => Effect.succeed(makeGetRequest(url, token)),
+              RepoReleasesResponseSchema,
+              TREE_EMPTY_STATUSES
+            );
+            if (releases === null) {
+              return { releaseCount: 0, totalAssetDownloads: 0 };
+            }
+            let totalAssetDownloads = 0;
+            for (const release of releases) {
+              for (const asset of release.assets ?? []) {
+                totalAssetDownloads += asset.download_count;
+              }
+            }
+            return {
+              releaseCount: releases.length,
+              totalAssetDownloads,
+            };
+          }),
+
         fetchRepoSnapshots: (repos) =>
           Effect.gen(function* () {
             if (repos.length === 0) {
@@ -1210,6 +1300,28 @@ export function githubClientLayer(
               }
             }
             return results;
+          }),
+
+        fetchRepoTraffic: (repo) =>
+          Effect.gen(function* () {
+            const { name, owner } = yield* splitOwnerRepo(repo);
+            const prefix = `${baseUrl}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/traffic`;
+            const [viewsPayload, clonesPayload] = yield* Effect.all([
+              sendAuthorizedJson(
+                (token) =>
+                  Effect.succeed(makeGetRequest(`${prefix}/views`, token)),
+                TrafficViewsResponseSchema
+              ),
+              sendAuthorizedJson(
+                (token) =>
+                  Effect.succeed(makeGetRequest(`${prefix}/clones`, token)),
+                TrafficClonesResponseSchema
+              ),
+            ]);
+            return {
+              clones: normalizeTrafficDays(clonesPayload.clones),
+              views: normalizeTrafficDays(viewsPayload.views),
+            };
           }),
       });
     })

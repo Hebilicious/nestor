@@ -200,12 +200,15 @@ testEffect(
             addIssueComment: () => Effect.die("unused"),
             addLabels: () => Effect.die("unused"),
             enablePullRequestAutoMerge: () => Effect.die("unused"),
+            fetchRepoReleases: () =>
+              Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
             fetchRepoSnapshots: (repos) =>
               Effect.succeed(
                 [templateSnapshot, legacySnapshot].filter((entry) =>
                   repos.includes(entry.repo)
                 )
               ),
+            fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
           })
         );
 

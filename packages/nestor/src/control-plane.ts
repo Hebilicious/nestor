@@ -5,7 +5,7 @@ import { NestorUpstreamErrorSchema } from "./contracts.ts";
 import { ackProjectDigest, getProjectDigest } from "./digest.ts";
 import { GitHubClient } from "./github.ts";
 import {
-  NpmDownloadsClient,
+  RegistryMetricsClient,
   collectPortfolioMetrics,
   getMetricsOverview,
 } from "./metrics.ts";
@@ -44,7 +44,7 @@ export const nestorControlPlaneLayer: Layer.Layer<
   | DecisionClassifier
   | PackageVersionChecker
   | WorkspaceFileFetcher
-  | NpmDownloadsClient
+  | RegistryMetricsClient
 > = Layer.effect(
   NestorControlPlane,
   Effect.gen(function* () {
@@ -55,7 +55,7 @@ export const nestorControlPlaneLayer: Layer.Layer<
     const classifier = yield* DecisionClassifier;
     const versionChecker = yield* PackageVersionChecker;
     const fileFetcher = yield* WorkspaceFileFetcher;
-    const npmDownloads = yield* NpmDownloadsClient;
+    const registryMetrics = yield* RegistryMetricsClient;
 
     const depsLayer = Layer.mergeAll(
       Layer.succeed(NestorStore, store),
@@ -65,7 +65,7 @@ export const nestorControlPlaneLayer: Layer.Layer<
       Layer.succeed(DecisionClassifier, classifier),
       Layer.succeed(PackageVersionChecker, versionChecker),
       Layer.succeed(WorkspaceFileFetcher, fileFetcher),
-      Layer.succeed(NpmDownloadsClient, npmDownloads)
+      Layer.succeed(RegistryMetricsClient, registryMetrics)
     );
 
     return NestorControlPlane.of({
@@ -129,7 +129,17 @@ export const unconfiguredGitHubClientLayer: Layer.Layer<GitHubClient> =
           "github",
           "GitHubClient requires heb-release credentials."
         ),
+      fetchRepoReleases: () =>
+        unconfiguredUpstream(
+          "github",
+          "GitHubClient requires heb-release credentials."
+        ),
       fetchRepoSnapshots: () =>
+        unconfiguredUpstream(
+          "github",
+          "GitHubClient requires heb-release credentials."
+        ),
+      fetchRepoTraffic: () =>
         unconfiguredUpstream(
           "github",
           "GitHubClient requires heb-release credentials."

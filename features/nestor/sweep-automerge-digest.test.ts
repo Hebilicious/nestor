@@ -10,7 +10,7 @@ import {
   PackageVersionChecker,
   emptyWorkspaceFileFetcherLayer,
   nestorControlPlaneLayer,
-  unconfiguredNpmDownloadsLayer,
+  unconfiguredRegistryMetricsLayer,
 } from "@nestor/acidcat/nestor-control-plane";
 import { GitHubClient } from "@nestor/acidcat/nestor-github";
 import type {
@@ -116,10 +116,13 @@ function buildScenarioLayer(
             pullRequestId: input.pullRequestId,
           };
         }),
+      fetchRepoReleases: () =>
+        Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
       fetchRepoSnapshots: (repos) =>
         Effect.sync(() =>
           world.snapshots.filter((entry) => repos.includes(entry.repo))
         ),
+      fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
     })
   );
 
@@ -190,7 +193,7 @@ function buildScenarioLayer(
     classifierLayer,
     checkerLayer,
     emptyWorkspaceFileFetcherLayer,
-    unconfiguredNpmDownloadsLayer
+    unconfiguredRegistryMetricsLayer
   );
   return Layer.mergeAll(
     storeLayer,
