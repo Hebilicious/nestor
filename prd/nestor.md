@@ -18,7 +18,7 @@
 2. **Agent-first, minimal UI.** The primary interface is **talking to agents** over AcidCat's `/mcp` surface (and `cli`). The Web UI stays minimal: download/usage charts, open-issue burndown, and per-project status digests.
 3. **Cache, not mirror.** GitHub and package registries remain authoritative for mutations; **Durable Object SQLite** keeps a read-model snapshot cache + historical time-series + execution ledger so UI/MCP reads take `<5ms` with zero live API calls and no rate-limit risk.
 4. **Hard untrusted-input boundaries.**
-   - **External PRs are NEVER executed locally**—evaluated strictly remotely via GitHub Actions CI, free OSS PR bots (CodeRabbit), and API-only System One classification.
+   - **External PRs are NEVER executed locally**—evaluated strictly remotely via GitHub Actions CI and API-only System One classification.
    - **External issues (Phase 2+)** are untrusted text—prompt-injection boundary enforced before dispatching laptop worker threads (human triage gate or restricted worker profile, never raw prompt execution on a machine with passwordless `sudo`).
 5. **Cloudflare Paid Control Plane + Laptop OAuth Execution Plane (Pure Pull, Zero T3 Connect).** Always-on control plane runs on Cloudflare Workers (Paid plan) with **Durable Object SQLite** + **Cloudflare Workers AI** (`Clef`). Frontier coding & review runs on the laptop using local OAuth subscriptions via a **thin, swappable orchestrator adapter** that pulls queued jobs over authenticated HTTPS.
 6. **Zero hardcoded models; single-writer invariants in the Worker.** Model pools live in runtime config; the Worker assigns both implementer and cross-model reviewer (`reviewer.family !== implementer.family`) at claim time so every orchestrator obeys the same invariant.
@@ -38,9 +38,9 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 
 | Tier | Source | Polling | Renovate + Bots | Issues -> Dispatch | Automerge | Auto-Release | Docs / Templates |
 | :-- | :-- | :-- | :-- | :-- | :-- | :-- | :-- |
-| **`active`** | Policy | Daily | Full preset + CodeRabbit | Yes (0-issue goal) | Yes (guarded) | Yes (automatic) | Full (`heb-stack` / skills / README / `vaporpress`, event-driven) |
-| **`wip`** | Policy | Weekly | Renovate + CodeRabbit | Opt-in only | Safe deps only | **No** (pre-release) | Full `heb-stack` + skills sync |
-| **`maintenance`** | Policy | Weekly | Full preset + CodeRabbit | Yes (bugfixes -> 0 issues) | Yes (guarded) | Yes (automatic) | On-demand template upgrade (e.g. `nuxt-module`); zero idle doc burn |
+| **`active`** | Policy | Daily | Full preset | Yes (0-issue goal) | Yes (guarded) | Yes (automatic) | Full (`heb-stack` / skills / README / `vaporpress`, event-driven) |
+| **`wip`** | Policy | Weekly | Renovate | Opt-in only | Safe deps only | **No** (pre-release) | Full `heb-stack` + skills sync |
+| **`maintenance`** | Policy | Weekly | Full preset | Yes (bugfixes -> 0 issues) | Yes (guarded) | Yes (automatic) | On-demand template upgrade (e.g. `nuxt-module`); zero idle doc burn |
 | **`unmaintained`** | Policy | Monthly stats | None (stop PR churn) | No | No | No | Stats only + optional archive suggestion |
 | **`archived`** | Derived (`isArchived`) | Monthly stats | None | No | No | No | Read-only historical download tracking; zero GitHub writes |
 
@@ -193,7 +193,7 @@ CREATE TABLE repo_snapshots (
   latest_release   TEXT,
   is_moonrepo      INTEGER NOT NULL DEFAULT 0,
   packages_json    TEXT NOT NULL DEFAULT '[]',-- [{name, registry, path, version, dl30d}]
-  compliance_json  TEXT NOT NULL DEFAULT '{}',-- {renovate, coderabbit, hebRelease, skills, readme, blueprintDrift}
+  compliance_json  TEXT NOT NULL DEFAULT '{}',-- {renovate, hebRelease, skills, readme, blueprintDrift}
   synced_at        TEXT NOT NULL
 );
 
@@ -323,9 +323,9 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
 | **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef-flash` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Changesets Release PRs** (`release: version packages` by `heb-release`) | **Nestor** | Deterministic check (only `package.json` / `CHANGELOG.md` / `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
-| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + CodeRabbit clean + cross-model review approved + `Clef` 27B -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef` 27B -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Renovate Major Bumps / Sensitive Paths / >400 LOC** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
-| **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + CodeRabbit + `Clef` summary in digest |
+| **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + `Clef` summary in digest |
 
 ### Automatic Releases (`heb-release` + OIDC Trusted Publishing)
 
@@ -346,7 +346,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 Strictly **2 views**—talking to Nestor via `/mcp` remains primary:
 
 1. **Overview (`/`)**: KPI strip (30d downloads, stars, open issues burndown toward 0, automerged count), download & burndown charts _(clean initial chart view, open to adopting a Vue-compatible chart lib upon review)_, and the **Per-Project Digest** (silent projects omitted; 3 groups: _Shipped automatically_, _Worth your review_, _Blocked_).
-2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/CodeRabbit/`heb-release` status, latest release.
+2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/`heb-release` status, latest release.
 
 ---
 
@@ -359,7 +359,7 @@ Both peer reviews independently confirmed the core architecture and recommended 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
 2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef-flash`/`Clef` 27B `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
 3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
-4. Prepare **`Hebilicious/gommage`** prerequisites: switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (via `release-key set`), add `.coderabbit.yaml`, and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
+4. Prepare **`Hebilicious/gommage`** prerequisites: switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (via `release-key set`), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 
 ### Step 2 — Pilot Phase 1: `Hebilicious/gommage` E2E Proof
 

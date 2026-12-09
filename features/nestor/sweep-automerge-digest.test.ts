@@ -75,10 +75,11 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
-    hasCodeRabbitConfig: true,
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText: null,
+    oxfmtConfigText: "export default {};",
+    oxlintConfigText: "export default {};",
     packageJsonText: JSON.stringify({
       name: "@gommage/core",
       version: "0.2.0",
@@ -442,7 +443,6 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
               tx.upsertRepoSnapshot({
                 compliance: {
                   blueprintDrift: false,
-                  coderabbit: true,
                   hebRelease: true,
                   readme: true,
                   renovate: true,

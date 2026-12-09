@@ -42,7 +42,6 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     snapshot: {
       compliance: {
         blueprintDrift: false,
-        coderabbit: true,
         hebRelease: true,
         readme: true,
         renovate: true,
@@ -86,7 +85,6 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     snapshot: {
       compliance: {
         blueprintDrift: false,
-        coderabbit: false,
         hebRelease: false,
         readme: true,
         renovate: false,
@@ -123,7 +121,6 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     snapshot: {
       compliance: {
         blueprintDrift: false,
-        coderabbit: false,
         hebRelease: true,
         readme: true,
         renovate: true,
@@ -160,7 +157,6 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     snapshot: {
       compliance: {
         blueprintDrift: false,
-        coderabbit: false,
         hebRelease: false,
         readme: true,
         renovate: true,
@@ -197,7 +193,6 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     snapshot: {
       compliance: {
         blueprintDrift: false,
-        coderabbit: false,
         hebRelease: false,
         readme: true,
         renovate: false,

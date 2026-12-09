@@ -215,8 +215,6 @@ testEffect(
                       r0: {
                         agentsMd: { text: "# AGENTS" },
                         cargoToml: null,
-                        coderabbitHiddenYaml: { text: "reviews: {}" },
-                        coderabbitYaml: null,
                         defaultBranchRef: { name: "main" },
                         isArchived: false,
                         issues: {
@@ -282,9 +280,12 @@ testEffect(
                         },
                         pyprojectToml: null,
                         readmeMd: { text: "# gommage" },
+                        releaseYaml: null,
                         releaseYml: {
                           text: "uses: actions/create-github-app-token",
                         },
+                        oxfmtConfig: { text: "export default {};" },
+                        oxlintConfig: { text: "export default {};" },
                         renovateHiddenJson: null,
                         renovateJson: { text: '{"extends":[]}' },
                         skillsDir: { entries: [{ name: "release" }] },
@@ -293,8 +294,6 @@ testEffect(
                       r1: {
                         agentsMd: null,
                         cargoToml: null,
-                        coderabbitHiddenYaml: null,
-                        coderabbitYaml: null,
                         defaultBranchRef: { name: "master" },
                         isArchived: true,
                         issues: { nodes: [], totalCount: 0 },
@@ -302,14 +301,22 @@ testEffect(
                         latestRelease: null,
                         moonYml: null,
                         nameWithOwner: "Hebilicious/archived-old",
+                        oxfmtrcJson: { text: "{}" },
+                        oxlintrcJson: { text: "{}" },
                         packageJson: null,
                         pnpmWorkspace: null,
                         pullRequests: { nodes: [], totalCount: 0 },
                         pyprojectToml: null,
                         readmeMd: { text: "# old" },
+                        releasePleaseYml: {
+                          text: "uses: actions/create-github-app-token",
+                        },
+                        releaseYaml: null,
                         releaseYml: null,
-                        renovateHiddenJson: null,
-                        renovateJson: null,
+                        renovateHiddenJson: {
+                          text: '{"extends":["github>Hebilicious/renovate-config"]}',
+                        },
+                        renovateJson: { text: '{"extends":[]}' },
                         skillsDir: null,
                         stargazerCount: 105,
                       },
@@ -366,19 +373,33 @@ testEffect(
         assert.equal(firstBatch.length, 2);
         assert.equal(secondBatch.length, 2);
         const [activeRepo, archivedRepo] = firstBatch;
-        assert.equal(activeRepo?.isArchived, false);
-        assert.equal(activeRepo?.issues[0]?.authorAssociation, "OWNER");
-        assert.equal(activeRepo?.latestRelease, "v0.1.0");
-        assert.equal(activeRepo?.pullRequests[0]?.headRefOid, "deadbeef1234");
-        assert.equal(activeRepo?.pullRequests[0]?.checksState, "SUCCESS");
+        if (activeRepo === undefined || archivedRepo === undefined) {
+          assert.fail("Expected active and archived snapshots");
+        }
+        assert.equal(activeRepo.isArchived, false);
+        assert.equal(activeRepo.issues[0]?.authorAssociation, "OWNER");
+        assert.equal(activeRepo.latestRelease, "v0.1.0");
+        assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
+        assert.equal(activeRepo.pullRequests[0]?.checksState, "SUCCESS");
         assert.equal(
-          activeRepo?.pullRequests[0]?.hasUnresolvedReviewThreads,
+          activeRepo.pullRequests[0]?.hasUnresolvedReviewThreads,
           false
         );
-        assert.equal(activeRepo?.files.hasCodeRabbitConfig, true);
-        assert.equal(activeRepo?.files.hasSkillsDir, true);
-        assert.equal(archivedRepo?.isArchived, true);
-        assert.equal(archivedRepo?.stars, 105);
+        assert.equal(activeRepo.files.hasSkillsDir, true);
+        assert.equal(activeRepo.files.oxlintConfigText, "export default {};");
+        assert.equal(activeRepo.files.oxfmtConfigText, "export default {};");
+        assert.equal(archivedRepo.isArchived, true);
+        assert.equal(archivedRepo.stars, 105);
+        assert.equal(archivedRepo.files.oxlintConfigText, "{}");
+        assert.equal(archivedRepo.files.oxfmtConfigText, "{}");
+        assert.equal(
+          archivedRepo.files.releaseWorkflowText,
+          "uses: actions/create-github-app-token"
+        );
+        assert.equal(
+          archivedRepo.files.renovateConfigText,
+          '{"extends":["github>Hebilicious/renovate-config"]}'
+        );
 
         const autoMerge = yield* github.enablePullRequestAutoMerge({
           expectedHeadOid: "deadbeef1234",

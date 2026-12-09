@@ -54,10 +54,11 @@ function emptyRepoFiles() {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
-    hasCodeRabbitConfig: true,
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText: null,
+    oxfmtConfigText: null,
+    oxlintConfigText: null,
     packageJsonText: JSON.stringify({
       name: "@hebilicious/vue-query-nuxt",
       version: "0.3.0",

@@ -275,6 +275,10 @@ export function collectPortfolioMetrics(
         new Map(tx.listRepoSnapshots().map((entry) => [entry.repo, entry]))
     );
 
+    const policyByRepo = new Map(
+      policies.map((policy) => [policy.repo, policy])
+    );
+
     let collectedRepos = 0;
 
     for (const remote of remoteSnapshots) {
@@ -293,10 +297,11 @@ export function collectPortfolioMetrics(
         discovered,
         downloadsClient
       );
+      const blueprint = policyByRepo.get(remote.repo)?.blueprint ?? null;
 
       yield* store.withSyncTx((tx) => {
         tx.upsertRepoSnapshot({
-          compliance: deriveComplianceFlags(remote.files),
+          compliance: deriveComplianceFlags(remote.files, blueprint),
           defaultBranch: remote.defaultBranch,
           isArchived: remote.isArchived,
           isMoonrepo:

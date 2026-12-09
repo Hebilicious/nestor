@@ -31,10 +31,11 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
-    hasCodeRabbitConfig: true,
     hasSkillsDir: true,
     jsrJsonText: null,
     moonWorkspaceText,
+    oxfmtConfigText: "export default {};",
+    oxlintConfigText: "export default {};",
     packageJsonText: JSON.stringify({ name: "gommage-root", private: true }),
     pnpmWorkspaceText: "packages:\n  - 'packages/*'\n  - 'apps/*'\n",
     pyprojectText: null,
@@ -512,7 +513,6 @@ testEffect(
           tx.upsertRepoSnapshot({
             compliance: {
               blueprintDrift: false,
-              coderabbit: true,
               hebRelease: true,
               readme: true,
               renovate: true,

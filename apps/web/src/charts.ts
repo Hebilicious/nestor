@@ -257,9 +257,6 @@ export function formatCompliance(compliance: ComplianceFlags | null): string {
   if (compliance.renovate) {
     labels.push("Renovate");
   }
-  if (compliance.coderabbit) {
-    labels.push("CodeRabbit");
-  }
   if (compliance.hebRelease) {
     labels.push("heb-release");
   }

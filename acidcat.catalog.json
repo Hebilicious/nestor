@@ -27,7 +27,7 @@
   },
   "capabilities": {
     "nestor.compliance.audit": {
-      "description": "Inspect Renovate, CodeRabbit, heb-release, skills, README, and blueprint compliance across repositories.",
+      "description": "Inspect Renovate, heb-release, skills, README, and blueprint compliance across repositories.",
       "audience": [
         "mcp",
         "cli",
@@ -53,13 +53,26 @@
             "items": {
               "additionalProperties": true,
               "properties": {
+                "blueprint": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "heb-stack",
+                        "ts-lib",
+                        "rust-cli",
+                        "nuxt-module"
+                      ],
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
                 "compliance": {
                   "additionalProperties": true,
                   "properties": {
                     "blueprintDrift": {
-                      "type": "boolean"
-                    },
-                    "coderabbit": {
                       "type": "boolean"
                     },
                     "hebRelease": {
@@ -77,7 +90,6 @@
                   },
                   "required": [
                     "blueprintDrift",
-                    "coderabbit",
                     "hebRelease",
                     "readme",
                     "renovate",
@@ -100,13 +112,25 @@
                 },
                 "repo": {
                   "type": "string"
+                },
+                "templateRepo": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
+                "blueprint",
                 "compliance",
                 "effectiveTier",
                 "isMoonrepo",
-                "repo"
+                "repo",
+                "templateRepo"
               ],
               "type": "object"
             },
@@ -952,9 +976,6 @@
                             "blueprintDrift": {
                               "type": "boolean"
                             },
-                            "coderabbit": {
-                              "type": "boolean"
-                            },
                             "hebRelease": {
                               "type": "boolean"
                             },
@@ -970,7 +991,6 @@
                           },
                           "required": [
                             "blueprintDrift",
-                            "coderabbit",
                             "hebRelease",
                             "readme",
                             "renovate",
