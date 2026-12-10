@@ -94,6 +94,7 @@ export {
   INITIAL_PORTFOLIO_SEEDS,
   PILOT_RUNTIME_CONFIG,
   seedInitialPortfolio,
+  seedInitialPortfolioSync,
 } from "@nestor/nestor/seed";
 export type {
   SeedPortfolioOptions,

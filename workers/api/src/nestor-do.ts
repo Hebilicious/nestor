@@ -1,7 +1,13 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
 import type { AcidCatServices } from "@nestor/acidcat";
-import { NestorStorageErrorSchema } from "@nestor/acidcat/nestor";
-import type { NestorStorageError } from "@nestor/acidcat/nestor";
+import {
+  NestorStorageErrorSchema,
+  seedInitialPortfolioSync,
+} from "@nestor/acidcat/nestor";
+import type {
+  NestorStorageError,
+  SeedPortfolioResult,
+} from "@nestor/acidcat/nestor";
 import { clefClassifierLayer } from "@nestor/acidcat/nestor-classifier";
 import {
   emptyWorkspaceFileFetcherLayer,
@@ -20,7 +26,10 @@ import {
   NestorAlarmScheduler,
   runScheduledLeaseReaper,
 } from "@nestor/acidcat/nestor-queue";
-import { durableObjectStoreLayer } from "@nestor/acidcat/nestor-store";
+import {
+  createSyncStoreTx,
+  durableObjectStoreLayer,
+} from "@nestor/acidcat/nestor-store";
 import type { DurableObjectSqlStorage } from "@nestor/acidcat/nestor-store";
 import {
   createJwksCache,
@@ -28,7 +37,7 @@ import {
   workersAiRunnerLayer,
 } from "@nestor/edge-runtime";
 import type * as Alchemy from "alchemy";
-import { Effect, Layer } from "effect";
+import { Clock, DateTime, Effect, Layer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -112,6 +121,30 @@ async function notFoundAssetResponse(): Promise<Response> {
   return await Promise.resolve(new Response("Not Found", { status: 404 }));
 }
 
+export interface NestorDoStorageInitResult {
+  readonly seedResult: SeedPortfolioResult;
+  readonly storeLayer: Layer.Layer<
+    import("@nestor/acidcat/nestor-store").NestorStore
+  >;
+}
+
+/**
+ * Initialize Durable Object SQLite schema via `durableObjectStoreLayer` and then
+ * idempotently seed portfolio policies and pilot runtime config inside a synchronous
+ * `transactionSync` block on DO cold start.
+ */
+export function initializeNestorDoStorage(
+  sqlStorage: DurableObjectSqlStorage,
+  nowMs: number
+): NestorDoStorageInitResult {
+  const storeLayer = durableObjectStoreLayer(sqlStorage);
+  const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+  const seedResult = sqlStorage.transactionSync(() =>
+    seedInitialPortfolioSync(createSyncStoreTx(sqlStorage.sql), nowIso)
+  );
+  return { seedResult, storeLayer };
+}
+
 /**
  * Live Durable Object hosting Nestor's single-writer SQLite state, dynamic alarm loop,
  * Workers AI Clef classifier, heb-release GitHub client, and registry collectors.
@@ -120,10 +153,11 @@ export const NestorDOLive = NestorDO.make(
   Effect.gen(function* () {
     const doState = yield* Cloudflare.DurableObjectState;
     const env = yield* Cloudflare.Workers.WorkerEnvironment;
+    const nowMs = yield* Clock.currentTimeMillis;
 
     return Effect.sync(() => {
       const sqlStorage = wrapDurableObjectSqlStorage(doState.raw.storage);
-      const storeLayer = durableObjectStoreLayer(sqlStorage);
+      const { storeLayer } = initializeNestorDoStorage(sqlStorage, nowMs);
       const alarmLayer = createDurableObjectAlarmSchedulerLayer(
         doState.raw.storage
       );

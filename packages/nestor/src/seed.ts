@@ -15,6 +15,7 @@ import type {
 import { DEFAULT_MODELS_CONFIG } from "./model-routing.ts";
 import { DEFAULT_SCHEDULES_CONFIG } from "./schedule.ts";
 import { NestorControlPlane } from "./service.ts";
+import type { SyncStoreTx } from "./store.ts";
 
 /**
  * Initial 29 managed non-archived repositories from `prd/nestor.md` §2.
@@ -268,6 +269,69 @@ const RUNTIME_CONFIG_KEYS: readonly RuntimeConfigKey[] = [
   "models",
   "schedules",
 ];
+
+/**
+ * Synchronously and idempotently seed the managed repo policies and Pilot Phase 1
+ * runtime config inside an active `SyncStoreTx` (e.g. `NestorDO` cold-start init).
+ * Existing entries are preserved unless `overwriteExisting` is true.
+ */
+export function seedInitialPortfolioSync(
+  tx: SyncStoreTx,
+  nowIso: string,
+  options: SeedPortfolioOptions = {}
+): SeedPortfolioResult {
+  const overwriteExisting = options.overwriteExisting === true;
+  const existingRepos = new Set(tx.listRepoPolicies().map((item) => item.repo));
+  const existingConfigKeys = new Set(
+    tx.listRuntimeConfig().map((entry) => entry.key)
+  );
+
+  let seededRepos = 0;
+  let skippedRepos = 0;
+
+  for (const seed of INITIAL_PORTFOLIO_SEEDS) {
+    if (!overwriteExisting && existingRepos.has(seed.repo)) {
+      skippedRepos += 1;
+      continue;
+    }
+    tx.upsertRepoPolicy({
+      blueprint: seed.blueprint ?? null,
+      docsRepo: seed.docsRepo ?? null,
+      enabled: seed.enabled ?? false,
+      overrides: seed.overrides ?? {},
+      readmeTemplate: seed.readmeTemplate ?? null,
+      repo: seed.repo,
+      tier: seed.tier,
+      updatedAt: nowIso,
+    });
+    seededRepos += 1;
+  }
+
+  const writtenConfigKeys: RuntimeConfigKey[] = [];
+  for (const key of RUNTIME_CONFIG_KEYS) {
+    if (!overwriteExisting && existingConfigKeys.has(key)) {
+      continue;
+    }
+    tx.upsertRuntimeConfig({
+      key,
+      updatedAt: nowIso,
+      value: PILOT_RUNTIME_CONFIG[key],
+    });
+    writtenConfigKeys.push(key);
+  }
+
+  const enabledRepos = tx
+    .listRepoPolicies()
+    .filter((item) => item.enabled)
+    .map((item) => item.repo);
+
+  return {
+    configKeys: writtenConfigKeys,
+    enabledRepos,
+    seededRepos,
+    skippedRepos,
+  };
+}
 
 /**
  * Idempotently seed the 29 managed repo policies and Pilot Phase 1 runtime config
