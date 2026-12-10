@@ -11,6 +11,12 @@ import {
 import { routeWorkerRequest, serveRequest } from "./routes.ts";
 import type { HttpBinding } from "./routes.ts";
 
+async function echoForwardToDo(request: Request): Promise<Response> {
+  return await Promise.resolve(
+    new Response(`do:${new URL(request.url).pathname}`, { status: 200 })
+  );
+}
+
 testEffect(
   "serveRequest enforces auth before routing /mcp, /rpc, and / while allowing /mcp OPTIONS preflight",
   () =>
@@ -184,6 +190,133 @@ testEffect(
         yield* Effect.promise(async () => await page.text()),
         "asset:/repos"
       );
+    })
+);
+
+testEffect(
+  "routeWorkerRequest serves a 401 HTML login form for browser navigation, exchanges /auth/login for a session cookie, and allows unconfigured localhost dev",
+  () =>
+    Effect.gen(function* () {
+      let assetFetches = 0;
+      const assets: HttpBinding = {
+        fetch: async (request) => {
+          assetFetches += 1;
+          return await Promise.resolve(
+            new Response(`asset:${new URL(request.url).pathname}`, {
+              status: 200,
+            })
+          );
+        },
+      };
+      const auth = { bearerToken: "browser-secret" };
+
+      const browserUnauth = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("https://nestor.example.com/", {
+              headers: { Accept: "text/html,application/xhtml+xml" },
+              method: "GET",
+            }),
+            { assets, auth, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(browserUnauth.status, 401);
+      assert.equal(
+        browserUnauth.headers.get("WWW-Authenticate"),
+        'Bearer realm="nestor"'
+      );
+      assert.equal(
+        (browserUnauth.headers.get("Content-Type") ?? "").includes("text/html"),
+        true
+      );
+      assert.equal(
+        (yield* Effect.promise(
+          async () => await browserUnauth.text()
+        )).includes('action="/auth/login"'),
+        true
+      );
+      assert.equal(assetFetches, 0);
+
+      const login = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              body: "token=browser-secret",
+              headers: {
+                Accept: "text/html",
+                "Content-Type": "application/x-www-form-urlencoded",
+              },
+              method: "POST",
+            }),
+            { assets, auth, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(login.status, 303);
+      const cookiePair =
+        (login.headers.get("Set-Cookie") ?? "").split(";")[0] ?? "";
+
+      const authedBrowser = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("https://nestor.example.com/", {
+              headers: { Accept: "text/html", Cookie: cookiePair },
+              method: "GET",
+            }),
+            { assets, auth, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(authedBrowser.status, 200);
+      assert.equal(assetFetches, 1);
+
+      const localDev = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("http://localhost:1337/", {
+              headers: { Accept: "text/html" },
+              method: "GET",
+            }),
+            { assets, auth: {}, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(localDev.status, 200);
+      assert.equal(assetFetches, 2);
+
+      const getLoginForm = yield* Effect.promise(
+        async () =>
+          await routeWorkerRequest(
+            new Request("https://nestor.example.com/auth/login", {
+              headers: { Accept: "text/html" },
+              method: "GET",
+            }),
+            { assets, auth, forwardToDo: echoForwardToDo }
+          )
+      );
+      assert.equal(getLoginForm.status, 401);
+      assert.equal(getLoginForm.headers.get("X-Frame-Options"), "DENY");
+      assert.equal(
+        (getLoginForm.headers.get("Content-Type") ?? "").includes("text/html"),
+        true
+      );
+
+      for (const apiPath of ["/rpc", "/rpc/", "/mcp", "/mcp/sse"]) {
+        const apiHtmlUnauth = yield* Effect.promise(
+          async () =>
+            await routeWorkerRequest(
+              new Request(`https://nestor.example.com${apiPath}`, {
+                headers: { Accept: "text/html" },
+                method: "GET",
+              }),
+              { assets, auth, forwardToDo: echoForwardToDo }
+            )
+        );
+        assert.equal(apiHtmlUnauth.status, 401);
+        assert.equal(
+          (apiHtmlUnauth.headers.get("Content-Type") ?? "").includes(
+            "text/html"
+          ),
+          false
+        );
+      }
     })
 );
 
