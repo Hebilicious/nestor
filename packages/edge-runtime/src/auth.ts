@@ -505,11 +505,18 @@ function extractAccessJwt(request: Request): string | null {
   return extractCookieValue(request, ACCESS_COOKIE);
 }
 
+const LOOPBACK_CLIENT_IPS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
+
+function isLoopbackClientIp(raw: string): boolean {
+  return LOOPBACK_CLIENT_IPS.has(raw.trim().toLowerCase());
+}
+
 function isLocalLoopbackHttpRequest(request: Request): boolean {
-  if (
-    request.headers.has("CF-Connecting-IP") ||
-    request.headers.has("CF-Ray")
-  ) {
+  if (request.headers.has("CF-Ray")) {
+    return false;
+  }
+  const connectingIp = request.headers.get("CF-Connecting-IP");
+  if (connectingIp !== null && !isLoopbackClientIp(connectingIp)) {
     return false;
   }
   try {

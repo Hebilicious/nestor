@@ -589,6 +589,51 @@ testEffect(
       );
       assert.equal(remoteHttpUnconfigured.authenticated, false);
 
+      for (const localIp of ["127.0.0.1", "::1", "::ffff:127.0.0.1"]) {
+        const localProxied = yield* Effect.promise(
+          async () =>
+            await authorizeWorkerRequest(
+              new Request("http://localhost:1337/", {
+                headers: { "CF-Connecting-IP": localIp },
+                method: "GET",
+              }),
+              {}
+            )
+        );
+        assert.deepEqual(localProxied, {
+          authenticated: true,
+          method: "local-dev",
+          subject: "local-dev",
+        });
+      }
+
+      const remoteProxied = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("http://localhost:1337/", {
+              headers: { "CF-Connecting-IP": "203.0.113.7" },
+              method: "GET",
+            }),
+            {}
+          )
+      );
+      assert.equal(remoteProxied.authenticated, false);
+
+      const cfEdgeWithLoopbackIp = yield* Effect.promise(
+        async () =>
+          await authorizeWorkerRequest(
+            new Request("http://localhost:1337/", {
+              headers: {
+                "CF-Connecting-IP": "127.0.0.1",
+                "CF-Ray": "edge-ray-123",
+              },
+              method: "GET",
+            }),
+            {}
+          )
+      );
+      assert.equal(cfEdgeWithLoopbackIp.authenticated, false);
+
       const cfEdgeLoopback = yield* Effect.promise(
         async () =>
           await authorizeWorkerRequest(
