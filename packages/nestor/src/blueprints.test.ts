@@ -63,6 +63,7 @@ function makeSnapshot(
     isArchived: false,
     issues: [],
     latestRelease: "v1.0.0",
+    mergedPullRequests: [],
     openIssuesCount: 0,
     openPrsCount: 0,
     pullRequests: [],

@@ -208,6 +208,7 @@ testEffect(
           }),
         ],
         latestRelease: "v0.3.0",
+        mergedPullRequests: [],
         openIssuesCount: 4,
         openPrsCount: 0,
         pullRequests: [],

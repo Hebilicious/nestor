@@ -483,6 +483,7 @@ testEffect(
         body: "",
         changedFiles: 1,
         checksState: "SUCCESS" as const,
+        checkContexts: [],
         createdAt: "2026-12-08T00:00:00Z",
         deletions: 5,
         files: ["pnpm-lock.yaml"],

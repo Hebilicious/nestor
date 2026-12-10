@@ -257,7 +257,19 @@ testEffect(
                                 nodes: [
                                   {
                                     commit: {
-                                      statusCheckRollup: { state: "SUCCESS" },
+                                      statusCheckRollup: {
+                                        contexts: {
+                                          nodes: [
+                                            {
+                                              __typename: "CheckRun",
+                                              conclusion: "SUCCESS",
+                                              name: "vaporpress-docs-build",
+                                              status: "COMPLETED",
+                                            },
+                                          ],
+                                        },
+                                        state: "SUCCESS",
+                                      },
                                     },
                                   },
                                 ],
@@ -282,6 +294,18 @@ testEffect(
                             },
                           ],
                           totalCount: 1,
+                        },
+                        mergedPullRequests: {
+                          nodes: [
+                            {
+                              body: "Adds API field",
+                              files: { nodes: [{ path: "src/index.ts" }] },
+                              mergeCommit: { oid: "mergedsha99" },
+                              mergedAt: "2026-12-03T02:00:00Z",
+                              number: 41,
+                              title: "feat: add field",
+                            },
+                          ],
                         },
                         pyprojectToml: null,
                         readmeMd: { text: "# gommage" },
@@ -392,6 +416,23 @@ testEffect(
         );
         assert.equal(activeRepo.files.hasSkillsDir, true);
         assert.deepEqual(activeRepo.files.skillNames, ["release"]);
+        assert.deepEqual(activeRepo.pullRequests[0]?.checkContexts, [
+          {
+            conclusion: "SUCCESS",
+            name: "vaporpress-docs-build",
+            state: "COMPLETED",
+          },
+        ]);
+        assert.deepEqual(activeRepo.mergedPullRequests, [
+          {
+            body: "Adds API field",
+            files: ["src/index.ts"],
+            mergeCommitOid: "mergedsha99",
+            mergedAt: "2026-12-03T02:00:00Z",
+            number: 41,
+            title: "feat: add field",
+          },
+        ]);
         assert.equal(
           activeRepo.files.kazixConfigText,
           '{"release":{"mode":"deterministic"}}'

@@ -98,6 +98,7 @@ function makeSnapshot(overrides: {
     isArchived: overrides.isArchived ?? false,
     issues: [],
     latestRelease: null,
+    mergedPullRequests: [],
     openIssuesCount: 0,
     openPrsCount: 0,
     pullRequests: [],

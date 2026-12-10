@@ -59,6 +59,11 @@ import {
   NestorInvariantErrorSchema,
   NestorValidationErrorSchema,
 } from "./contracts.ts";
+import {
+  buildDocsCheckIdempotencyKey,
+  buildDocsSyncIdempotencyKey,
+  isDocsFilePath,
+} from "./docs-sync.ts";
 import { GitHubClient } from "./github.ts";
 import type {
   GitHubPullRequestSummary,
@@ -1088,6 +1093,166 @@ function enqueueTemplateSyncJobs(params: {
   });
 }
 
+function enqueueDocsSyncJobs(params: {
+  readonly docsRepo: string | null;
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly snapshot: GitHubRepoSnapshot;
+  readonly stats: SweepStats;
+  readonly tier: DerivedTier;
+}): Effect.Effect<
+  void,
+  NestorStorageError,
+  NestorStore | ClaimTokenGenerator | DecisionClassifier
+> {
+  return Effect.gen(function* () {
+    if (
+      params.dryRun ||
+      params.tier !== "active" ||
+      params.snapshot.mergedPullRequests.length === 0
+    ) {
+      return;
+    }
+
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+    const classifier = yield* DecisionClassifier;
+
+    for (const pr of params.snapshot.mergedPullRequests) {
+      if (pr.files.some(isDocsFilePath)) {
+        continue;
+      }
+      const checkKey = buildDocsCheckIdempotencyKey(
+        params.snapshot.repo,
+        pr.number,
+        pr.mergeCommitOid
+      );
+      const alreadyChecked = yield* store.withSyncTx(
+        (tx) => tx.getLedgerJobByKey(checkKey) !== null
+      );
+      if (alreadyChecked) {
+        continue;
+      }
+
+      const classificationResult = yield* classifier
+        .classifyDocsImpact({
+          changedFiles: pr.files,
+          commitMessage: pr.body,
+          mergedPrNumber: pr.number,
+          prTitle: pr.title,
+          repo: params.snapshot.repo,
+        })
+        .pipe(Effect.result);
+      if (Result.isFailure(classificationResult)) {
+        continue;
+      }
+
+      const classification = classificationResult.success;
+      const checkToken = yield* tokenGen.nextToken();
+      const syncToken = classification.docsImpact
+        ? yield* tokenGen.nextToken()
+        : null;
+
+      const enqueued = yield* store.withSyncTx((tx) => {
+        if (tx.getLedgerJobByKey(checkKey) === null) {
+          tx.upsertLedgerObservation({
+            attempts: 0,
+            claimToken: null,
+            claimedUntil: null,
+            classifierJson: {
+              docsCheck: {
+                affectedArea: classification.affectedArea,
+                confidence: classification.confidence,
+                docsImpact: classification.docsImpact,
+                mergeCommitOid: pr.mergeCommitOid,
+                mergedPrNumber: pr.number,
+              },
+            },
+            createdAt: params.nowIso,
+            digestSeenAt: params.nowIso,
+            headSha: `docs-check:${pr.mergeCommitOid}`,
+            id: `job-${checkToken}`,
+            idempotencyKey: checkKey,
+            implFamily: null,
+            implModel: null,
+            kind: "docs",
+            orchestrator: null,
+            orchestratorRef: null,
+            refNumber: pr.number,
+            repo: params.snapshot.repo,
+            reviewFamily: null,
+            reviewModel: null,
+            round: 1,
+            shadowDecision: null,
+            status: "done",
+            summary: `Evaluated merged PR #${String(pr.number)} docs impact (${String(classification.docsImpact)})`,
+            updatedAt: params.nowIso,
+          });
+        }
+
+        if (!classification.docsImpact || syncToken === null) {
+          return false;
+        }
+
+        const targetRepo = params.docsRepo ?? params.snapshot.repo;
+        const syncKey = buildDocsSyncIdempotencyKey(
+          targetRepo,
+          params.snapshot.repo,
+          pr.number,
+          pr.mergeCommitOid
+        );
+        if (tx.getLedgerJobByKey(syncKey) !== null) {
+          return false;
+        }
+
+        const areaSuffix =
+          classification.affectedArea === null
+            ? ""
+            : ` (${classification.affectedArea})`;
+        tx.enqueueLedgerJob({
+          attempts: 0,
+          claimToken: null,
+          claimedUntil: null,
+          classifierJson: {
+            docsSync: {
+              affectedArea: classification.affectedArea,
+              confidence: classification.confidence,
+              mergeCommitOid: pr.mergeCommitOid,
+              mergedPrNumber: pr.number,
+              sourceRepo: params.snapshot.repo,
+              targetRepo,
+            },
+          },
+          createdAt: params.nowIso,
+          digestSeenAt: null,
+          headSha: pr.mergeCommitOid,
+          id: `job-${syncToken}`,
+          idempotencyKey: syncKey,
+          implFamily: null,
+          implModel: null,
+          kind: "docs",
+          orchestrator: null,
+          orchestratorRef: null,
+          refNumber: pr.number,
+          repo: targetRepo,
+          reviewFamily: null,
+          reviewModel: null,
+          round: 1,
+          shadowDecision: null,
+          status: "queued",
+          summary: `Sync VaporPress docs for ${params.snapshot.repo}#${String(pr.number)}: ${pr.title}${areaSuffix}`,
+          updatedAt: params.nowIso,
+        });
+        return true;
+      });
+
+      if (enqueued) {
+        params.stats.jobsEnqueued += 1;
+      }
+    }
+  });
+}
+
 function enqueueRenovateBatchJob(params: {
   readonly dryRun: boolean;
   readonly items: readonly RenovateBatchItem[];
@@ -1517,6 +1682,11 @@ export function runMaintenanceSweep(
         stats,
       });
 
+      const effectiveTier =
+        policy === undefined
+          ? ("maintenance" as const)
+          : deriveEffectiveTier(policy.tier, remote.isArchived);
+
       yield* enqueueTemplateSyncJobs({
         blueprint: policy?.blueprint ?? null,
         dryRun,
@@ -1524,10 +1694,16 @@ export function runMaintenanceSweep(
         overrides: policy?.overrides ?? null,
         snapshot: remote,
         stats,
-        tier:
-          policy === undefined
-            ? "maintenance"
-            : deriveEffectiveTier(policy.tier, remote.isArchived),
+        tier: effectiveTier,
+      });
+
+      yield* enqueueDocsSyncJobs({
+        docsRepo: policy?.docsRepo ?? null,
+        dryRun,
+        nowIso,
+        snapshot: remote,
+        stats,
+        tier: effectiveTier,
       });
     }
 

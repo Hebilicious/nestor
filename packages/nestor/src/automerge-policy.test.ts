@@ -17,6 +17,7 @@ function makeKazixPullRequest(
     baseRefName: "main",
     body: "## Releases\n\n### core (core@0.2.0)",
     changedFiles: 3,
+    checkContexts: [],
     checksState: "SUCCESS",
     createdAt: "2026-12-09T00:00:00Z",
     deletions: 4,

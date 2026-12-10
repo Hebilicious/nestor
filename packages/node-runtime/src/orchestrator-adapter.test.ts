@@ -858,7 +858,7 @@ testEffect(
         true
       );
 
-      for (const templateKind of ["skills", "readme"] as const) {
+      for (const templateKind of ["skills", "readme", "docs"] as const) {
         const templateJob = makeClaimedJob({
           id: `job-${templateKind}-sync`,
           idempotencyKey: `Hebilicious/gommage:${templateKind}:main:sync`,
@@ -909,13 +909,20 @@ testEffect(
             templatePrompt.includes("<!-- nestor:agents-core:start -->"),
             true
           );
-        } else {
+        } else if (templateKind === "readme") {
           assert.equal(
             templatePrompt.includes("<!-- nestor:badges:start -->"),
             true
           );
           assert.equal(
             templatePrompt.includes("hand-written prose outside those markers"),
+            true
+          );
+        } else {
+          assert.equal(templatePrompt.includes("@vaporpress/acidcat"), true);
+          assert.equal(templatePrompt.includes("@vaporpress/cloudflare"), true);
+          assert.equal(
+            templatePrompt.includes("VaporPress documentation site build"),
             true
           );
         }
