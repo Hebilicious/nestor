@@ -1,10 +1,15 @@
 import type { AcidCatServices } from "@nestor/acidcat";
 import {
+  AUTH_LOGIN_PATH,
+  AUTH_LOGOUT_PATH,
   MCP_HTTP_PATH,
   WORKER_MCP_IDENTITY,
   authorizeWorkerRequest,
+  browserUnauthorizedResponse,
   edgeMcpResponse,
   edgeRpcResponse,
+  handleAuthLoginRequest,
+  handleAuthLogoutRequest,
 } from "@nestor/edge-runtime";
 import type {
   AuthOptions,
@@ -35,6 +40,7 @@ export interface RouteWorkerRequestOptions {
 export type WorkerRouteDecision =
   | { readonly action: "assets" }
   | { readonly action: "do" }
+  | { readonly action: "response"; readonly response: Response }
   | { readonly action: "unauthorized"; readonly response: Response };
 
 function buildEndpointOptions(
@@ -47,6 +53,15 @@ function buildEndpointOptions(
   return { origin, services };
 }
 
+function isApiEndpointPath(pathname: string): boolean {
+  return (
+    pathname === NESTOR_RPC_PATH ||
+    pathname.startsWith(`${NESTOR_RPC_PATH}/`) ||
+    pathname === MCP_HTTP_PATH ||
+    pathname.startsWith(`${MCP_HTTP_PATH}/`)
+  );
+}
+
 /**
  * Authorize an edge Worker request before choosing static assets vs. Durable Object endpoints.
  * Keeps `OPTIONS /mcp` open for CORS preflight without bypassing auth on `GET`/`POST`.
@@ -57,12 +72,31 @@ export async function resolveWorkerRoute(
   authOptions?: AuthOptions
 ): Promise<WorkerRouteDecision> {
   const { pathname } = new URL(request.url);
+  if (pathname === AUTH_LOGIN_PATH) {
+    return {
+      action: "response",
+      response: await handleAuthLoginRequest(request, auth),
+    };
+  }
+  if (pathname === AUTH_LOGOUT_PATH) {
+    return {
+      action: "response",
+      response: handleAuthLogoutRequest(request),
+    };
+  }
   if (pathname === MCP_HTTP_PATH && request.method === "OPTIONS") {
     return { action: "do" };
   }
   const authOutcome = await authorizeWorkerRequest(request, auth, authOptions);
   if (!authOutcome.authenticated) {
-    return { action: "unauthorized", response: authOutcome.response };
+    const isBrowserPageRequest =
+      request.method === "GET" && !isApiEndpointPath(pathname);
+    return {
+      action: "unauthorized",
+      response: isBrowserPageRequest
+        ? browserUnauthorizedResponse(request, auth)
+        : authOutcome.response,
+    };
   }
   if (pathname === NESTOR_RPC_PATH || pathname === MCP_HTTP_PATH) {
     return { action: "do" };
@@ -80,7 +114,7 @@ export async function routeWorkerRequest(
     options.auth ?? {},
     options.authOptions
   );
-  if (decision.action === "unauthorized") {
+  if (decision.action === "unauthorized" || decision.action === "response") {
     return decision.response;
   }
   if (decision.action === "do") {
