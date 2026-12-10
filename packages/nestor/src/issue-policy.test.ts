@@ -22,7 +22,7 @@ import {
   isTrustedOwnerIssueAuthor,
   parseIssueTrustMetadata,
 } from "./issue-policy.ts";
-import { unconfiguredNpmDownloadsLayer } from "./metrics.ts";
+import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
 import {
   approveExternalIssueJob,
   claimNextJob,
@@ -219,7 +219,10 @@ testEffect(
           addIssueComment: () => Effect.die("unexpected comment"),
           addLabels: () => Effect.die("unexpected label"),
           enablePullRequestAutoMerge: () => Effect.die("unexpected automerge"),
+          fetchRepoReleases: () =>
+            Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
           fetchRepoSnapshots: () => Effect.succeed([snapshot]),
+          fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
         })
       );
 
@@ -260,7 +263,7 @@ testEffect(
         classifierLayer,
         unconfiguredPackageVersionCheckerLayer,
         emptyWorkspaceFileFetcherLayer,
-        unconfiguredNpmDownloadsLayer
+        unconfiguredRegistryMetricsLayer
       );
       const cpLayer = nestorControlPlaneLayer.pipe(Layer.provide(deps));
 

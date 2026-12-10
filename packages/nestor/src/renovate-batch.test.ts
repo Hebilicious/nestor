@@ -7,7 +7,7 @@ import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import type { GitHubPullRequestSummary, GitHubRepoSnapshot } from "./github.ts";
 import { GitHubClient } from "./github.ts";
-import { unconfiguredNpmDownloadsLayer } from "./metrics.ts";
+import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
 import {
   claimNextJob,
   deterministicTokenGeneratorLayer,
@@ -107,10 +107,13 @@ function makeSweepLayer(db: DatabaseSync, snapshotRef: MutableSnapshotRef) {
           number: 1,
           pullRequestId: input.pullRequestId,
         }),
+      fetchRepoReleases: () =>
+        Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
       fetchRepoSnapshots: (repos) =>
         Effect.sync(() =>
           repos.includes(snapshotRef.current.repo) ? [snapshotRef.current] : []
         ),
+      fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
     })
   );
   const classifierLayer = Layer.succeed(
@@ -157,7 +160,7 @@ function makeSweepLayer(db: DatabaseSync, snapshotRef: MutableSnapshotRef) {
     classifierLayer,
     unconfiguredPackageVersionCheckerLayer,
     emptyWorkspaceFileFetcherLayer,
-    unconfiguredNpmDownloadsLayer
+    unconfiguredRegistryMetricsLayer
   );
 }
 

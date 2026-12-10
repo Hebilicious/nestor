@@ -2059,6 +2059,29 @@
             "minimum": -9007199254740991,
             "type": "integer"
           },
+          "partialFailures": {
+            "items": {
+              "additionalProperties": true,
+              "properties": {
+                "collector": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "repo": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "collector",
+                "message",
+                "repo"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "snapshotDate": {
             "type": "string"
           }

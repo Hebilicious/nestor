@@ -12,8 +12,8 @@ import { clefClassifierLayer } from "@nestor/acidcat/nestor-classifier";
 import {
   emptyWorkspaceFileFetcherLayer,
   nestorControlPlaneLayer,
-  npmDownloadsHttpLayer,
   npmPackageVersionCheckerLayer,
+  registryMetricsHttpLayer,
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,
 } from "@nestor/acidcat/nestor-control-plane";
@@ -191,7 +191,7 @@ export const NestorDOLive = NestorDO.make(
       const packageVersionChecker = npmPackageVersionCheckerLayer.pipe(
         Layer.provide(FetchHttpClient.layer)
       );
-      const npmDownloads = npmDownloadsHttpLayer.pipe(
+      const registryMetrics = registryMetricsHttpLayer.pipe(
         Layer.provide(FetchHttpClient.layer)
       );
 
@@ -203,7 +203,7 @@ export const NestorDOLive = NestorDO.make(
         classifierLayer,
         packageVersionChecker,
         workspaceFetcher,
-        npmDownloads
+        registryMetrics
       );
       const services: AcidCatServices = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)

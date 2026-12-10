@@ -21,6 +21,7 @@
     "./issue-policy": "./src/issue-policy.ts",
     "./metrics": "./src/metrics.ts",
     "./queue": "./src/queue.ts",
+    "./registry-metrics": "./src/registry-metrics.ts",
     "./release-verify": "./src/release-verify.ts",
     "./renovate-batch": "./src/renovate-batch.ts",
     "./runtime": "./src/runtime.ts",

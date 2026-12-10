@@ -272,8 +272,18 @@ export const MetricsCollectInputSchema = Schema.Struct({
 });
 export type MetricsCollectInput = typeof MetricsCollectInputSchema.Type;
 
+export const PartialCollectorFailureSchema = Schema.Struct({
+  collector: Schema.String,
+  message: Schema.String,
+  repo: Schema.String,
+});
+export type PartialCollectorFailure = typeof PartialCollectorFailureSchema.Type;
+
 export const MetricsCollectOutputSchema = Schema.Struct({
   collectedRepos: Schema.Int,
+  partialFailures: Schema.optionalKey(
+    Schema.Array(PartialCollectorFailureSchema)
+  ),
   snapshotDate: Schema.String,
 });
 export type MetricsCollectOutput = typeof MetricsCollectOutputSchema.Type;
