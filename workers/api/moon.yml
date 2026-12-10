@@ -50,6 +50,8 @@ tasks:
       - target: "web:build"
         cacheStrategy: "outputs"
     preset: "server"
+    options:
+      envOverride: true
 
   login:
     description: "Refresh Alchemy Cloudflare OAuth credentials for the default profile."
