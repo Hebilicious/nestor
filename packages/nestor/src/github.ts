@@ -111,6 +111,7 @@ export interface GitHubPullRequestSummary {
 export interface GitHubRepoFilesSummary {
   readonly agentsMdText: string | null;
   readonly cargoTomlText: string | null;
+  readonly ciWorkflowText: string | null;
   readonly hasSkillsDir: boolean;
   readonly jsrJsonText: string | null;
   readonly kazixConfigText: string | null;
@@ -367,6 +368,8 @@ const RawPullRequestSchema = Schema.Struct({
 const RawRepositorySchema = Schema.Struct({
   agentsMd: Schema.NullOr(BlobObjectSchema),
   cargoToml: Schema.NullOr(BlobObjectSchema),
+  ciYaml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
+  ciYml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String })),
   isArchived: Schema.Boolean,
   issues: Schema.Struct({
@@ -546,6 +549,8 @@ const REPO_SNAPSHOT_FRAGMENT = `
     releaseYml: object(expression: "HEAD:.github/workflows/release.yml") { ... on Blob { text } }
     releaseYaml: object(expression: "HEAD:.github/workflows/release.yaml") { ... on Blob { text } }
     releasePleaseYml: object(expression: "HEAD:.github/workflows/release-please.yml") { ... on Blob { text } }
+    ciYml: object(expression: "HEAD:.github/workflows/ci.yml") { ... on Blob { text } }
+    ciYaml: object(expression: "HEAD:.github/workflows/ci.yaml") { ... on Blob { text } }
     readmeMd: object(expression: "HEAD:README.md") { ... on Blob { text } }
     agentsMd: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
     skillsDir: object(expression: "HEAD:.agents/skills") { ... on Tree { entries { name } } }
@@ -685,6 +690,18 @@ function pickPreferredRenovateConfig(
   );
 }
 
+function firstBlobText(
+  candidates: readonly (typeof BlobObjectSchema.Type | null | undefined)[]
+): string | null {
+  for (const blob of candidates) {
+    const text = blobText(blob ?? null);
+    if (text !== null) {
+      return text;
+    }
+  }
+  return null;
+}
+
 function extractFilesSummary(
   raw: typeof RawRepositorySchema.Type
 ): GitHubRepoFilesSummary {
@@ -698,6 +715,7 @@ function extractFilesSummary(
   return {
     agentsMdText: blobText(raw.agentsMd),
     cargoTomlText: blobText(raw.cargoToml),
+    ciWorkflowText: firstBlobText([raw.ciYml, raw.ciYaml]),
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,
     jsrJsonText: blobText(raw.jsrJson),
     kazixConfigText:
@@ -705,18 +723,17 @@ function extractFilesSummary(
       nonEmptyBlobText(raw.kazixJson ?? null),
     kazixPklText: nonEmptyBlobText(raw.kazixPkl ?? null),
     moonWorkspaceText: blobText(raw.moonYml),
-    oxfmtConfigText:
-      blobText(raw.oxfmtConfig ?? null) ?? blobText(raw.oxfmtrcJson ?? null),
-    oxlintConfigText:
-      blobText(raw.oxlintConfig ?? null) ?? blobText(raw.oxlintrcJson ?? null),
+    oxfmtConfigText: firstBlobText([raw.oxfmtConfig, raw.oxfmtrcJson]),
+    oxlintConfigText: firstBlobText([raw.oxlintConfig, raw.oxlintrcJson]),
     packageJsonText: blobText(raw.packageJson),
     pnpmWorkspaceText: blobText(raw.pnpmWorkspace),
     pyprojectText: blobText(raw.pyprojectToml),
     readmeText: blobText(raw.readmeMd),
-    releaseWorkflowText:
-      blobText(raw.releaseYml) ??
-      blobText(raw.releaseYaml ?? null) ??
-      blobText(raw.releasePleaseYml ?? null),
+    releaseWorkflowText: firstBlobText([
+      raw.releaseYml,
+      raw.releaseYaml,
+      raw.releasePleaseYml,
+    ]),
     renovateConfigText,
   };
 }

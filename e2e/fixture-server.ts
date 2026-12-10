@@ -45,6 +45,7 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
         hebRelease: true,
         readme: true,
         renovate: true,
+        shaPinnedActions: true,
         skills: true,
       },
       defaultBranch: "main",
@@ -120,10 +121,11 @@ const SEED_INVENTORY: readonly RepoInventoryEntry[] = [
     repo: "Hebilicious/vue-query-nuxt",
     snapshot: {
       compliance: {
-        blueprintDrift: false,
+        blueprintDrift: true,
         hebRelease: true,
         readme: true,
         renovate: true,
+        shaPinnedActions: false,
         skills: false,
       },
       defaultBranch: "main",

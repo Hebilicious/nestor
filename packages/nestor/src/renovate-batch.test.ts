@@ -60,6 +60,8 @@ function makeSnapshot(
     files: {
       agentsMdText: "# AGENTS",
       cargoTomlText: null,
+      ciWorkflowText:
+        "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
       hasSkillsDir: true,
       jsrJsonText: null,
       kazixConfigText: null,

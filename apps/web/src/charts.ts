@@ -249,6 +249,55 @@ export function mergePortfolioRows(
     .toSorted((left, right) => left.repo.localeCompare(right.repo));
 }
 
+export interface ComplianceBadge {
+  readonly id: string;
+  readonly label: string;
+  readonly status: "alarm" | "muted" | "ok" | "warn";
+}
+
+export function complianceBadges(
+  compliance: ComplianceFlags | null
+): readonly ComplianceBadge[] {
+  if (compliance === null) {
+    return [{ id: "unsynced", label: "Not synced", status: "muted" }];
+  }
+  const badges: ComplianceBadge[] = [
+    compliance.blueprintDrift
+      ? { id: "drift", label: "Drift", status: "alarm" }
+      : { id: "drift", label: "Compliant", status: "ok" },
+    {
+      id: "renovate",
+      label: "Renovate",
+      status: compliance.renovate ? "ok" : "warn",
+    },
+    {
+      id: "release",
+      label: "Release",
+      status: compliance.hebRelease ? "ok" : "warn",
+    },
+  ];
+  if (compliance.shaPinnedActions !== undefined) {
+    badges.push({
+      id: "sha-pins",
+      label: "SHA Pins",
+      status: compliance.shaPinnedActions ? "ok" : "warn",
+    });
+  }
+  badges.push(
+    {
+      id: "skills",
+      label: "Skills",
+      status: compliance.skills ? "ok" : "muted",
+    },
+    {
+      id: "readme",
+      label: "README",
+      status: compliance.readme ? "ok" : "muted",
+    }
+  );
+  return badges;
+}
+
 export function formatCompliance(compliance: ComplianceFlags | null): string {
   if (compliance === null) {
     return "Not synced";
@@ -259,6 +308,12 @@ export function formatCompliance(compliance: ComplianceFlags | null): string {
   }
   if (compliance.hebRelease) {
     labels.push("Release");
+  }
+  if (compliance.shaPinnedActions === true) {
+    labels.push("SHA Pins");
+  }
+  if (compliance.blueprintDrift) {
+    labels.push("Drift");
   }
   return labels.length === 0 ? "Missing checks" : labels.join(" · ");
 }

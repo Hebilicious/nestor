@@ -75,6 +75,17 @@ test("Portfolio lists multi-package rollups and filters by every tier including 
   await expect(gommageRow).toContainText("2 pkgs");
   await expect(gommageRow).toContainText("@gommage/core@0.1.0");
   await expect(gommageRow).toContainText("@gommage/cli@0.1.0");
+  await expect(
+    gommageRow.locator('[data-compliance-badge="drift"]')
+  ).toHaveText("Compliant");
+  await expect(
+    gommageRow.locator('[data-compliance-badge="sha-pins"]')
+  ).toHaveText("SHA Pins");
+  await expect(
+    page
+      .locator('[data-repo-row="Hebilicious/vue-query-nuxt"]')
+      .locator('[data-compliance-badge="drift"]')
+  ).toHaveText("Drift");
 
   await expect(page.locator("[data-repo-row]")).toHaveCount(5);
 

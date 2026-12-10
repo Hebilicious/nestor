@@ -3,13 +3,13 @@ import { computed } from "vue";
 
 import {
   TIER_FILTERS,
-  formatCompliance,
+  complianceBadges,
   formatNumber,
   formatPackageList,
   githubRepoUrl,
   sanitizeUrl,
 } from "./charts.ts";
-import type { PortfolioRow, TierFilter } from "./charts.ts";
+import type { ComplianceBadge, PortfolioRow, TierFilter } from "./charts.ts";
 
 const { error, loading, rows, selectedTier } = defineProps<{
   error: string | null;
@@ -32,6 +32,23 @@ function tierCount(tier: TierFilter): number {
   return tier === "all"
     ? rows.length
     : rows.filter((row) => row.effectiveTier === tier).length;
+}
+
+function badgeClass(status: ComplianceBadge["status"]): string {
+  switch (status) {
+    case "ok": {
+      return "badge-prime";
+    }
+    case "warn": {
+      return "badge-factor";
+    }
+    case "alarm": {
+      return "badge-alarm";
+    }
+    default: {
+      return "";
+    }
+  }
 }
 </script>
 
@@ -120,7 +137,20 @@ function tierCount(tier: TierFilter): number {
               {{ formatNumber(row.openIssues) }} /
               {{ formatNumber(row.openPrs) }}
             </td>
-            <td class="muted">{{ formatCompliance(row.compliance) }}</td>
+            <td>
+              <div class="badge-row">
+                <span
+                  v-for="badge in complianceBadges(row.compliance)"
+                  :key="badge.id"
+                  class="badge"
+                  :class="badgeClass(badge.status)"
+                  :data-compliance-badge="badge.id"
+                  :data-compliance-status="badge.status"
+                >
+                  {{ badge.label }}
+                </span>
+              </div>
+            </td>
           </tr>
         </tbody>
       </table>

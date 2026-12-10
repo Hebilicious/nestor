@@ -10,6 +10,7 @@ import {
   getBlueprintProfile,
   hasCompliantReleaseSetup,
   hasKazixReleaseSetup,
+  hasShaPinnedWorkflowActions,
   listBlueprintProfiles,
 } from "./blueprints.ts";
 import { GitHubClient } from "./github.ts";
@@ -28,6 +29,8 @@ function makeFilesSummary(
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
+    ciWorkflowText:
+      "- uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
     hasSkillsDir: true,
     jsrJsonText: null,
     kazixConfigText: null,
@@ -42,7 +45,8 @@ function makeFilesSummary(
     pnpmWorkspaceText: "packages:\n  - 'modules/*'\n",
     pyprojectText: null,
     readmeText: "# nuxt-module-template",
-    releaseWorkflowText: "uses: actions/create-github-app-token@v3",
+    releaseWorkflowText:
+      "uses: actions/create-github-app-token@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
     renovateConfigText: '{"extends":["github>Hebilicious/renovate-config"]}',
     ...overrides,
   };
@@ -141,6 +145,7 @@ testEffect(
 
       const legacyVueQuery = makeFilesSummary({
         agentsMdText: null,
+        ciWorkflowText: "- uses: actions/checkout@v4",
         hasSkillsDir: false,
         moonWorkspaceText: null,
         oxfmtConfigText: null,
@@ -158,12 +163,14 @@ testEffect(
         "oxfmt_config",
         "renovate_preset",
         "heb_release_workflow",
+        "sha_pinned_actions",
         "skills_and_agents",
       ]);
 
       const legacyFlags = deriveComplianceFlags(legacyVueQuery, "nuxt-module");
       assert.equal(legacyFlags.blueprintDrift, true);
       assert.equal(legacyFlags.hebRelease, false);
+      assert.equal(legacyFlags.shaPinnedActions, false);
 
       const noBlueprintDrift = evaluateBlueprintDrift(null, legacyVueQuery);
       assert.equal(noBlueprintDrift.hasDrift, false);
@@ -292,7 +299,7 @@ testEffect(
 
       const kazixActionWorkflow = makeFilesSummary({
         releaseWorkflowText:
-          "- uses: Hebilicious/kazix@v1\n  with:\n    oidc-url: https://kazix-app.example.workers.dev",
+          "- uses: Hebilicious/kazix@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2\n  with:\n    oidc-url: https://kazix-app.example.workers.dev",
       });
       assert.equal(hasKazixReleaseSetup(kazixActionWorkflow), true);
       assert.equal(hasCompliantReleaseSetup(kazixActionWorkflow), true);
@@ -301,7 +308,7 @@ testEffect(
         kazixConfigText: null,
         kazixPklText: null,
         releaseWorkflowText: [
-          "- uses: Hebilicious/kazix@v1",
+          "- uses: Hebilicious/kazix@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
           "  env:",
           "    GH_TOKEN: $",
           "{{ secrets.GITHUB_TOKEN }}",
@@ -319,8 +326,160 @@ testEffect(
       const legacyHebRelease = makeFilesSummary({
         kazixConfigText: null,
         kazixPklText: null,
-        releaseWorkflowText: "uses: actions/create-github-app-token@v3",
+        releaseWorkflowText:
+          "uses: actions/create-github-app-token@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
       });
       assert.equal(hasCompliantReleaseSetup(legacyHebRelease), true);
+    })
+);
+
+testEffect(
+  "evaluates sha_pinned_actions across CI/release workflows, honors skipChecks/skipCompliance overrides, and persists audit results to repo_snapshots.compliance_json",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const unpinnedFiles = makeFilesSummary({
+          ciWorkflowText: [
+            "steps:",
+            "  - uses: ./local-action",
+            "  - uses: docker://alpine:3.20",
+            "  - uses: actions/checkout@v4",
+          ].join("\n"),
+          oxfmtConfigText: null,
+        });
+        assert.equal(hasShaPinnedWorkflowActions(unpinnedFiles), false);
+        const unpinnedDrift = evaluateBlueprintDrift(
+          "heb-stack",
+          unpinnedFiles
+        );
+        assert.equal(unpinnedDrift.hasDrift, true);
+        assert.deepEqual(unpinnedDrift.missingChecks, [
+          "oxfmt_config",
+          "sha_pinned_actions",
+        ]);
+
+        const partialOverride = evaluateBlueprintDrift(
+          "heb-stack",
+          unpinnedFiles,
+          { skipChecks: ["sha_pinned_actions"] }
+        );
+        assert.equal(partialOverride.hasDrift, true);
+        assert.deepEqual(partialOverride.missingChecks, ["oxfmt_config"]);
+        assert.deepEqual(partialOverride.skippedChecks, ["sha_pinned_actions"]);
+
+        const fullOverride = evaluateBlueprintDrift(
+          "heb-stack",
+          unpinnedFiles,
+          {
+            skipCompliance: true,
+          }
+        );
+        assert.equal(fullOverride.hasDrift, false);
+        assert.deepEqual(fullOverride.missingChecks, []);
+        assert.equal(fullOverride.skippedChecks.length, 8);
+
+        const driftedSnapshot = makeSnapshot(
+          "Hebilicious/custom-ts",
+          unpinnedFiles
+        );
+        const githubLayer = Layer.succeed(
+          GitHubClient,
+          GitHubClient.of({
+            addIssueComment: () => Effect.die("unused"),
+            addLabels: () => Effect.die("unused"),
+            enablePullRequestAutoMerge: () => Effect.die("unused"),
+            fetchRepoReleases: () =>
+              Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
+            fetchRepoSnapshots: () => Effect.succeed([driftedSnapshot]),
+            fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
+          })
+        );
+        const layer = Layer.mergeAll(nodeSqliteStoreLayer(db), githubLayer);
+
+        yield* Effect.gen(function* () {
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: {},
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+          yield* syncRepoInventory({});
+
+          const beforeOverride = yield* auditCompliance({
+            onlyNonCompliant: true,
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.equal(beforeOverride.items.length, 1);
+          assert.deepEqual(beforeOverride.items[0]?.missingChecks, [
+            "oxfmt_config",
+            "sha_pinned_actions",
+          ]);
+          assert.equal(
+            beforeOverride.items[0]?.compliance.shaPinnedActions,
+            false
+          );
+
+          // Enable skipChecks override via policySet, then re-run compliance.audit and confirm repo_snapshots persists updated compliance_json.
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: { skipChecks: ["oxfmt_config", "sha_pinned_actions"] },
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+
+          const afterOverride = yield* auditCompliance({
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.equal(afterOverride.items.length, 1);
+          assert.equal(
+            afterOverride.items[0]?.compliance.blueprintDrift,
+            false
+          );
+          assert.deepEqual(afterOverride.items[0]?.missingChecks, []);
+          assert.deepEqual(afterOverride.items[0]?.skippedChecks, [
+            "oxfmt_config",
+            "sha_pinned_actions",
+          ]);
+
+          const onlyNonCompliant = yield* auditCompliance({
+            onlyNonCompliant: true,
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.equal(onlyNonCompliant.items.length, 0);
+
+          // Regression check: enabling skipCompliance then disabling it again does not fabricate drift on satisfied checks.
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: { skipCompliance: true },
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+          const skippedAll = yield* auditCompliance({
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.equal(skippedAll.items[0]?.compliance.blueprintDrift, false);
+          assert.equal(skippedAll.items[0]?.skippedChecks?.length, 6);
+
+          yield* setRepoPolicy({
+            blueprint: "ts-lib",
+            enabled: true,
+            overrides: {},
+            repo: "Hebilicious/custom-ts",
+            tier: "active",
+          });
+          const reEnabled = yield* auditCompliance({
+            repo: "Hebilicious/custom-ts",
+          });
+          assert.deepEqual(reEnabled.items[0]?.missingChecks, [
+            "sha_pinned_actions",
+          ]);
+        }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
     })
 );

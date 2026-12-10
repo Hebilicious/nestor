@@ -54,6 +54,7 @@ function emptyRepoFiles() {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
+    ciWorkflowText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
     kazixConfigText: null,

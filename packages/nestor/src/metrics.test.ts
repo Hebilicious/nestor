@@ -32,6 +32,7 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
   return {
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
+    ciWorkflowText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
     kazixConfigText: null,

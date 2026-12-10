@@ -1,16 +1,14 @@
-import { BlueprintKindSchema } from "./contracts.ts";
-import type { BlueprintKind } from "./contracts.ts";
+import { Option, Schema } from "effect";
+
+import { BlueprintCheckIdSchema, BlueprintKindSchema } from "./contracts.ts";
+import type {
+  BlueprintCheckId,
+  BlueprintKind,
+  ComplianceFlags,
+} from "./contracts.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
-export type BlueprintCheckId =
-  | "cargo_toml"
-  | "heb_release_workflow"
-  | "moon_workspace"
-  | "oxfmt_config"
-  | "oxlint_config"
-  | "pnpm_workspace"
-  | "renovate_preset"
-  | "skills_and_agents";
+export type { BlueprintCheckId } from "./contracts.ts";
 
 export interface BlueprintProfileDefinition {
   readonly blueprint: BlueprintKind;
@@ -23,10 +21,28 @@ export interface BlueprintDriftReport {
   readonly blueprint: BlueprintKind | null;
   readonly hasDrift: boolean;
   readonly missingChecks: readonly BlueprintCheckId[];
+  readonly skippedChecks: readonly BlueprintCheckId[];
   readonly templateRepo: string | null;
 }
 
+export interface PolicyComplianceOverrides {
+  readonly skipChecks: readonly BlueprintCheckId[];
+  readonly skipCompliance: boolean;
+}
+
+const PolicyComplianceOverridesSchema = Schema.Struct({
+  skipChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
+  skipCompliance: Schema.optionalKey(Schema.Boolean),
+});
+
+// BOUNDARY: Decode repo_policies.overrides_json compliance exemptions with Effect Schema.
+const decodeComplianceOverrides = Schema.decodeUnknownOption(
+  PolicyComplianceOverridesSchema
+);
+
 const RENOVATE_PRESET_MARKER = "Hebilicious/renovate-config";
+const USES_LINE_PATTERN = /^\s*(?:-\s*)?uses:\s*['"]?(?<target>[^\s'"#]+)/gmu;
+const SHA_PIN_PATTERN = /@[0-9a-f]{40}$/iu;
 
 export const BLUEPRINT_PROFILES: Readonly<
   Record<BlueprintKind, BlueprintProfileDefinition>
@@ -42,6 +58,7 @@ export const BLUEPRINT_PROFILES: Readonly<
       "oxfmt_config",
       "renovate_preset",
       "heb_release_workflow",
+      "sha_pinned_actions",
       "skills_and_agents",
     ],
     templateRepo: "Hebilicious/heb-stack",
@@ -57,6 +74,7 @@ export const BLUEPRINT_PROFILES: Readonly<
       "oxfmt_config",
       "renovate_preset",
       "heb_release_workflow",
+      "sha_pinned_actions",
       "skills_and_agents",
     ],
     templateRepo: "Hebilicious/nuxt-module-template",
@@ -69,6 +87,7 @@ export const BLUEPRINT_PROFILES: Readonly<
       "cargo_toml",
       "renovate_preset",
       "heb_release_workflow",
+      "sha_pinned_actions",
       "skills_and_agents",
     ],
     templateRepo: null,
@@ -82,11 +101,29 @@ export const BLUEPRINT_PROFILES: Readonly<
       "oxfmt_config",
       "renovate_preset",
       "heb_release_workflow",
+      "sha_pinned_actions",
       "skills_and_agents",
     ],
     templateRepo: null,
   },
 };
+
+/** Decode per-repo compliance override flags (`skipCompliance`, `skipChecks`). */
+export function parsePolicyComplianceOverrides(
+  overrides: Schema.JsonObject | null | undefined
+): PolicyComplianceOverrides {
+  if (overrides === null || overrides === undefined) {
+    return { skipChecks: [], skipCompliance: false };
+  }
+  const parsed = decodeComplianceOverrides(overrides);
+  if (Option.isNone(parsed)) {
+    return { skipChecks: [], skipCompliance: false };
+  }
+  return {
+    skipChecks: parsed.value.skipChecks ?? [],
+    skipCompliance: parsed.value.skipCompliance === true,
+  };
+}
 
 export function hasHebReleaseWorkflow(files: GitHubRepoFilesSummary): boolean {
   return (
@@ -125,6 +162,33 @@ export function hasRenovatePreset(files: GitHubRepoFilesSummary): boolean {
   );
 }
 
+/** Verify all external `uses:` references in CI/release workflows pin 40-hex commit SHAs. */
+export function hasShaPinnedWorkflowActions(
+  files: GitHubRepoFilesSummary
+): boolean {
+  const workflowTexts = [files.ciWorkflowText, files.releaseWorkflowText];
+  for (const text of workflowTexts) {
+    if (text === null) {
+      continue;
+    }
+    const matches = text.matchAll(USES_LINE_PATTERN);
+    for (const match of matches) {
+      const target = match.groups?.target;
+      if (
+        target === undefined ||
+        target.startsWith("./") ||
+        target.startsWith("docker://")
+      ) {
+        continue;
+      }
+      if (!SHA_PIN_PATTERN.test(target)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 function satisfiesBlueprintCheck(
   check: BlueprintCheckId,
   files: GitHubRepoFilesSummary
@@ -151,6 +215,9 @@ function satisfiesBlueprintCheck(
     case "renovate_preset": {
       return hasRenovatePreset(files);
     }
+    case "sha_pinned_actions": {
+      return hasShaPinnedWorkflowActions(files);
+    }
     case "skills_and_agents": {
       return files.hasSkillsDir && files.agentsMdText !== null;
     }
@@ -176,7 +243,8 @@ export function listBlueprintProfiles(): readonly BlueprintProfileDefinition[] {
 
 export function evaluateBlueprintDrift(
   blueprint: BlueprintKind | null,
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  overrides: Schema.JsonObject | null = null
 ): BlueprintDriftReport {
   const profile = getBlueprintProfile(blueprint);
   if (profile === null) {
@@ -184,17 +252,117 @@ export function evaluateBlueprintDrift(
       blueprint: null,
       hasDrift: false,
       missingChecks: [],
+      skippedChecks: [],
       templateRepo: null,
     };
   }
 
-  const missingChecks = profile.requiredChecks.filter(
-    (check) => !satisfiesBlueprintCheck(check, files)
-  );
+  const parsedOverrides = parsePolicyComplianceOverrides(overrides);
+  if (parsedOverrides.skipCompliance) {
+    return {
+      blueprint: profile.blueprint,
+      hasDrift: false,
+      missingChecks: [],
+      skippedChecks: [...profile.requiredChecks],
+      templateRepo: profile.templateRepo,
+    };
+  }
+
+  const skipSet = new Set(parsedOverrides.skipChecks);
+  const missingChecks: BlueprintCheckId[] = [];
+  const skippedChecks: BlueprintCheckId[] = [];
+
+  for (const check of profile.requiredChecks) {
+    if (skipSet.has(check)) {
+      skippedChecks.push(check);
+      continue;
+    }
+    if (!satisfiesBlueprintCheck(check, files)) {
+      missingChecks.push(check);
+    }
+  }
+
   return {
     blueprint: profile.blueprint,
     hasDrift: missingChecks.length > 0,
     missingChecks,
+    skippedChecks,
     templateRepo: profile.templateRepo,
+  };
+}
+
+/**
+ * Re-apply current `repo_policies.overrides_json` exemptions to stored
+ * `ComplianceFlags` so `compliance.audit` persists updated drift after policy edits.
+ */
+export function applyStoredComplianceOverrides(
+  compliance: ComplianceFlags,
+  blueprint: BlueprintKind | null,
+  overrides: Schema.JsonObject | null
+): ComplianceFlags {
+  const profile = getBlueprintProfile(blueprint);
+  const parsed = parsePolicyComplianceOverrides(overrides);
+  const shaPinnedActions = compliance.shaPinnedActions ?? true;
+
+  if (profile === null) {
+    return {
+      blueprintDrift: false,
+      hebRelease: compliance.hebRelease,
+      missingChecks: [],
+      readme: compliance.readme,
+      renovate: compliance.renovate,
+      shaPinnedActions,
+      skills: compliance.skills,
+      skippedChecks: [],
+    };
+  }
+
+  if (parsed.skipCompliance) {
+    return {
+      blueprintDrift: false,
+      hebRelease: compliance.hebRelease,
+      missingChecks: [],
+      readme: compliance.readme,
+      renovate: compliance.renovate,
+      shaPinnedActions,
+      skills: compliance.skills,
+      skippedChecks: [...profile.requiredChecks],
+    };
+  }
+
+  const skipSet = new Set(parsed.skipChecks);
+  const previouslyFlagged = new Set<BlueprintCheckId>(compliance.missingChecks);
+  if (!compliance.renovate) {
+    previouslyFlagged.add("renovate_preset");
+  }
+  if (!compliance.hebRelease) {
+    previouslyFlagged.add("heb_release_workflow");
+  }
+  if (!compliance.skills) {
+    previouslyFlagged.add("skills_and_agents");
+  }
+  if (!shaPinnedActions) {
+    previouslyFlagged.add("sha_pinned_actions");
+  }
+
+  const missingChecks: BlueprintCheckId[] = [];
+  const skippedChecks: BlueprintCheckId[] = [];
+  for (const check of profile.requiredChecks) {
+    if (skipSet.has(check)) {
+      skippedChecks.push(check);
+    } else if (previouslyFlagged.has(check)) {
+      missingChecks.push(check);
+    }
+  }
+
+  return {
+    blueprintDrift: missingChecks.length > 0,
+    hebRelease: compliance.hebRelease,
+    missingChecks,
+    readme: compliance.readme,
+    renovate: compliance.renovate,
+    shaPinnedActions,
+    skills: compliance.skills,
+    skippedChecks,
   };
 }
