@@ -13,7 +13,7 @@ import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import {
   evaluateBlueprintDrift,
   getBlueprintProfile,
-  hasHebReleaseWorkflow,
+  hasCompliantReleaseSetup,
 } from "./blueprints.ts";
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
@@ -100,7 +100,7 @@ export function deriveComplianceFlags(
   files: GitHubRepoFilesSummary,
   blueprint: BlueprintKind | null = null
 ): ComplianceFlags {
-  const hebRelease = hasHebReleaseWorkflow(files);
+  const hebRelease = hasCompliantReleaseSetup(files);
   const drift = evaluateBlueprintDrift(blueprint, files);
   return {
     blueprintDrift: drift.hasDrift,

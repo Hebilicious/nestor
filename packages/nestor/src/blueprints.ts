@@ -34,7 +34,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "heb-stack": {
     blueprint: "heb-stack",
     description:
-      "Full-stack Effect 4, AcidCat, XState 6, Vue Vapor, Moon, and pnpm workspace blueprint.",
+      "Full-stack Effect 4, AcidCat, XState 6, Vue Vapor, Moon, and pnpm workspace blueprint with Kazix release automation (heb-release valid during migration).",
     requiredChecks: [
       "moon_workspace",
       "pnpm_workspace",
@@ -49,7 +49,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "nuxt-module": {
     blueprint: "nuxt-module",
     description:
-      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, and heb-release OIDC.",
+      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, and Kazix release automation (heb-release valid during migration).",
     requiredChecks: [
       "moon_workspace",
       "pnpm_workspace",
@@ -64,7 +64,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "rust-cli": {
     blueprint: "rust-cli",
     description:
-      "Rust CLI blueprint with Cargo, Renovate preset, agent skills, and heb-release OIDC.",
+      "Rust CLI blueprint with Cargo, Renovate preset, agent skills, and Kazix release automation (heb-release valid during migration).",
     requiredChecks: [
       "cargo_toml",
       "renovate_preset",
@@ -76,7 +76,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "ts-lib": {
     blueprint: "ts-lib",
     description:
-      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, agent skills, and heb-release OIDC.",
+      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, agent skills, and Kazix release automation (heb-release valid during migration).",
     requiredChecks: [
       "oxlint_config",
       "oxfmt_config",
@@ -96,6 +96,28 @@ export function hasHebReleaseWorkflow(files: GitHubRepoFilesSummary): boolean {
   );
 }
 
+export function hasKazixReleaseSetup(files: GitHubRepoFilesSummary): boolean {
+  if (
+    (files.kazixConfigText !== null &&
+      files.kazixConfigText.trim().length > 0) ||
+    (files.kazixPklText !== null && files.kazixPklText.trim().length > 0)
+  ) {
+    return true;
+  }
+  return (
+    files.releaseWorkflowText !== null &&
+    (files.releaseWorkflowText.includes("Hebilicious/kazix") ||
+      files.releaseWorkflowText.includes("kazix-app")) &&
+    !files.releaseWorkflowText.includes("secrets.GITHUB_TOKEN")
+  );
+}
+
+export function hasCompliantReleaseSetup(
+  files: GitHubRepoFilesSummary
+): boolean {
+  return hasKazixReleaseSetup(files) || hasHebReleaseWorkflow(files);
+}
+
 export function hasRenovatePreset(files: GitHubRepoFilesSummary): boolean {
   return (
     files.renovateConfigText !== null &&
@@ -112,7 +134,7 @@ function satisfiesBlueprintCheck(
       return files.cargoTomlText !== null;
     }
     case "heb_release_workflow": {
-      return hasHebReleaseWorkflow(files);
+      return hasCompliantReleaseSetup(files);
     }
     case "moon_workspace": {
       return files.moonWorkspaceText !== null;

@@ -14,7 +14,7 @@
 
 ### Non-Negotiable Principles
 
-1. **Human attention is precious.** Automate everything that does not require taste or architectural judgment (security/dependency updates, safe bugfix automerges, Changesets/tag releases). Never ask permission to cut a release. Deliver **per-project rollups**—what shipped automatically, and only the PRs/issues genuinely worth human review.
+1. **Human attention is precious.** Automate everything that does not require taste or architectural judgment (security/dependency updates, safe bugfix automerges, Kazix/tag releases). Never ask permission to cut a release. Deliver **per-project rollups**—what shipped automatically, and only the PRs/issues genuinely worth human review.
 2. **Agent-first, minimal UI.** The primary interface is **talking to agents** over AcidCat's `/mcp` surface (and `cli`). The Web UI stays minimal: download/usage charts, open-issue burndown, and per-project status digests.
 3. **Cache, not mirror.** GitHub and package registries remain authoritative for mutations; **Durable Object SQLite** keeps a read-model snapshot cache + historical time-series + execution ledger so UI/MCP reads take `<5ms` with zero live API calls and no rate-limit risk.
 4. **Hard untrusted-input boundaries.**
@@ -96,10 +96,10 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 1. **Worker Endpoint Auth (`/mcp` and `/rpc`)**:
    - **Write/Admin capabilities** (`policy.set`, `sweep.run`, `jobs.claim`, `jobs.report`, `config.set`, `digest.ack`) require a `Bearer` token (stored as an Alchemy secret / Cloudflare Access service token, kept locally in `varlock`).
    - **Web UI (`/`, read-only `/rpc` queries, plus authenticated `nestor.digest.ack` over `/rpc`)** protected behind Cloudflare Access (or the same session token) so nobody on the internet can mutate policies, trigger sweeps, acknowledge digests, or claim jobs.
-2. **GitHub Credential (`heb-release` GitHub App)**:
-   - Reuse your existing private GitHub App **`heb-release`** (Client ID `Iv23lierXRciGQXCgOuJ`, already installed on all your repos with `contents`, `pull requests`, and `issues` write access per `/home/heb/.agents/AGENTS.md`).
+2. **GitHub Credential (`heb-release` GitHub App) & Kazix Release Engine (`kazix-app` OIDC)**:
+   - Reuse your existing private GitHub App **`heb-release`** (Client ID `Iv23lierXRciGQXCgOuJ`, already installed on all your repos with `contents`, `pull requests`, and `issues` write access per `/home/heb/.agents/AGENTS.md`) as Nestor's control-plane GitHub App.
    - The Worker mints short-lived installation tokens from `heb-release` (stored as an Alchemy secret) to label, comment, enable native GitHub auto-merge, and read repo state.
-   - All release workflows (including `gommage`'s Changesets workflow) use `actions/create-github-app-token` with `heb-release` (provisioned via `release-key set <owner>/<repo>`) so release PRs run CI and pushed tags trigger publish workflows.
+   - Repositories adopt **`Hebilicious/kazix`** (`kazix.pkl` / `.kazix/config.json` / `kazix.json` + hosted `kazix-app` OIDC `/token` exchange) as the standard fleet release setup, replacing Changesets, release-please, and per-repo `release-key` secrets. Legacy `heb-release` + Changesets workflows remain accepted during migration.
 
 ### Modular Orchestrator Boundary (Zero T3 Connect, Pure Pull)
 
@@ -322,15 +322,15 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
 | **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef-flash` -> native GitHub auto-merge bound to `expectedHeadOid` |
-| **Changesets Release PRs** (`release: version packages` by `heb-release`) | **Nestor** | Deterministic check (only `package.json` / `CHANGELOG.md` / `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Kazix Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`; legacy `changeset-release/*` by `heb-release` during migration) | **Nestor** | Deterministic check (only `package.json` / `jsr.json` / `Cargo.toml` / `Cargo.lock` / `pyproject.toml` / `CHANGELOG.md` / `.kazix/{notes,releases}/*` or legacy `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef` 27B -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Renovate Major Bumps / Sensitive Paths / >400 LOC** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
 | **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + `Clef` summary in digest |
 
-### Automatic Releases (`heb-release` + OIDC Trusted Publishing)
+### Automatic Releases (`Hebilicious/kazix` + `kazix-app` OIDC + Trusted Publishing)
 
-- Release workflows (e.g., `gommage/.github/workflows/release.yml`) mint a `heb-release` token via `actions/create-github-app-token` (never `GITHUB_TOKEN`, so GitHub runs CI on `"release: version packages"` PRs and triggers publish workflows on tags).
-- When Nestor enables auto-merge on the Changesets release PR, GitHub merges it on green CI -> Actions publishes the new package versions via npm/crates/PyPI/JSR OIDC Trusted Publishing -> Nestor verifies the expected registry versions appeared and logs a single `released` bullet in the project digest.
+- Standard fleet repositories declare release configuration in `kazix.pkl` (committed with `.kazix/config.json`) or `kazix.json`, record release notes via `kazix note add`, and use hosted **`kazix-app`** (`POST /webhook` on push and `POST /token` Actions OIDC exchange with zero per-repo `release-key` secrets) to open/update `kazix-release/<base>` PRs. Legacy `heb-release` + Changesets workflows remain compliant during fleet migration.
+- When Nestor enables auto-merge on a green `kazix-release/<base>` (or legacy `changeset-release/*`) PR, GitHub merges it on green CI -> `kazix` / release CI cuts GitHub Releases and publishes updated versions via npm/crates/PyPI/JSR OIDC Trusted Publishing -> Nestor verifies the expected registry versions appeared and logs a single `released` bullet in the project digest.
 
 ---
 
@@ -346,7 +346,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 Strictly **2 views**—talking to Nestor via `/mcp` remains primary:
 
 1. **Overview (`/`)**: KPI strip (30d downloads, stars, open issues burndown toward 0, automerged count), download & burndown charts _(clean initial chart view, open to adopting a Vue-compatible chart lib upon review)_, and the **Per-Project Digest** (silent projects omitted; 3 groups: _Shipped automatically_, _Worth your review_, _Blocked_).
-2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/`heb-release` status, latest release.
+2. **Portfolio (`/repos`)**: Filterable by tier (`active`, `wip`, `maintenance`, `unmaintained`, `archived`), multi-package Moonrepo rollups, 30d downloads, open issues/PRs, Renovate/release status, latest release.
 
 ---
 
@@ -359,12 +359,12 @@ Both peer reviews independently confirmed the core architecture and recommended 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
 2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef-flash`/`Clef` 27B `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
 3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
-4. Prepare **`Hebilicious/gommage`** prerequisites: switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (via `release-key set`), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
+4. Prepare **`Hebilicious/gommage`** prerequisites: for the initial Pilot Phase 1-2 bootstrap, switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (later superseded in Step 4 fleet rollout by `Hebilicious/kazix` + `kazix-app` OIDC with zero per-repo `release-key` secrets), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 
 ### Step 2 — Pilot Phase 1: `Hebilicious/gommage` E2E Proof
 
 - Prove the full loop on `gommage`'s real existing open issues (`#5`, `#6`) and Renovate PR `#1` (plus optional real nitpicky issue if needed after those close):
-  - `policy -> snapshot -> Clef triage -> atomic job claim -> laptop T3 worktree PR (Opus/Neon) -> cross-model review (Sol/Opus/Neon, family != impl) -> shadow-mode Clef log -> native auto-merge (once calibrated) -> Changesets heb-release PR auto-merge -> npm publish verification -> per-project digest + npm metrics`.
+  - `policy -> snapshot -> Clef triage -> atomic job claim -> laptop T3 worktree PR (Opus/Neon) -> cross-model review (Sol/Opus/Neon, family != impl) -> shadow-mode Clef log -> native auto-merge (once calibrated) -> release PR auto-merge (legacy Changesets/heb-release during bootstrap; Kazix/kazix-app in Step 4) -> npm publish verification -> per-project digest + npm metrics`.
 - Explicitly test laptop sleep / restart crash recovery (verify lease expiry & lost-reply reconciliation produce 0 duplicate PRs/threads).
 
 ### Step 3 — Pilot Phase 2: Real 3rd-Party Issues Repo

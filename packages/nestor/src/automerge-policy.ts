@@ -60,15 +60,30 @@ const KNOWN_INTERNAL_ACCOUNTS = new Set([
   "Hebilicious",
   "heb-release",
   "heb-release[bot]",
+  "kazix",
+  "kazix[bot]",
+  "kazix-app",
+  "kazix-app[bot]",
   "renovate",
   "renovate[bot]",
   "app/heb-release",
+  "app/kazix",
+  "app/kazix-app",
   "app/renovate",
 ]);
 
 const INTERNAL_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
-const RELEASE_ALLOWED_PATHS = new Set(["package.json", "CHANGELOG.md"]);
+const CHANGESETS_ALLOWED_BASENAMES = new Set(["package.json", "CHANGELOG.md"]);
+
+const KAZIX_ALLOWED_BASENAMES = new Set([
+  "package.json",
+  "jsr.json",
+  "Cargo.toml",
+  "Cargo.lock",
+  "pyproject.toml",
+  "CHANGELOG.md",
+]);
 
 const SENSITIVE_PATH_PATTERNS = [
   /^\.github\/workflows\//u,
@@ -97,6 +112,17 @@ export function isHebReleaseAuthor(authorLogin: string | null): boolean {
     authorLogin === "heb-release[bot]" ||
     authorLogin === "heb-release" ||
     authorLogin === "app/heb-release"
+  );
+}
+
+export function isKazixReleaseAuthor(authorLogin: string | null): boolean {
+  return (
+    authorLogin === "kazix[bot]" ||
+    authorLogin === "kazix" ||
+    authorLogin === "app/kazix" ||
+    authorLogin === "kazix-app[bot]" ||
+    authorLogin === "kazix-app" ||
+    authorLogin === "app/kazix-app"
   );
 }
 
@@ -152,16 +178,59 @@ export function isChangesetsReleasePr(pr: GitHubPullRequestSummary): boolean {
   );
 }
 
-function isReleaseAllowedPath(filePath: string): boolean {
-  if (
-    RELEASE_ALLOWED_PATHS.has(filePath) ||
-    filePath.endsWith("/package.json") ||
-    filePath.endsWith("/CHANGELOG.md")
-  ) {
-    return true;
-  }
-  return filePath.startsWith(".changeset/");
+export function isKazixReleasePr(pr: GitHubPullRequestSummary): boolean {
+  return (
+    !pr.isCrossRepository &&
+    (isKazixReleaseAuthor(pr.authorLogin) ||
+      isHebReleaseAuthor(pr.authorLogin)) &&
+    pr.headRefName.startsWith("kazix-release/")
+  );
 }
+
+function hasAllowedBasename(
+  filePath: string,
+  allowedBasenames: ReadonlySet<string>
+): boolean {
+  const lastSlash = filePath.lastIndexOf("/");
+  const basename = lastSlash === -1 ? filePath : filePath.slice(lastSlash + 1);
+  return allowedBasenames.has(basename);
+}
+
+function isChangesetsAllowedPath(filePath: string): boolean {
+  return (
+    hasAllowedBasename(filePath, CHANGESETS_ALLOWED_BASENAMES) ||
+    filePath.startsWith(".changeset/")
+  );
+}
+
+function isKazixReleaseAllowedPath(filePath: string): boolean {
+  return (
+    hasAllowedBasename(filePath, KAZIX_ALLOWED_BASENAMES) ||
+    filePath.startsWith(".kazix/notes/") ||
+    filePath.startsWith(".kazix/releases/")
+  );
+}
+
+interface ReleasePolicyRule {
+  readonly allowPath: (filePath: string) => boolean;
+  readonly nonReleaseReason: string;
+  readonly okReason: string;
+}
+
+const CHANGESETS_RELEASE_RULE: ReleasePolicyRule = {
+  allowPath: isChangesetsAllowedPath,
+  nonReleaseReason:
+    "Changesets release PR touched paths outside package.json, CHANGELOG.md, and .changeset/*.",
+  okReason:
+    "Changesets release PR from heb-release touches only release files with green CI.",
+};
+
+const KAZIX_RELEASE_RULE: ReleasePolicyRule = {
+  allowPath: isKazixReleaseAllowedPath,
+  nonReleaseReason:
+    "Kazix release PR touched paths outside package manifests, Cargo.lock, CHANGELOG.md, and .kazix/{notes,releases}/*.",
+  okReason: "Kazix release PR touches only release files with green CI.",
+};
 
 function checkReadyPreconditions(
   pr: GitHubPullRequestSummary,
@@ -191,7 +260,8 @@ function checkReadyPreconditions(
 
 function evaluateReleasePrPolicy(
   pr: GitHubPullRequestSummary,
-  maxLoc: number
+  maxLoc: number,
+  rule: ReleasePolicyRule
 ): DeterministicPrPolicyOutcome {
   const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
   if (preconditionFailure !== null) {
@@ -205,7 +275,7 @@ function evaluateReleasePrPolicy(
     };
   }
   const onlyReleasePaths =
-    pr.files.length > 0 && pr.files.every(isReleaseAllowedPath);
+    pr.files.length > 0 && pr.files.every(rule.allowPath);
   if (!onlyReleasePaths) {
     return {
       enqueueClassifier: false,
@@ -213,8 +283,7 @@ function evaluateReleasePrPolicy(
       kind: "release",
       outcome: "needs_review",
       prClass: "release",
-      reason:
-        "Changesets release PR touched paths outside package.json, CHANGELOG.md, and .changeset/*.",
+      reason: rule.nonReleaseReason,
     };
   }
   return {
@@ -223,8 +292,7 @@ function evaluateReleasePrPolicy(
     kind: "release",
     outcome: "deterministic_automerge_release",
     prClass: "release",
-    reason:
-      "Changesets release PR from heb-release touches only release files with green CI.",
+    reason: rule.okReason,
   };
 }
 
@@ -295,8 +363,12 @@ export function evaluatePullRequestPolicy(
     };
   }
 
+  if (isKazixReleasePr(pr)) {
+    return evaluateReleasePrPolicy(pr, options.maxLoc, KAZIX_RELEASE_RULE);
+  }
+
   if (isChangesetsReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, options.maxLoc);
+    return evaluateReleasePrPolicy(pr, options.maxLoc, CHANGESETS_RELEASE_RULE);
   }
 
   if (isRenovateAuthor(pr.authorLogin)) {

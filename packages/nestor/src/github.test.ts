@@ -233,6 +233,11 @@ testEffect(
                           totalCount: 1,
                         },
                         jsrJson: null,
+                        kazixAppConfigJson: { text: "   " },
+                        kazixJson: {
+                          text: '{"release":{"mode":"deterministic"}}',
+                        },
+                        kazixPkl: null,
                         latestRelease: { tagName: "v0.1.0" },
                         moonYml: { text: "projects: ['*']" },
                         nameWithOwner: "Hebilicious/gommage",
@@ -386,6 +391,11 @@ testEffect(
           false
         );
         assert.equal(activeRepo.files.hasSkillsDir, true);
+        assert.equal(
+          activeRepo.files.kazixConfigText,
+          '{"release":{"mode":"deterministic"}}'
+        );
+        assert.equal(activeRepo.files.kazixPklText, null);
         assert.equal(activeRepo.files.oxlintConfigText, "export default {};");
         assert.equal(activeRepo.files.oxfmtConfigText, "export default {};");
         assert.equal(archivedRepo.isArchived, true);

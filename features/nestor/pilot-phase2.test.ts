@@ -233,6 +233,8 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
               cargoTomlText: null,
               hasSkillsDir: false,
               jsrJsonText: null,
+              kazixConfigText: null,
+              kazixPklText: null,
               moonWorkspaceText: null,
               oxfmtConfigText: null,
               oxlintConfigText: null,

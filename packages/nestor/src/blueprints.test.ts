@@ -8,6 +8,8 @@ import {
   BLUEPRINT_PROFILES,
   evaluateBlueprintDrift,
   getBlueprintProfile,
+  hasCompliantReleaseSetup,
+  hasKazixReleaseSetup,
   listBlueprintProfiles,
 } from "./blueprints.ts";
 import { GitHubClient } from "./github.ts";
@@ -28,6 +30,8 @@ function makeFilesSummary(
     cargoTomlText: null,
     hasSkillsDir: true,
     jsrJsonText: null,
+    kazixConfigText: null,
+    kazixPklText: null,
     moonWorkspaceText: "projects:\n  - modules/*\n",
     oxfmtConfigText: "import { defineConfig } from 'oxfmt';",
     oxlintConfigText: "import { defineConfig } from 'oxlint';",
@@ -255,5 +259,65 @@ testEffect(
       } finally {
         db.close();
       }
+    })
+);
+
+testEffect(
+  "recognizes Kazix configs and workflows as compliant release setups while preserving legacy heb-release support",
+  () =>
+    Effect.sync(() => {
+      const kazixPklOnly = makeFilesSummary({
+        kazixPklText: 'amends "package://pkg.pkl-lang.org/.../Kazix.pkl"',
+        releaseWorkflowText: null,
+      });
+      assert.equal(hasKazixReleaseSetup(kazixPklOnly), true);
+      assert.equal(hasCompliantReleaseSetup(kazixPklOnly), true);
+      assert.equal(
+        evaluateBlueprintDrift("heb-stack", kazixPklOnly).hasDrift,
+        false
+      );
+
+      const kazixJsonOnly = makeFilesSummary({
+        kazixConfigText: '{"release":{"mode":"deterministic"}}',
+        releaseWorkflowText: null,
+      });
+      assert.equal(hasKazixReleaseSetup(kazixJsonOnly), true);
+      assert.equal(
+        deriveComplianceFlags(kazixJsonOnly, "ts-lib").hebRelease,
+        true
+      );
+
+      const kazixActionWorkflow = makeFilesSummary({
+        releaseWorkflowText:
+          "- uses: Hebilicious/kazix@v1\n  with:\n    oidc-url: https://kazix-app.example.workers.dev",
+      });
+      assert.equal(hasKazixReleaseSetup(kazixActionWorkflow), true);
+      assert.equal(hasCompliantReleaseSetup(kazixActionWorkflow), true);
+
+      const badTokenWorkflow = makeFilesSummary({
+        kazixConfigText: null,
+        kazixPklText: null,
+        releaseWorkflowText: [
+          "- uses: Hebilicious/kazix@v1",
+          "  env:",
+          "    GH_TOKEN: $",
+          "{{ secrets.GITHUB_TOKEN }}",
+        ]
+          .join("\n")
+          .replace("$\n{{", "${{"),
+      });
+      assert.equal(hasKazixReleaseSetup(badTokenWorkflow), false);
+      assert.equal(hasCompliantReleaseSetup(badTokenWorkflow), false);
+      assert.deepEqual(
+        evaluateBlueprintDrift("ts-lib", badTokenWorkflow).missingChecks,
+        ["heb_release_workflow"]
+      );
+
+      const legacyHebRelease = makeFilesSummary({
+        kazixConfigText: null,
+        kazixPklText: null,
+        releaseWorkflowText: "uses: actions/create-github-app-token@v3",
+      });
+      assert.equal(hasCompliantReleaseSetup(legacyHebRelease), true);
     })
 );

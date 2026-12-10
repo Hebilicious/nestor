@@ -45,9 +45,17 @@ const INTERNAL_AUTHOR_ASSOCIATIONS = new Set([
 ]);
 
 const KNOWN_INTERNAL_BOTS = new Set([
+  "heb-release",
   "heb-release[bot]",
-  "renovate[bot]",
   "app/heb-release",
+  "kazix",
+  "kazix[bot]",
+  "app/kazix",
+  "kazix-app",
+  "kazix-app[bot]",
+  "app/kazix-app",
+  "renovate",
+  "renovate[bot]",
   "app/renovate",
 ]);
 
