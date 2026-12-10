@@ -19,6 +19,7 @@ import type {
   NestorNotFoundError,
   NestorStorageError,
   NestorValidationError,
+  RenovateBatchContext,
 } from "./contracts.ts";
 import {
   NestorInvariantErrorSchema,
@@ -37,6 +38,7 @@ import {
 } from "./job-lease.machine.ts";
 import type { AssignedModels, ModelsConfig } from "./model-routing.ts";
 import { parseModelsConfig, selectModelsForJob } from "./model-routing.ts";
+import { parseRenovateBatchMetadata } from "./renovate-batch.ts";
 import {
   NestorAlarmScheduler,
   computeNextAlarmMillis,
@@ -163,13 +165,46 @@ function resolveCandidateForJob(
   );
 }
 
+interface ResolvedClaimContexts {
+  readonly issueTrust: IssueTrustContext | null;
+  readonly renovateBatch: RenovateBatchContext | null;
+}
+
+function resolveClaimContexts(
+  nextJob: AgentLedgerRecord
+): Result.Result<ResolvedClaimContexts, NestorInvariantError> {
+  const issueTrust =
+    nextJob.kind === "issue"
+      ? parseIssueTrustMetadata(nextJob.classifierJson)
+      : null;
+  if (
+    nextJob.kind === "issue" &&
+    ((issueTrust === null && nextJob.classifierJson !== null) ||
+      (issueTrust !== null &&
+        issueTrust.authorTrust === "external" &&
+        !issueTrust.ownerApproved))
+  ) {
+    return Result.fail(
+      NestorInvariantErrorSchema.make({
+        message: `Refusing claim for unapproved external-author issue "${nextJob.id}".`,
+      })
+    );
+  }
+  const renovateBatch =
+    nextJob.kind === "renovate"
+      ? parseRenovateBatchMetadata(nextJob.classifierJson)
+      : null;
+  return Result.succeed({ issueTrust, renovateBatch });
+}
+
 function toClaimedJob(
   record: AgentLedgerRecord,
   assignment: AssignedModels,
   claimToken: string,
   claimedUntil: string,
   clientRequestId: string,
-  issueTrust: IssueTrustContext | null
+  issueTrust: IssueTrustContext | null,
+  renovateBatch: RenovateBatchContext | null
 ): ClaimedJob {
   const base: ClaimedJob = {
     assignedModel: assignment.assignedModel,
@@ -189,10 +224,8 @@ function toClaimedJob(
     round: record.round,
     summary: record.summary,
   };
-  if (issueTrust !== null) {
-    return { ...base, issueTrust };
-  }
-  return base;
+  const withTrust = issueTrust === null ? base : { ...base, issueTrust };
+  return renovateBatch === null ? withTrust : { ...withTrust, renovateBatch };
 }
 
 /**
@@ -239,23 +272,11 @@ export function claimNextJob(
           return Result.succeed({ job: null });
         }
 
-        const issueTrust =
-          nextJob.kind === "issue"
-            ? parseIssueTrustMetadata(nextJob.classifierJson)
-            : null;
-        if (
-          nextJob.kind === "issue" &&
-          ((issueTrust === null && nextJob.classifierJson !== null) ||
-            (issueTrust !== null &&
-              issueTrust.authorTrust === "external" &&
-              !issueTrust.ownerApproved))
-        ) {
-          return Result.fail(
-            NestorInvariantErrorSchema.make({
-              message: `Refusing claim for unapproved external-author issue "${nextJob.id}".`,
-            })
-          );
+        const contexts = resolveClaimContexts(nextJob);
+        if (Result.isFailure(contexts)) {
+          return Result.fail(contexts.failure);
         }
+        const { issueTrust, renovateBatch } = contexts.success;
 
         const modelsEntry = tx.getRuntimeConfig("models");
         const modelsConfig = parseModelsConfig(modelsEntry?.value ?? null);
@@ -332,7 +353,8 @@ export function claimNextJob(
             claimToken,
             claimedUntil,
             clientRequestId,
-            issueTrust
+            issueTrust,
+            renovateBatch
           ),
         });
       }

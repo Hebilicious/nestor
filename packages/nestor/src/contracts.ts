@@ -353,6 +353,24 @@ export const IssueTrustContextSchema = Schema.Struct({
 });
 export type IssueTrustContext = typeof IssueTrustContextSchema.Type;
 
+export const RenovateBatchItemSchema = Schema.Struct({
+  checksState: Schema.NullOr(Schema.String),
+  headRefName: Schema.String,
+  headRefOid: Schema.String,
+  isMajor: Schema.Boolean,
+  mergeable: Schema.String,
+  number: Schema.Int,
+  reason: Schema.String,
+  title: Schema.String,
+});
+export type RenovateBatchItem = typeof RenovateBatchItemSchema.Type;
+
+export const RenovateBatchContextSchema = Schema.Struct({
+  fingerprint: Schema.String,
+  prs: Schema.Array(RenovateBatchItemSchema),
+});
+export type RenovateBatchContext = typeof RenovateBatchContextSchema.Type;
+
 export const ClaimedJobSchema = Schema.Struct({
   assignedModel: Schema.NullOr(ModelCandidateSchema),
   attempts: Schema.Int,
@@ -366,6 +384,7 @@ export const ClaimedJobSchema = Schema.Struct({
   issueTrust: Schema.optionalKey(IssueTrustContextSchema),
   kind: JobKindSchema,
   refNumber: Schema.NullOr(Schema.Int),
+  renovateBatch: Schema.optionalKey(RenovateBatchContextSchema),
   repo: Schema.String,
   reviewFamily: Schema.NullOr(Schema.String),
   reviewModel: Schema.NullOr(ModelCandidateSchema),
