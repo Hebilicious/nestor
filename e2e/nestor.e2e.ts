@@ -75,6 +75,22 @@ test("Portfolio lists multi-package rollups and filters by every tier including 
   await expect(gommageRow).toContainText("2 pkgs");
   await expect(gommageRow).toContainText("@gommage/core@0.1.0");
   await expect(gommageRow).toContainText("@gommage/cli@0.1.0");
+  await expect(gommageRow.locator("[data-latest-release]")).toHaveText(
+    "v0.1.0"
+  );
+  await expect(gommageRow.locator('[data-registry-tag="npm"]')).toHaveText(
+    "npm"
+  );
+  await expect(gommageRow.locator('[data-registry-tag="jsr"]')).toHaveText(
+    "jsr"
+  );
+  const shelfkitRow = page.locator('[data-repo-row="Hebilicious/shelfkit"]');
+  await expect(shelfkitRow.locator('[data-registry-tag="crates"]')).toHaveText(
+    "crates"
+  );
+  await expect(shelfkitRow.locator('[data-registry-tag="pypi"]')).toHaveText(
+    "pypi"
+  );
   await expect(
     gommageRow.locator('[data-compliance-badge="drift"]')
   ).toHaveText("Compliant");

@@ -17,6 +17,8 @@ import { DEFAULT_SCHEDULES_CONFIG } from "./schedule.ts";
 import { NestorControlPlane } from "./service.ts";
 import type { SyncStoreTx } from "./store.ts";
 
+export type SeedPortfolioProfile = "fleet" | "pilot";
+
 /**
  * Initial 29 managed non-archived repositories from `prd/nestor.md` §2.
  * `Hebilicious/gommage` (Pilot Phase 1) and `Hebilicious/vue-query-nuxt` (Pilot Phase 2)
@@ -216,6 +218,24 @@ export const INITIAL_ARCHIVED_REPOS = [
   "Hebilicious/gatsby-remark-component",
 ] as const;
 
+/**
+ * Full 31-repository fleet rollout policies from `prd/nestor.md` §2:
+ * enables all 25 active, wip, and maintenance repositories while keeping
+ * unmaintained and derived archived repositories passive (`enabled: false`).
+ */
+export const FLEET_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
+  ...INITIAL_PORTFOLIO_SEEDS.map((entry) => ({
+    ...entry,
+    enabled: entry.tier !== "unmaintained",
+  })),
+  ...INITIAL_ARCHIVED_REPOS.map((repo): PolicySetInput => ({
+    blueprint: null,
+    enabled: false,
+    repo,
+    tier: "unmaintained",
+  })),
+];
+
 function candidateToJson(candidate: ModelCandidate): Schema.JsonObject {
   return {
     family: candidate.family,
@@ -254,6 +274,8 @@ export const PILOT_RUNTIME_CONFIG: Readonly<
 
 export interface SeedPortfolioOptions {
   readonly overwriteExisting?: boolean;
+  readonly preserveRuntimeConfig?: boolean;
+  readonly profile?: SeedPortfolioProfile;
 }
 
 export interface SeedPortfolioResult {
@@ -270,8 +292,14 @@ const RUNTIME_CONFIG_KEYS: readonly RuntimeConfigKey[] = [
   "schedules",
 ];
 
+function seedsForProfile(
+  profile: SeedPortfolioProfile
+): readonly PolicySetInput[] {
+  return profile === "fleet" ? FLEET_PORTFOLIO_SEEDS : INITIAL_PORTFOLIO_SEEDS;
+}
+
 /**
- * Synchronously and idempotently seed the managed repo policies and Pilot Phase 1
+ * Synchronously and idempotently seed managed repo policies and Pilot Phase 1
  * runtime config inside an active `SyncStoreTx` (e.g. `NestorDO` cold-start init).
  * Existing entries are preserved unless `overwriteExisting` is true.
  */
@@ -281,6 +309,8 @@ export function seedInitialPortfolioSync(
   options: SeedPortfolioOptions = {}
 ): SeedPortfolioResult {
   const overwriteExisting = options.overwriteExisting === true;
+  const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
+  const seeds = seedsForProfile(options.profile ?? "pilot");
   const existingRepos = new Set(tx.listRepoPolicies().map((item) => item.repo));
   const existingConfigKeys = new Set(
     tx.listRuntimeConfig().map((entry) => entry.key)
@@ -289,7 +319,7 @@ export function seedInitialPortfolioSync(
   let seededRepos = 0;
   let skippedRepos = 0;
 
-  for (const seed of INITIAL_PORTFOLIO_SEEDS) {
+  for (const seed of seeds) {
     if (!overwriteExisting && existingRepos.has(seed.repo)) {
       skippedRepos += 1;
       continue;
@@ -309,7 +339,10 @@ export function seedInitialPortfolioSync(
 
   const writtenConfigKeys: RuntimeConfigKey[] = [];
   for (const key of RUNTIME_CONFIG_KEYS) {
-    if (!overwriteExisting && existingConfigKeys.has(key)) {
+    if (
+      (preserveRuntimeConfig || !overwriteExisting) &&
+      existingConfigKeys.has(key)
+    ) {
       continue;
     }
     tx.upsertRuntimeConfig({
@@ -334,7 +367,7 @@ export function seedInitialPortfolioSync(
 }
 
 /**
- * Idempotently seed the 29 managed repo policies and Pilot Phase 1 runtime config
+ * Idempotently seed managed repo policies (`pilot` or `fleet` profile) and runtime config
  * through `NestorControlPlane`. Existing entries are preserved unless `overwriteExisting` is true.
  */
 export function seedInitialPortfolio(
@@ -345,6 +378,8 @@ export function seedInitialPortfolio(
   NestorControlPlane
 > {
   const overwriteExisting = options.overwriteExisting === true;
+  const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
+  const seeds = seedsForProfile(options.profile ?? "pilot");
   return Effect.gen(function* () {
     const controlPlane = yield* NestorControlPlane;
     const existingInventory = yield* controlPlane.inventoryList({});
@@ -360,7 +395,7 @@ export function seedInitialPortfolio(
     let seededRepos = 0;
     let skippedRepos = 0;
 
-    for (const seed of INITIAL_PORTFOLIO_SEEDS) {
+    for (const seed of seeds) {
       if (!overwriteExisting && existingRepos.has(seed.repo)) {
         skippedRepos += 1;
         continue;
@@ -371,7 +406,10 @@ export function seedInitialPortfolio(
 
     const writtenConfigKeys: RuntimeConfigKey[] = [];
     for (const key of RUNTIME_CONFIG_KEYS) {
-      if (!overwriteExisting && existingConfigKeys.has(key)) {
+      if (
+        (preserveRuntimeConfig || !overwriteExisting) &&
+        existingConfigKeys.has(key)
+      ) {
         continue;
       }
       yield* controlPlane.configSet({

@@ -7,6 +7,7 @@ import {
   formatNumber,
   formatPackageList,
   githubRepoUrl,
+  packageRegistryTags,
   sanitizeUrl,
 } from "./charts.ts";
 import type { ComplianceBadge, PortfolioRow, TierFilter } from "./charts.ts";
@@ -117,6 +118,13 @@ function badgeClass(status: ComplianceBadge["status"]): string {
                 {{ row.repo }}
               </a>
               <span v-if="row.enabled" class="badge badge-prime">enabled</span>
+              <span
+                v-if="row.latestRelease !== null"
+                class="badge"
+                data-latest-release
+              >
+                {{ row.latestRelease }}
+              </span>
             </td>
             <td>
               <span class="badge" :data-tier="row.effectiveTier">
@@ -125,6 +133,14 @@ function badgeClass(status: ComplianceBadge["status"]): string {
             </td>
             <td>
               <div class="pkg-cell">
+                <span
+                  v-for="registry in packageRegistryTags(row.packages)"
+                  :key="registry"
+                  class="badge badge-factor"
+                  :data-registry-tag="registry"
+                >
+                  {{ registry }}
+                </span>
                 <span v-if="row.packages.length > 1" class="muted">
                   {{ row.packages.length }} pkgs ·
                 </span>

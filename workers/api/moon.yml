@@ -123,6 +123,14 @@ tasks:
       cache: false
       runInCI: "skip"
 
+  onboard-fleet:
+    description: "Preview or roll out the full 31-repo fleet onboarding profile (dry-run by default; pass -- --apply [--sync])."
+    command: "node"
+    args: ["scripts/live-ops.ts", "onboard-fleet"]
+    options:
+      cache: false
+      runInCI: "skip"
+
   verify-live:
     description: "Run autonomous black-box auth, Web UI, MCP, and RPC verification against the live Nestor Worker."
     command: "node"
