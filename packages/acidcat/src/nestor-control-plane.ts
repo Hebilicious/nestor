@@ -82,6 +82,25 @@ export {
   syncRepoInventory,
 } from "@nestor/nestor/sweep";
 export {
+  AGENTS_CORE_MARKER,
+  CANONICAL_SKILLS,
+  README_SECTION_MARKERS,
+  RUST_CANONICAL_SKILLS,
+  detectTemplateSyncDrift,
+  endMarkerTag,
+  expectedSkillsForBlueprint,
+  hasValidMarkedSection,
+  startMarkerTag,
+  updateAgentsCoreSection,
+  updateMarkedSection,
+  updateReadmeMarkedSections,
+} from "@nestor/nestor/templates";
+export type {
+  ReadmeSectionId,
+  TemplateSyncDriftResult,
+  UpdateMarkedSectionOptions,
+} from "@nestor/nestor/templates";
+export {
   WorkspaceFileFetcher,
   discoverWorkspacePackages,
   emptyWorkspaceFileFetcherLayer,

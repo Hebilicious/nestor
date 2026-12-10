@@ -46,6 +46,7 @@ function emptyFiles(moonWorkspaceText: string | null = null) {
     readmeText: "# repo",
     releaseWorkflowText: "uses: actions/create-github-app-token",
     renovateConfigText: "{}",
+    skillNames: [],
   };
 }
 

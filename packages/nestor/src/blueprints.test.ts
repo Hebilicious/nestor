@@ -48,6 +48,7 @@ function makeFilesSummary(
     releaseWorkflowText:
       "uses: actions/create-github-app-token@a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2",
     renovateConfigText: '{"extends":["github>Hebilicious/renovate-config"]}',
+    skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
     ...overrides,
   };
 }

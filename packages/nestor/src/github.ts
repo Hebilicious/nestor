@@ -125,6 +125,7 @@ export interface GitHubRepoFilesSummary {
   readonly readmeText: string | null;
   readonly releaseWorkflowText: string | null;
   readonly renovateConfigText: string | null;
+  readonly skillNames: readonly string[];
 }
 
 export interface GitHubRepoSnapshot {
@@ -735,6 +736,9 @@ function extractFilesSummary(
       raw.releasePleaseYml,
     ]),
     renovateConfigText,
+    skillNames: (skillsEntries ?? [])
+      .map((entry) => entry.name)
+      .toSorted((left, right) => left.localeCompare(right)),
   };
 }
 

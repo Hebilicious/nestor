@@ -857,5 +857,68 @@ testEffect(
         batchPrompt.includes("full repository verification suite"),
         true
       );
+
+      for (const templateKind of ["skills", "readme"] as const) {
+        const templateJob = makeClaimedJob({
+          id: `job-${templateKind}-sync`,
+          idempotencyKey: `Hebilicious/gommage:${templateKind}:main:sync`,
+          kind: templateKind,
+          refNumber: null,
+          summary: `Sync ${templateKind} markers`,
+        });
+        const templateMock = createMockMcpControlPlane({ job: templateJob });
+        const templatePrompts: string[] = [];
+        const templateAdapter = Layer.succeed(
+          LaptopOrchestratorPort,
+          LaptopOrchestratorPort.of({
+            findExistingPrByClientRequestId: () => Effect.succeed(null),
+            findExistingThreadByClientRequestId: () => Effect.succeed(null),
+            launchWorktreeThread: (request) =>
+              Effect.sync(() => {
+                templatePrompts.push(request.prompt);
+                return { threadRef: `thread-${templateKind}` };
+              }),
+            readThreadOutcome: () =>
+              Effect.succeed({
+                headSha: `template-${templateKind}-sha`,
+                outcome: "pr_opened",
+                refNumber: 91,
+                summary: `Synced ${templateKind}`,
+              }),
+            verifyIssueIsTrustedOwner: () => Effect.succeed(true),
+            verifyPullRequestIsInternal: () => Effect.succeed(true),
+          })
+        );
+        const templateCycle = yield* runPullCycle({
+          orchestratorName: "t3",
+        }).pipe(
+          Effect.provide(Layer.mergeAll(templateMock.layer, templateAdapter))
+        );
+        assert.equal(templateCycle.action, "dispatched");
+        const [templatePrompt] = templatePrompts;
+        assert.ok(templatePrompt !== undefined);
+        assert.equal(
+          templatePrompt.includes(
+            "Never add third-party PR review bot configuration files."
+          ),
+          true
+        );
+        if (templateKind === "skills") {
+          assert.equal(templatePrompt.includes(".agents/skills"), true);
+          assert.equal(
+            templatePrompt.includes("<!-- nestor:agents-core:start -->"),
+            true
+          );
+        } else {
+          assert.equal(
+            templatePrompt.includes("<!-- nestor:badges:start -->"),
+            true
+          );
+          assert.equal(
+            templatePrompt.includes("hand-written prose outside those markers"),
+            true
+          );
+        }
+      }
     })
 );
