@@ -340,7 +340,7 @@ testEffect(
             this: { readonly prefix: string },
             model: string,
             inputs: Schema.JsonObject,
-            options: unknown
+            options: Schema.JsonObject
           ) {
             return await Promise.resolve({
               inputs,
