@@ -1,11 +1,12 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ModelCandidate } from "@nestor/acidcat/nestor";
 import { Effect, Option, Predicate, Result, Schema } from "effect";
 
 import type { CommandRunRequest, CommandRunner } from "./command-runner.ts";
+import { inboxAction, InboxThread } from "./inbox.machine.ts";
 import {
   McpCallResultSchema,
   firstTextContent,
@@ -801,53 +802,177 @@ export function createT3McpThreadControl(
   };
 }
 
-const BriefingHistory = Schema.Struct({
-  items: Schema.Array(
-    Schema.Struct({
-      itemId: Schema.String,
-      text: Schema.NullOr(Schema.String),
-    })
-  ),
+const InboxCheckpoint = Schema.Struct({
+  threadId: Schema.String,
+  keys: Schema.Array(Schema.String),
+  generation: Schema.Int,
 });
+const ThreadResult = Schema.Struct({ thread: InboxThread });
+interface ProjectInbox {
+  readonly directory: string;
+  readonly projectRoot: string;
+  readonly repo: string;
+  readonly threadId?: string | undefined;
+  readonly decisions: readonly {
+    readonly key: string;
+    readonly line: string;
+  }[];
+}
 
-export function deliverBriefing(
-  runner: CommandRunner["Service"],
-  config: T3McpClientConfig,
-  threadId: string,
-  report: string
-) {
-  const prefix =
-    "Nestor briefing. Display the following report verbatim. Do not use tools or take action.\n\n";
-  const message = prefix + report;
-  return withT3McpSession(runner, config, "approval-required", (session) =>
-    Effect.gen(function* () {
-      const history = yield* callT3McpTool(session, 2, "t3_thread_read", {
-        threadId,
-        limit: 20,
-        maxCharsPerItem: 20_000,
-      });
-      const { items } = yield* decodeMcpToolResult(
-        history,
-        BriefingHistory,
-        Schema.fromJsonString(BriefingHistory),
-        "Could not read briefing history."
-      );
-      const previous = items.findLast(
-        (item) => item.text?.startsWith(prefix) === true
-      );
-      if (previous?.text === message) {
-        return "unchanged";
+const inboxId = (parts: readonly (string | number)[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+function loadInbox(file: string) {
+  return Effect.tryPromise({
+    try: async () => {
+      try {
+        return await readFile(file, "utf-8");
+      } catch (error) {
+        if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") {
+          return null;
+        }
+        throw error;
       }
-      const clientRequestId = createHash("sha256")
-        .update(JSON.stringify([threadId, previous?.itemId, message]))
-        .digest("hex");
-      yield* callT3McpTool(session, 3, "t3_thread_send", {
-        threadId,
-        mode: "queue",
-        message,
-        clientRequestId,
-      });
-      return "sent";
-    })
+    },
+    catch: () => adapterError("Could not read the project inbox checkpoint."),
+  }).pipe(
+    // BOUNDARY: A corrupt checkpoint must not cause a second thread launch.
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.NullOr(Schema.fromJsonString(InboxCheckpoint))
+      )
+    ),
+    Effect.mapError(() =>
+      adapterError("Could not read the project inbox checkpoint.")
+    )
   );
 }
+
+function saveInbox(file: string, state: typeof InboxCheckpoint.Type) {
+  return Effect.tryPromise({
+    try: async () => {
+      const temp = `${file}.${randomUUID()}`;
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      await rename(temp, file);
+    },
+    catch: () => adapterError("Could not save the project inbox checkpoint."),
+  });
+}
+
+const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[]
+) {
+  const { repo } = inbox;
+  let threadId = previous?.threadId ?? inbox.threadId;
+  let thread = null;
+  if (threadId !== undefined) {
+    const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
+      threadId,
+      limit: 1,
+    });
+    ({ thread } = yield* decodeMcpToolResult(
+      result,
+      ThreadResult,
+      Schema.fromJsonString(ThreadResult),
+      "Invalid inbox thread state."
+    ));
+  }
+  const action = inboxAction(thread, previous?.keys ?? [], keys);
+  if (action === "defer") {
+    return "deferred";
+  }
+  if (action === "create") {
+    const projectId = yield* resolveProjectIdForRepo(
+      session,
+      inbox.projectRoot
+    );
+    const launch = yield* callT3McpTool(session, 30, "t3_thread_launch", {
+      projectId,
+      title: `Nestor · ${repo}`,
+      generateTitle: false,
+      runtimeMode: "approval-required",
+      clientRequestId: inboxId(["nestor-inbox", projectId, repo.toLowerCase()]),
+    });
+    ({ threadId } = yield* decodeMcpToolResult(
+      launch,
+      T3ThreadLaunchResultSchema,
+      T3ThreadLaunchResultFromStringSchema,
+      "Missing inbox thread ID."
+    ));
+  }
+  if (threadId === undefined) {
+    return "unchanged";
+  }
+  if (action === "settle" || action === "wake") {
+    yield* callT3McpTool(session, 32, "t3_thread_organize", {
+      threadId,
+      action: action === "wake" ? "unsettle" : "settle",
+    });
+  }
+  const generation = (previous?.generation ?? 0) + 1;
+  const sent = action === "notify" || action === "create" || action === "wake";
+  if (sent) {
+    const message = [
+      "Nestor decision briefing. Display only the report below, without taking action. On subsequent owner replies, help resolve their decision in the named repository. Verify the current revision before acting. For an explicit dismissal, use nestor_digest_get for this repo and nestor_digest_ack with only the matching nonempty IDs. Never acknowledge an entire batch for one member.",
+      `# Nestor · ${repo}`,
+      ...inbox.decisions.map((d) => d.line),
+    ].join("\n\n");
+    yield* callT3McpTool(session, 33, "t3_thread_send", {
+      threadId,
+      mode: "queue",
+      message,
+      clientRequestId: inboxId([threadId, generation, ...keys]),
+    });
+  }
+  return { state: { threadId, generation, keys }, sent };
+});
+
+export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
+  runner: CommandRunner["Service"],
+  config: T3McpClientConfig,
+  inbox: ProjectInbox
+) {
+  const file = path.join(
+    inbox.directory,
+    `${inboxId([inbox.repo.toLowerCase()])}.json`
+  );
+  const previous = (yield* loadInbox(file)) ?? undefined;
+  if (
+    previous &&
+    inbox.threadId !== undefined &&
+    previous.threadId !== inbox.threadId
+  ) {
+    return yield* Effect.fail(
+      adapterError("This repository already has another inbox.")
+    );
+  }
+  const keys = inbox.decisions.map((d) => d.key).toSorted();
+  if (!previous && inbox.threadId === undefined && keys.length === 0) {
+    return "unchanged";
+  }
+  if (
+    previous &&
+    keys.every((key) => previous.keys.includes(key)) &&
+    (keys.length > 0 || previous.keys.length === 0)
+  ) {
+    if (previous.keys.length !== keys.length) {
+      yield* saveInbox(file, { ...previous, keys });
+    }
+    return "unchanged";
+  }
+  const next = yield* withT3McpSession(
+    runner,
+    config,
+    "approval-required",
+    (session) => notifyInbox(session, inbox, previous, keys)
+  );
+  if (Predicate.isString(next)) {
+    return next;
+  }
+  yield* saveInbox(file, next.state);
+  return next.sent ? "sent" : "settled";
+});

@@ -4,8 +4,12 @@
 
 Run `moon run cli:build` to bundle `.artifacts/cli/main.js` and `.artifacts/cli/pull.js` (`moon run cli:daemon` runs the self-contained external polling service, and `moon run cli:pull` runs a single `--once` pull cycle).
 
-## Single-repository briefing
+## Project inboxes
 
-With the Nestor URL and bearer token loaded and GitHub CLI signed in, run `moon run cli:pull -- --briefing-only --repo Hebilicious/gommage` to print one report. Set `NESTOR_BRIEFING_THREAD` to a dedicated T3 thread ID to queue the report there. The thread must accept an approval-required MCP session. Use `cli:daemon` with the same flags for recurring reports. Keep the thread dedicated to one repository. The sender checks the last 20 messages and skips an unchanged report.
+With the Worker credentials loaded and GitHub CLI signed in, run `moon run cli:pull -- --briefing-only --repo Hebilicious/gommage` to print the full report, including queued work and unclassified PRs.
 
-Briefing mode reads GitHub and the Worker digest. It never claims a job or runs a sweep. A PR whose head has changed awaits a fresh classification. Older Workers omit pending jobs, so the report labels that data unavailable.
+Use `moon run cli:daemon -- --inbox` for recurring T3 delivery across enabled repositories. Add `--repo Hebilicious/gommage` to limit delivery to one repository. Use `cli:pull` with the same flags for a single pass. Neither mode claims jobs or runs sweeps.
+
+Nestor creates a dedicated conversation in the Nestor T3 project on the first decision. To reuse an existing conversation, set `NESTOR_BRIEFING_THREAD` and pass `--repo` on the first run. This also works with `--briefing-only`. The thread must accept an approval-required MCP session. Unset the variable before polling multiple repositories. The laptop stores thread IDs and decision keys under `$XDG_STATE_HOME/nestor/inboxes` (default `~/.local/state/nestor/inboxes`).
+
+Reply in the conversation to investigate or dismiss a decision. Once the last decision is acknowledged, closed or superseded, Nestor settles the thread on the next poll. New decisions wake it. Nestor waits while a run or approval is pending or the thread is archived or snoozed.

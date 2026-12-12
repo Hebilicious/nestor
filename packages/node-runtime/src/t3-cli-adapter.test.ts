@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
 
 import {
   NestorControlPlane,
@@ -2459,18 +2461,56 @@ testEffect(
 );
 
 testEffect(
-  "A briefing sends only changes, including a return to an earlier report",
+  "Project inboxes notify once per new decision, defer during discussion and settle silently",
   () =>
     Effect.gen(function* () {
-      const history: { itemId: string; text: string }[] = [];
+      let requests = 0;
+      let busy = false;
+      let settled = false;
+      const actions: string[] = [];
       const server = makeFakeT3McpFetch((name, args) => {
-        if (name === "t3_thread_read") {
-          return { content: [], structuredContent: { items: history } };
+        if (name === "t3_project_list") {
+          return {
+            content: [],
+            structuredContent: {
+              projects: [{ id: "project", workspaceRoot: "/fixture" }],
+              nextCursor: null,
+            },
+          };
         }
-        assert.equal(name, "t3_thread_send");
-        const message = args?.message;
-        assert.ok(Predicate.isString(message));
-        history.push({ itemId: String(history.length), text: message });
+        if (name === "t3_thread_launch") {
+          actions.push("create");
+          return { content: [], structuredContent: { threadId: "pilot" } };
+        }
+        if (args?.threadId === "adopted") {
+          if (name === "t3_thread_send") {
+            actions.push("send adopted");
+          }
+        } else {
+          assert.equal(args?.threadId, "pilot");
+        }
+        if (name === "t3_thread_read") {
+          return {
+            content: [],
+            structuredContent: {
+              thread: {
+                settled,
+                snoozed: false,
+                archived: false,
+                pendingRequestCount: requests,
+                activeRunId: busy ? "run" : null,
+                status: busy ? "running" : "completed",
+              },
+            },
+          };
+        }
+        if (name === "t3_thread_organize") {
+          settled = args?.action === "settle";
+          actions.push(settled ? "settle" : "unsettle");
+        } else {
+          assert.equal(name, "t3_thread_send");
+          actions.push("send");
+        }
         return { content: [], structuredContent: { runId: "briefing" } };
       });
       const runner = CommandRunner.of({
@@ -2481,8 +2521,23 @@ testEffect(
             stdout: "Issued MCP client session test local\nToken: fixture\n",
           }),
       });
-      for (const report of ["queued", "queued", "running", "queued"]) {
-        yield* deliverBriefing(
+      const directory = yield* Effect.acquireRelease(
+        Effect.promise(async () => {
+          const dir = path.join(import.meta.dirname, "../../../.tmp");
+          await mkdir(dir, { recursive: true });
+          return await mkdtemp(path.join(dir, "inbox-"));
+        }),
+        (dir) =>
+          Effect.promise(async () => {
+            await rm(dir, { recursive: true, force: true });
+          })
+      );
+      const deliver = (
+        repo: string,
+        threadId: string | undefined,
+        ...keys: string[]
+      ) =>
+        deliverBriefing(
           runner,
           {
             baseDir: "/fixture",
@@ -2490,21 +2545,49 @@ testEffect(
             mcpUrl: "http://localhost:9000/mcp",
             fetch: server.fetchFn,
           },
-          "pilot",
-          report
+          {
+            directory,
+            projectRoot: "/fixture",
+            repo,
+            threadId,
+            decisions: keys.map((key) => ({ key, line: key })),
+          }
         );
-      }
-      assert.deepEqual(
-        history.map((item) => item.text.split("\n").at(-1)),
-        ["queued", "running", "queued"]
-      );
+      const poll = (...keys: string[]) =>
+        deliver("owner/project", undefined, ...keys);
+      yield* poll();
+      assert.equal(server.calls.length, 0);
+      yield* poll("a", "b");
+      yield* poll("b", "a");
+      yield* poll("a");
+      busy = true;
+      yield* poll();
+      assert.deepEqual(actions, ["create", "send"]);
+      busy = false;
+      requests = 1;
+      assert.equal(yield* poll(), "deferred");
+      requests = 0;
+      yield* poll();
+      yield* poll();
+      yield* poll("a");
+      assert.deepEqual(actions, [
+        "create",
+        "send",
+        "settle",
+        "unsettle",
+        "send",
+      ]);
       assert.equal(
         new Set(
           server.calls
-            .filter((call) => call.name === "t3_thread_send")
-            .map((call) => call.args?.clientRequestId)
+            .filter((c) => c.name === "t3_thread_send")
+            .map((c) => c.args?.clientRequestId)
         ).size,
-        3
+        2
       );
-    })
+      assert.equal(yield* deliver("owner/second", "adopted", "a"), "sent");
+      assert.deepEqual(actions.slice(-2), ["send adopted", "send"]);
+      assert.equal(yield* deliver("owner/second", undefined, "a"), "unchanged");
+      assert.equal(yield* poll("a"), "unchanged");
+    }).pipe(Effect.scoped)
 );
