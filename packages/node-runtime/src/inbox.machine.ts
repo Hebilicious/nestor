@@ -38,7 +38,14 @@ const machine = setupEffect({
             thread.snoozed ||
             thread.activeRunId !== null ||
             thread.pendingRequestCount > 0 ||
-            !["completed", "idle"].includes(thread.status)
+            ![
+              "completed",
+              "idle",
+              "failed",
+              "interrupted",
+              "cancelled",
+              "rolled_back",
+            ].includes(thread.status)
           ) {
             return { target: "defer" };
           }

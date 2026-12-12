@@ -2464,6 +2464,7 @@ testEffect(
   "Project inboxes notify once per new decision, defer during discussion and settle silently",
   () =>
     Effect.gen(function* () {
+      let idleStatus = "completed";
       let requests = 0;
       let busy = false;
       let settled = false;
@@ -2499,7 +2500,7 @@ testEffect(
                 archived: false,
                 pendingRequestCount: requests,
                 activeRunId: busy ? "run" : null,
-                status: busy ? "running" : "completed",
+                status: busy ? "running" : idleStatus,
               },
             },
           };
@@ -2589,5 +2590,7 @@ testEffect(
       assert.deepEqual(actions.slice(-2), ["send adopted", "send"]);
       assert.equal(yield* deliver("owner/second", undefined, "a"), "unchanged");
       assert.equal(yield* poll("a"), "unchanged");
+      idleStatus = "failed";
+      assert.equal(yield* poll("c"), "sent");
     }).pipe(Effect.scoped)
 );
