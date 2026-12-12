@@ -305,7 +305,7 @@ function createPullProgram(): Effect.Effect<
               "nestor",
               "inboxes"
             ),
-            projectRoot: path.join(reposRoot, "nestor"),
+            reposRoot,
             repo: slug,
             candidates: [...routing.impl, ...routing.review],
             decisions,

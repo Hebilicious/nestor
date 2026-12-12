@@ -3,6 +3,8 @@ import { Schema } from "effect";
 import { initialTransition, transition } from "xstate";
 
 export const InboxThread = Schema.Struct({
+  projectId: Schema.String,
+  worktreePath: Schema.NullOr(Schema.String),
   providerInstanceId: Schema.String,
   latestRunId: Schema.NullOr(Schema.String),
   activeRunId: Schema.NullOr(Schema.String),

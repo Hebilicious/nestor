@@ -10,7 +10,9 @@ With the Worker credentials loaded and GitHub CLI signed in, run `moon run cli:p
 
 Use `moon run cli:daemon -- --inbox` for recurring T3 delivery across enabled repositories. Add `--repo Hebilicious/gommage` to limit delivery to one repository. Use `cli:pull` with the same flags for a single pass. Neither mode claims jobs or runs sweeps.
 
-Nestor creates a dedicated conversation in the Nestor T3 project on the first decision. To reuse an existing conversation, set `NESTOR_BRIEFING_THREAD` and pass `--repo` on the first run. This also works with `--briefing-only`. The thread must accept an approval-required MCP session. Unset the variable before polling multiple repositories. The laptop stores thread IDs and decision keys under `$XDG_STATE_HOME/nestor/inboxes` (default `~/.local/state/nestor/inboxes`).
+On the first decision, Nestor opens a conversation in the target repository’s T3 project. It looks under `NESTOR_REPOS_ROOT` (default `~/GitHub`), clones missing repositories with GitHub CLI and verifies the checkout root and GitHub origin. It uses a short-lived full-access T3 client only to register a missing project. The thread runs with approval required at the checkout root so the project’s instructions and skills apply.
+
+Older inboxes opened in Nestor move to new conversations in the target projects when idle. The previous conversations retain their history. A pinned thread must already belong to the target project. To reuse an existing conversation, set `NESTOR_BRIEFING_THREAD` and pass `--repo` on the first run. This also works with `--briefing-only`. The thread must accept an approval-required MCP session. Unset the variable before polling multiple repositories. The laptop stores thread IDs and decision keys under `$XDG_STATE_HOME/nestor/inboxes` (default `~/.local/state/nestor/inboxes`).
 
 Reply in the conversation to investigate or dismiss a decision. Once the last decision is acknowledged, closed or superseded, Nestor settles the thread on the next poll. New decisions wake it. Nestor waits while a run or approval is pending or the thread is archived or snoozed.
 

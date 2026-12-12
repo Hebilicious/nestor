@@ -2465,22 +2465,71 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   let provider = "claudeAgent";
   let failure: string | null = null;
   const errors: string[] = [];
-  const state = { timedOut: false, requests: 0, busy: false };
+  const state = {
+    missing: false,
+    registered: true,
+    wrongOrigin: false,
+    misplaced: false,
+    timedOut: false,
+    requests: 0,
+    busy: false,
+  };
   let settled = false;
   const actions: string[] = [];
-  const server = makeFakeT3McpFetch((name, args) => {
+  const readThread = (projectId: string) => ({
+    content: [],
+    structuredContent: {
+      items: [{ runId: "briefing", type: "assistant_message", text: failure }],
+      thread: {
+        projectId: state.misplaced ? "nestor" : projectId,
+        worktreePath: null,
+        providerInstanceId: provider,
+        latestRunId: "briefing",
+        settled,
+        snoozed: false,
+        archived: false,
+        pendingRequestCount: state.requests,
+        activeRunId: state.busy ? "run" : null,
+        status: state.busy ? "running" : idleStatus,
+      },
+    },
+  });
+  const projectCall = (
+    name: string,
+    args: Schema.JsonObject | undefined
+  ): Schema.JsonObject => {
     if (name === "t3_project_list") {
       return {
         content: [],
         structuredContent: {
-          projects: [{ id: "project", workspaceRoot: "/fixture" }],
+          projects: state.registered
+            ? [
+                { id: "project", workspaceRoot: "/fixture/project" },
+                { id: "second", workspaceRoot: "/fixture/second" },
+              ]
+            : [],
           nextCursor: null,
         },
       };
     }
-    if (name === "t3_thread_launch") {
-      actions.push("create");
-      return { content: [], structuredContent: { threadId: "pilot" } };
+    if (name === "t3_project_create") {
+      assert.equal(args?.workspaceRoot, "/fixture/project");
+      state.registered = true;
+      actions.push("register");
+      return {
+        content: [],
+        structuredContent: { id: "project", workspaceRoot: "/fixture/project" },
+      };
+    }
+    assert.equal(name, "t3_thread_launch");
+    assert.equal(args?.projectId, "project");
+    assert.deepEqual(args?.workspaceStrategy, { type: "root" });
+    actions.push("create");
+    return { content: [], structuredContent: { threadId: "pilot" } };
+  };
+  const server = makeFakeT3McpFetch((name, args) => {
+    if (name.startsWith("t3_project_") || name === "t3_thread_launch") {
+      return projectCall(name, args);
     }
     if (name === "t3_thread_wait") {
       failure = errors.shift() ?? null;
@@ -2512,24 +2561,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
       assert.equal(args?.threadId, "pilot");
     }
     if (name === "t3_thread_read") {
-      return {
-        content: [],
-        structuredContent: {
-          items: [
-            { runId: "briefing", type: "assistant_message", text: failure },
-          ],
-          thread: {
-            providerInstanceId: provider,
-            latestRunId: "briefing",
-            settled,
-            snoozed: false,
-            archived: false,
-            pendingRequestCount: state.requests,
-            activeRunId: state.busy ? "run" : null,
-            status: state.busy ? "running" : idleStatus,
-          },
-        },
-      };
+      return readThread(args?.threadId === "adopted" ? "second" : "project");
     }
     if (name === "t3_thread_organize") {
       settled = args?.action === "settle";
@@ -2541,12 +2573,37 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     return { content: [], structuredContent: { runId: "briefing" } };
   });
   const runner = CommandRunner.of({
-    run: () =>
-      Effect.succeed({
+    run: ({ command, args }) => {
+      if (command === "gh") {
+        assert.deepEqual(args, [
+          "repo",
+          "clone",
+          "owner/project",
+          "/fixture/project",
+        ]);
+        actions.push("clone");
+        state.missing = false;
+        return Effect.succeed({ exitCode: 0, stderr: "", stdout: "" });
+      }
+      if (command === "git") {
+        const root = args[1] ?? "";
+        const slug = state.wrongOrigin
+          ? "someone/else"
+          : `owner/${path.basename(root)}`;
+        return Effect.succeed({
+          exitCode: state.missing ? 1 : 0,
+          stderr: "",
+          stdout: args.includes("rev-parse")
+            ? root
+            : `git@github.com:${slug}.git`,
+        });
+      }
+      return Effect.succeed({
         exitCode: 0,
         stderr: "",
         stdout: "Issued MCP client session test local\nToken: fixture\n",
-      }),
+      });
+    },
   });
   const directory = yield* Effect.acquireRelease(
     Effect.promise(async () => {
@@ -2580,7 +2637,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
           options: {},
         })),
         directory,
-        projectRoot: "/fixture",
+        reposRoot: "/fixture",
         repo,
         threadId,
         decisions: keys.map((key) => ({ key, line: key })),
@@ -2685,4 +2742,56 @@ testEffect(
       assert.equal(yield* poll("d"), "sent");
       assert.deepEqual(actions, ["create", "send", "send"]);
     }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "First decision clones and registers the target before the root thread starts",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, actions } = yield* inboxFixture();
+      state.missing = true;
+      state.registered = false;
+      yield* poll();
+      assert.deepEqual(actions, []);
+      yield* poll("a");
+      assert.deepEqual(actions, ["clone", "register", "create", "send"]);
+    }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "A conflicting origin stops delivery before T3 sees the decision",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, actions } = yield* inboxFixture();
+      state.wrongOrigin = true;
+      assert.ok(Result.isFailure(yield* Effect.result(poll("a"))));
+      assert.deepEqual(actions, []);
+    }).pipe(Effect.scoped)
+);
+
+testEffect("A pin in another project cannot receive an inbox", () =>
+  Effect.gen(function* () {
+    const { deliver, state, actions } = yield* inboxFixture();
+    state.misplaced = true;
+    assert.ok(
+      Result.isFailure(
+        yield* Effect.result(deliver("owner/project", "adopted", "a"))
+      )
+    );
+    assert.deepEqual(actions, []);
+  }).pipe(Effect.scoped)
+);
+
+testEffect("Move a legacy inbox only after the old conversation is idle", () =>
+  Effect.gen(function* () {
+    const { poll, actions, state } = yield* inboxFixture();
+    yield* poll("old");
+    state.misplaced = true;
+    state.busy = true;
+    assert.equal(yield* poll("new"), "deferred");
+    state.busy = false;
+    assert.equal(yield* poll("new"), "sent");
+    assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
+    assert.equal(yield* poll("new"), "unchanged");
+  }).pipe(Effect.scoped)
 );
