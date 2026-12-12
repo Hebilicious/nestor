@@ -99,6 +99,7 @@ function toCloudflareQuestion(
   }
   if (question.type === "choice") {
     const criteria: Record<string, string | null> = {};
+    // Gemini Decision 1 rejects null descriptions (Cloudflare error 7003). Use the label for undescribed choices.
     for (const choice of question.choices ?? []) {
       criteria[choice] =
         question.choiceCriteria?.[choice] ??
@@ -182,6 +183,7 @@ function decodeClefResponse(
       answers: Object.entries(parsed.answers).map(([id, entry]) =>
         mapCloudflareAnswer(id, entry)
       ),
+      // Gemini omits the model in its response. Provider attribution uses the ID passed to AI.run.
       model: requestedModel,
     })),
     Effect.mapError((cause) =>
