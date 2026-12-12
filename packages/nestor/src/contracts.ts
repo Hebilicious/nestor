@@ -473,6 +473,11 @@ export const JobsApproveOutputSchema = Schema.Struct({
 export type JobsApproveOutput = typeof JobsApproveOutputSchema.Type;
 
 export const DigestItemSchema = Schema.Struct({
+  batchRefs: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ number: Schema.Int, headRefOid: Schema.String })
+    )
+  ),
   headSha: Schema.NullOr(Schema.String),
   id: Schema.String,
   implModel: Schema.NullOr(Schema.String),

@@ -455,12 +455,23 @@ testEffect(
       const { layer } = makeControlPlaneLayer({
         claimHandler: () => Effect.die("A briefing claimed a job"),
         digest: {
-          totalItems: 4,
+          totalItems: 5,
           projects: [
             {
               blocked: [job, { ...job, refNumber: 9 }],
               pending: [
                 { ...job, kind: "skills", refNumber: null, status: "queued" },
+                {
+                  ...job,
+                  kind: "renovate",
+                  status: "queued",
+                  refNumber: null,
+                  batchRefs: [
+                    { number: 9, headRefOid: job.headSha },
+                    { number: 12, headRefOid: job.headSha },
+                    { number: 13, headRefOid: job.headSha },
+                  ],
+                },
               ],
               repo,
               shipped: [],
@@ -487,6 +498,7 @@ testEffect(
             : [
                 [{ number: 9, head: { sha: "b".repeat(40) } }],
                 [{ number: 10, head: { sha: job.headSha } }],
+                [{ number: 12, head: { sha: job.headSha } }],
               ];
           return Effect.succeed({
             exitCode: 0,
@@ -509,6 +521,8 @@ testEffect(
       assert.equal(reports.length, 1);
       const report = reports.join("");
       assert.match(report, /skills — queued/u);
+      assert.match(report, /renovate .*#12.*queued/u);
+      assert.doesNotMatch(report, /PR .*#12|renovate .*#9/u);
       assert.match(report, /PR .*#9.* at bbbbbbbbbb/u);
       assert.match(report, /review .*#10.*needs review/u);
       assert.match(report, /Renovate dashboard .*#11/u);

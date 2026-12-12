@@ -53,6 +53,12 @@ function section(title: string, lines: readonly string[]): string {
   return [`**${title}**`, ...lines.map((line) => `- ${line}`)].join("\n");
 }
 
+const expandBatch = (item: DigestItem): readonly DigestItem[] =>
+  item.batchRefs?.map(({ number, headRefOid }) => ({
+    ...item,
+    refNumber: number,
+    headSha: headRefOid,
+  })) ?? [item];
 function formatBriefing(
   repo: string,
   project: ProjectDigestGroup | undefined,
@@ -76,9 +82,10 @@ function formatBriefing(
       (ref.head === null || ref.head === item.headSha)
     );
   };
-  const blocked = project?.blocked.filter(current) ?? [];
-  const review = project?.worthReview.filter(current) ?? [];
-  const pending = project?.pending?.filter(current) ?? [];
+  const blocked = project?.blocked.flatMap(expandBatch).filter(current) ?? [];
+  const review =
+    project?.worthReview.flatMap(expandBatch).filter(current) ?? [];
+  const pending = project?.pending?.flatMap(expandBatch).filter(current) ?? [];
   const classified = new Set(
     [...blocked, ...review, ...pending]
       .filter((item) => item.kind !== "docs")

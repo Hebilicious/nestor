@@ -10,12 +10,13 @@ import type {
   NestorStorageError,
   ProjectDigestGroup,
 } from "./contracts.ts";
+import { parseRenovateBatchMetadata } from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
 
 type DigestBucket = "pending" | "shipped" | "worthReview" | "blocked";
 
 function toDigestItem(record: AgentLedgerRecord): DigestItem {
-  return {
+  const item = {
     headSha: record.headSha,
     id: record.id,
     implModel: record.implModel,
@@ -29,6 +30,19 @@ function toDigestItem(record: AgentLedgerRecord): DigestItem {
     summary: record.summary,
     updatedAt: record.updatedAt,
   };
+  const batch =
+    record.kind === "renovate"
+      ? parseRenovateBatchMetadata(record.classifierJson)
+      : null;
+  return batch === null
+    ? item
+    : {
+        ...item,
+        batchRefs: batch.prs.map(({ number, headRefOid }) => ({
+          number,
+          headRefOid,
+        })),
+      };
 }
 
 const DIGEST_BUCKET_BY_STATUS: Readonly<

@@ -512,6 +512,27 @@
                   "items": {
                     "additionalProperties": true,
                     "properties": {
+                      "batchRefs": {
+                        "items": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "headRefOid": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "number",
+                            "headRefOid"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "headSha": {
                         "anyOf": [
                           {
@@ -644,6 +665,27 @@
                   "items": {
                     "additionalProperties": true,
                     "properties": {
+                      "batchRefs": {
+                        "items": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "headRefOid": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "number",
+                            "headRefOid"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "headSha": {
                         "anyOf": [
                           {
@@ -779,6 +821,27 @@
                   "items": {
                     "additionalProperties": true,
                     "properties": {
+                      "batchRefs": {
+                        "items": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "headRefOid": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "number",
+                            "headRefOid"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "headSha": {
                         "anyOf": [
                           {
@@ -911,6 +974,27 @@
                   "items": {
                     "additionalProperties": true,
                     "properties": {
+                      "batchRefs": {
+                        "items": {
+                          "additionalProperties": true,
+                          "properties": {
+                            "headRefOid": {
+                              "type": "string"
+                            },
+                            "number": {
+                              "maximum": 9007199254740991,
+                              "minimum": -9007199254740991,
+                              "type": "integer"
+                            }
+                          },
+                          "required": [
+                            "number",
+                            "headRefOid"
+                          ],
+                          "type": "object"
+                        },
+                        "type": "array"
+                      },
                       "headSha": {
                         "anyOf": [
                           {

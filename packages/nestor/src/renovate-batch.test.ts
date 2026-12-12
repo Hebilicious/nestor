@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
+import { getProjectDigest } from "./digest.ts";
 import type { GitHubPullRequestSummary, GitHubRepoSnapshot } from "./github.ts";
 import { GitHubClient } from "./github.ts";
 import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
@@ -258,6 +259,15 @@ testEffect(
               job.status === "queued"
           );
           assert.equal(batchJobs.length, 1);
+          const digest = yield* getProjectDigest({
+            repo,
+            includePending: true,
+          });
+          assert.deepEqual(digest.projects[0]?.pending?.[0]?.batchRefs, [
+            { number: 12, headRefOid: "sha-major-12" },
+            { number: 13, headRefOid: "sha-conflict-13" },
+            { number: 14, headRefOid: "sha-fail-14" },
+          ]);
           assert.equal(
             batchJobs[0]?.idempotencyKey,
             "Hebilicious/gommage:renovate-batch:12@sha-major-12,13@sha-conflict-13,14@sha-fail-14"
