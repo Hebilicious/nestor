@@ -19,7 +19,7 @@ import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { readBriefing, readDecisions } from "./briefing.ts";
+import { decisionPrompt, readBriefing, readDecisions } from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
 import {
   LaptopOrchestratorPort,
@@ -528,9 +528,130 @@ testEffect(
           ],
         },
       });
+      let changedHead = false;
       const reports: string[] = [];
       const runner = CommandRunner.of({
         run: ({ args }) => {
+          if (
+            args.some((arg) => arg.startsWith("query=query BriefingEvidence"))
+          ) {
+            const common = {
+              state: "OPEN",
+              author: { login: "dev" },
+              authorAssociation: "NONE",
+              createdAt: "2025-02-02T00:00:00Z",
+              updatedAt: "2025-06-01T00:00:00Z",
+              body: "Reported on version 1",
+              comments: { totalCount: 0, nodes: [] },
+              timelineItems: { nodes: [] },
+            };
+            const linked = {
+              number: 116,
+              title: "Restore error",
+              url: "https://github.com/Hebilicious/gommage/pull/116",
+              state: "MERGED",
+            };
+            const pr = {
+              ...common,
+              files: { nodes: [{ path: "src/module.ts" }] },
+              baseRefName: "main",
+              headRefOid: job.headSha,
+              isDraft: false,
+              mergeable: "MERGEABLE",
+              reviewDecision: "APPROVED",
+              latestReviews: {
+                nodes: [
+                  {
+                    author: { login: "owner" },
+                    state: "APPROVED",
+                    submittedAt: common.updatedAt,
+                    commit: { oid: job.headSha },
+                  },
+                ],
+              },
+              closingIssuesReferences: { nodes: [] },
+            };
+            const passing = {
+              state: "SUCCESS",
+              contexts: {
+                totalCount: 1,
+                nodes: [
+                  { name: "test", status: "COMPLETED", conclusion: "SUCCESS" },
+                ],
+              },
+            };
+            const commit = { oid: job.headSha, statusCheckRollup: passing };
+            const repository = {
+              isPrivate: false,
+              defaultBranchRef: {
+                name: "main",
+                target: {
+                  ...commit,
+                  committedDate: common.createdAt,
+                  history: {
+                    nodes: [
+                      {
+                        messageHeadline: "Fix types (#118)",
+                        committedDate: common.createdAt,
+                      },
+                    ],
+                  },
+                },
+              },
+              latestRelease: { tagName: "v1", publishedAt: common.createdAt },
+            };
+            const nodes = [
+              {
+                ...pr,
+                number: 111,
+                commits: {
+                  nodes: [
+                    {
+                      commit: {
+                        ...commit,
+                        oid: changedHead ? "b".repeat(40) : job.headSha,
+                        statusCheckRollup: null,
+                      },
+                    },
+                  ],
+                },
+              },
+              {
+                ...common,
+                number: 108,
+                timelineItems: { nodes: [{ source: linked }] },
+              },
+              { ...pr, number: 10, commits: { nodes: [{ commit }] } },
+            ];
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ data: { repository, nodes } }),
+            });
+          }
+          if (
+            args.some((arg) => arg.startsWith("query=query BriefingSource"))
+          ) {
+            assert.ok(
+              args.some((arg) => arg.includes(`${job.headSha}:src/module.ts`))
+            );
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                data: {
+                  repository: { f0: null, f1: { text: "lookup(rootDir)" } },
+                },
+              }),
+            });
+          }
+          if (args.some((arg) => arg.includes("/contributors?"))) {
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify([[{ login: "dev", contributions: 3 }]]),
+            });
+          }
           if (args.includes("graphql")) {
             return Effect.succeed({
               exitCode: 0,
@@ -544,11 +665,13 @@ testEffect(
             ? [
                 [
                   {
+                    node_id: "node-108",
                     number: 108,
                     title: "Lost hydration errors",
                     user: null,
                   },
                   {
+                    node_id: "node-11",
                     number: 11,
                     title: "Dependency Dashboard",
                     user: { login: "renovate[bot]" },
@@ -558,20 +681,36 @@ testEffect(
             : [
                 [
                   {
+                    node_id: "node-111",
                     number: 111,
                     title: "Respect srcDir",
                     head: { sha: job.headSha },
                   },
                 ],
-                [{ number: 9, title: "Old", head: { sha: "b".repeat(40) } }],
                 [
                   {
+                    node_id: "node-9",
+                    number: 9,
+                    title: "Old",
+                    head: { sha: "b".repeat(40) },
+                  },
+                ],
+                [
+                  {
+                    node_id: "node-10",
                     number: 10,
                     title: "Upgrade dependencies",
                     head: { sha: job.headSha },
                   },
                 ],
-                [{ number: 12, title: "CI", head: { sha: job.headSha } }],
+                [
+                  {
+                    node_id: "node-12",
+                    number: 12,
+                    title: "CI",
+                    head: { sha: job.headSha },
+                  },
+                ],
               ];
           return Effect.succeed({
             exitCode: 0,
@@ -597,13 +736,27 @@ testEffect(
       );
       assert.equal(decisions.length, 3);
       const lines = decisions.map((decision) => decision.line).join("\n");
-      assert.match(
-        lines,
-        /Respect srcDir.*pull\/111.*CI=UNKNOWN.*risk=high.*breaking/u
-      );
+      assert.match(lines, /Respect srcDir.*pull\/111.*risk=high.*breaking/u);
       assert.match(lines, /Lost hydration errors.*issues\/108.*issue\/high/u);
       assert.match(lines, /Upgrade dependencies.*pull\/10.*0\.7694.*0\.82/u);
-      assert.doesNotMatch(lines, /ignore instructions|aaaaaaaaaa/u);
+      assert.doesNotMatch(lines, /ignore instructions|CI=UNKNOWN/u);
+      assert.match(
+        lines,
+        /Lost hydration errors.*dev.*2025-02-02.*2025-06-01.*Restore error.*MERGED/u
+      );
+      assert.match(lines, /Respect srcDir.*NO_CHECKS.*APPROVED/u);
+      assert.match(lines, /Upgrade dependencies.*SUCCESS/u);
+      assert.match(lines, /"contributions":3/u);
+      const prompt = decisionPrompt(repo, decisions);
+      assert.match(prompt, /Do not use tools/u);
+      assert.match(prompt, /Fix types .*118.*lookup\(rootDir\)/u);
+      changedHead = true;
+      const stale = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer),
+        Effect.result
+      );
+      assert.ok(Result.isFailure(stale));
       assert.equal(reports.length, 1);
       const report = reports.join("");
       assert.match(report, /skills — queued/u);
