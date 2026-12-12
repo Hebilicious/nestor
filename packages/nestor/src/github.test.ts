@@ -193,7 +193,7 @@ testEffect(
                       additions: 4,
                       deletions: 4,
                       patch:
-                        "-      - uses: actions/checkout@v6.0.2\n+      - uses: actions/checkout@v7.0.1\n".repeat(
+                        "-      - uses: actions/setup-node@v4\n+      - uses: actions/setup-node@v5\n".repeat(
                           4
                         ),
                     },
@@ -433,7 +433,7 @@ testEffect(
         assert.equal(activeRepo.latestRelease, "v0.1.0");
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
         assert.equal(
-          activeRepo.pullRequests[0]?.verifiedCheckoutHead,
+          activeRepo.pullRequests[0]?.verifiedActionUpgradeHead,
           "deadbeef1234"
         );
         assert.equal(activeRepo.pullRequests[0]?.checksState, "SUCCESS");

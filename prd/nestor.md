@@ -322,7 +322,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | PR Class | Merge Owner | Gate |
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
-| **Renovate checkout upgrades** | **Nestor** | Green CI, mergeable, no unresolved reviews, and complete GitHub comparison containing only version increases of `actions/checkout` in existing workflows, including major upgrades. Bind auto-merge to that exact head. |
+| **Renovate GitHub Actions upgrades** | **Nestor** | Green CI, mergeable, no unresolved reviews, and complete GitHub comparison containing only numeric version increases in existing workflow `uses:` steps, including major upgrades. The publisher, action, subpath and tag precision must stay the same. Mixed edits and SHA changes require review. Bind auto-merge to that exact head. |
 | **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Kazix Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`; legacy `changeset-release/*` by `heb-release` during migration) | **Nestor** | Deterministic check (only `package.json` / `jsr.json` / `Cargo.toml` / `Cargo.lock` / `pyproject.toml` / `CHANGELOG.md` / `.kazix/{notes,releases}/*` or legacy `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |

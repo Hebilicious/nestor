@@ -2,7 +2,7 @@ import { Schema } from "effect";
 
 import type { GitHubPullRequestSummary } from "./github.ts";
 
-export const CheckoutComparison = Schema.Struct({
+export const ActionUpgradeComparison = Schema.Struct({
   files: Schema.Array(
     Schema.Struct({
       additions: Schema.Int,
@@ -15,10 +15,37 @@ export const CheckoutComparison = Schema.Struct({
 });
 
 const workflow = /^\.github\/workflows\/[^/]+\.ya?ml$/u;
-const checkout =
-  /^(?<prefix> +(?:- +)?uses: +actions\/checkout@v)(?<version>\d{1,6}(?:\.\d{1,6}){0,2})$/u;
+const actionRef =
+  /^(?<prefix> +(?:- +)?uses: +[\w-]+\/[\w.-]+(?:\/[\w-][\w.-]*)*@v?)(?<version>\d{1,6}(?:\.\d{1,6}){0,2})$/u;
 
-export function checkoutCandidate(pr: GitHubPullRequestSummary): boolean {
+function isUpgrade(removed: string, added: string): boolean {
+  const before = actionRef.exec(removed.slice(1))?.groups;
+  const after = actionRef.exec(added.slice(1))?.groups;
+  if (
+    !added.startsWith("+") ||
+    before?.version === undefined ||
+    after?.version === undefined ||
+    before.prefix !== after.prefix
+  ) {
+    return false;
+  }
+  const oldParts = before.version.split(".").map(Number);
+  const newParts = after.version.split(".").map(Number);
+  if (oldParts.length !== newParts.length) {
+    return false;
+  }
+  for (const [index, value] of oldParts.entries()) {
+    const updated = newParts[index];
+    if (updated !== undefined && updated !== value) {
+      return updated > value;
+    }
+  }
+  return false;
+}
+
+export function isActionUpgradeCandidate(
+  pr: GitHubPullRequestSummary
+): boolean {
   return (
     !pr.isCrossRepository &&
     !pr.isDraft &&
@@ -34,7 +61,7 @@ export function checkoutCandidate(pr: GitHubPullRequestSummary): boolean {
 }
 
 function onlyUpgrades(
-  file: (typeof CheckoutComparison.Type)["files"][number]
+  file: (typeof ActionUpgradeComparison.Type)["files"][number]
 ): boolean {
   if (
     file.status !== "modified" ||
@@ -54,31 +81,29 @@ function onlyUpgrades(
     if (!line.startsWith("-")) {
       continue;
     }
-    const next = lines[i + 1] ?? "";
-    const before = checkout.exec(line.slice(1))?.groups;
-    const after = checkout.exec(next.slice(1))?.groups;
-    if (
-      !next.startsWith("+") ||
-      before?.version === undefined ||
-      after?.version === undefined ||
-      before.prefix !== after.prefix ||
-      before.version.localeCompare(after.version, "en", { numeric: true }) >= 0
-    ) {
-      return false;
+    const start = i;
+    while (lines[i]?.startsWith("-") === true) {
+      i += 1;
     }
-    upgrades += 1;
-    i += 1;
+    const count = i - start;
+    for (let offset = 0; offset < count; offset += 1) {
+      if (!isUpgrade(lines[start + offset] ?? "", lines[i + offset] ?? "")) {
+        return false;
+      }
+    }
+    upgrades += count;
+    i += count - 1;
   }
   return upgrades === file.additions;
 }
 
-export function verifyCheckoutUpgrade(
+export function verifyActionUpgrade(
   pr: GitHubPullRequestSummary,
-  comparison: typeof CheckoutComparison.Type
+  comparison: typeof ActionUpgradeComparison.Type
 ): boolean {
   const { files } = comparison;
   return (
-    checkoutCandidate(pr) &&
+    isActionUpgradeCandidate(pr) &&
     files.length === pr.changedFiles &&
     files.every(
       (file) => pr.files.includes(file.filename) && onlyUpgrades(file)

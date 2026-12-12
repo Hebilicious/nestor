@@ -463,7 +463,7 @@ function recordNonClassifiedPrSync(params: {
   const idempotencyKey = `${repo}:${outcome.kind}:${pr.number}:${pr.headRefOid}`;
   const isShadowMerge =
     (outcome.outcome === "deterministic_automerge_release" ||
-      outcome.outcome === "deterministic_automerge_checkout") &&
+      outcome.outcome === "deterministic_automerge_action_upgrade") &&
     params.automergeConfig.mode === "shadow";
 
   if (outcome.outcome === "renovate_owns_security") {
@@ -575,7 +575,7 @@ function confirmAutoMergeOnGitHub(params: {
         : {
             deterministicOutcome:
               params.kind === "renovate"
-                ? "deterministic_automerge_checkout"
+                ? "deterministic_automerge_action_upgrade"
                 : "deterministic_automerge_release",
           };
 
@@ -779,7 +779,7 @@ function handleSinglePullRequest(params: {
 
     if (
       policyOutcome.outcome === "deterministic_automerge_release" ||
-      policyOutcome.outcome === "deterministic_automerge_checkout"
+      policyOutcome.outcome === "deterministic_automerge_action_upgrade"
     ) {
       const allowed =
         policyOutcome.kind === "renovate" || params.allowReleaseAutomerge;

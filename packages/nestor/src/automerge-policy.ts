@@ -1,4 +1,4 @@
-import { checkoutCandidate } from "./checkout-upgrade.ts";
+import { isActionUpgradeCandidate } from "./action-upgrade.ts";
 import type { JobKind } from "./contracts.ts";
 import { hasPassingVaporPressBuildCheck, isDocsOnlyPr } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
@@ -16,7 +16,7 @@ export type DeterministicPrPolicyOutcome =
       readonly enqueueClassifier: false;
       readonly enqueueLocalJob: false;
       readonly kind: "renovate";
-      readonly outcome: "deterministic_automerge_checkout";
+      readonly outcome: "deterministic_automerge_action_upgrade";
       readonly prClass: "renovate_routine";
       readonly reason: string;
     }
@@ -322,17 +322,17 @@ function evaluateRenovatePrPolicy(
     };
   }
   if (
-    pr.verifiedCheckoutHead === pr.headRefOid &&
-    checkoutCandidate(pr) &&
+    pr.verifiedActionUpgradeHead === pr.headRefOid &&
+    isActionUpgradeCandidate(pr) &&
     pr.additions + pr.deletions <= maxLoc
   ) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "renovate",
-      outcome: "deterministic_automerge_checkout",
+      outcome: "deterministic_automerge_action_upgrade",
       prClass: "renovate_routine",
-      reason: "Verified checkout version upgrades with green CI.",
+      reason: "Verified GitHub Actions version upgrades with green CI.",
     };
   }
   if (isRenovateMajorPr(pr)) {
