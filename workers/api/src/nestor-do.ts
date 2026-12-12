@@ -37,7 +37,7 @@ import {
   workersAiRunnerLayer,
 } from "@nestor/edge-runtime";
 import type * as Alchemy from "alchemy";
-import { Clock, DateTime, Effect, Layer, Predicate, Schema } from "effect";
+import { Clock, DateTime, Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -168,21 +168,11 @@ export const NestorDOLive = NestorDO.make(
       );
 
       const aiBinding = extractWorkersAiBinding(env);
-      const jevKey =
-        Predicate.hasProperty(env, "TYPESAFE_API_KEY") &&
-        Predicate.isString(env.TYPESAFE_API_KEY)
-          ? env.TYPESAFE_API_KEY.trim()
-          : "";
       const classifierLayer =
         aiBinding === null
           ? unconfiguredDecisionClassifierLayer
           : clefClassifierLayer().pipe(
-              Layer.provide(
-                workersAiRunnerLayer(
-                  aiBinding,
-                  jevKey.length > 0 ? { apiKey: jevKey } : undefined
-                )
-              )
+              Layer.provide(workersAiRunnerLayer(aiBinding))
             );
 
       const githubConfig = extractGitHubAppConfig(env);

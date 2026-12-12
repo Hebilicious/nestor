@@ -49,8 +49,13 @@ export function extractWorkersAiBinding(env: unknown): WorkersAiBinding | null {
   }
   const runMethod = binding.run;
   return {
-    run: async (model, inputs) => {
-      const result: unknown = await runMethod.call(binding, model, inputs);
+    run: async (model, inputs, options) => {
+      const result: unknown = await runMethod.call(
+        binding,
+        model,
+        inputs,
+        options
+      );
       return result;
     },
   };

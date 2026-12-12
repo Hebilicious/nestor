@@ -29,7 +29,7 @@ export type CloudflareQuestion =
     };
 
 export interface CloudflareClefPayload {
-  readonly model: string;
+  readonly model?: string;
   readonly questions: Record<string, CloudflareQuestion>;
   readonly state: Schema.JsonObject;
 }
@@ -38,7 +38,8 @@ export interface WorkersAiBinding {
   // BOUNDARY: Cloudflare env.AI.run accepts untyped model payloads and returns runtime JSON.
   readonly run: (
     model: string,
-    inputs: CloudflareClefPayload
+    inputs: CloudflareClefPayload,
+    options?: { readonly extraHeaders: Record<string, string> }
   ) => Promise<unknown>;
 }
 
@@ -158,7 +159,7 @@ function toWorkersAiUpstreamError(cause: unknown): NestorUpstreamError {
   });
 }
 
-// BOUNDARY: Validate Cloudflare Workers AI Clef response payload with Effect Schema.
+// BOUNDARY: Validate Cloudflare decision model response payload with Effect Schema.
 function decodeClefResponse(
   requestedModel: string,
   raw: unknown
@@ -172,7 +173,7 @@ function decodeClefResponse(
     })),
     Effect.mapError((cause) =>
       NestorUpstreamErrorSchema.make({
-        message: `Workers AI Clef response validation failed: ${String(cause)}`,
+        message: `Workers AI decision response validation failed: ${String(cause)}`,
         service: "cloudflare-workers-ai",
         status: 502,
       })
@@ -180,45 +181,8 @@ function decodeClefResponse(
   );
 }
 
-interface LongContextOptions {
-  readonly apiKey: string;
-  readonly send?: (request: Request) => Promise<Response>;
-}
-
-function classifyLongContext(input: ClefRunInput, options: LongContextOptions) {
-  const model = DEFAULT_CLASSIFIER_CONFIG.jevModel;
-  return Effect.tryPromise({
-    catch: () =>
-      NestorUpstreamErrorSchema.make({
-        service: "typesafe",
-        status: 502,
-        message: "Jev long-context classification failed.",
-      }),
-    try: async () => {
-      const request = new Request("https://api.typesafe.ai/v1/systemone", {
-        method: "POST",
-        redirect: "error",
-        headers: {
-          Authorization: `Bearer ${options.apiKey}`,
-          "Content-Type": "application/json",
-          "TypeSafe-Danger-Zone-Long-Context": "true",
-        },
-        body: JSON.stringify({ ...toCloudflarePayload(input), model }),
-      });
-      const response = await (options.send ?? fetch)(request);
-      if (!response.ok) {
-        throw new Error("TypeSafe request failed");
-      }
-      const responseBody: unknown = await response.json();
-      return responseBody;
-    },
-  }).pipe(Effect.flatMap((raw) => decodeClefResponse(model, raw)));
-}
-
-/** Concrete Cloudflare `env.AI` runtime adapter implementing WorkersAiRunner. */
 export function workersAiRunnerLayer(
-  binding: WorkersAiBinding,
-  longContext?: LongContextOptions
+  binding: WorkersAiBinding
 ): Layer.Layer<WorkersAiRunner> {
   return Layer.succeed(
     WorkersAiRunner,
@@ -234,13 +198,27 @@ export function workersAiRunnerLayer(
             return yield* decodeClefResponse(input.model, result.success);
           }
           if (
-            longContext !== undefined &&
             Predicate.isString(input.state.diff) &&
             /request requires [\d,]+ tokens; the maximum is [\d,]+|context length exceeded/iu.test(
               result.failure.message
             )
           ) {
-            return yield* classifyLongContext(input, longContext);
+            const model = DEFAULT_CLASSIFIER_CONFIG.jevModel;
+            const { questions, state } = toCloudflarePayload(input);
+            const raw = yield* Effect.tryPromise({
+              catch: toWorkersAiUpstreamError,
+              try: async () =>
+                await binding.run(
+                  `typesafe/${model}`,
+                  { questions, state },
+                  {
+                    extraHeaders: {
+                      "TypeSafe-Danger-Zone-Long-Context": "true",
+                    },
+                  }
+                ),
+            });
+            return yield* decodeClefResponse(model, raw);
           }
           return yield* Effect.fail(result.failure);
         }),
