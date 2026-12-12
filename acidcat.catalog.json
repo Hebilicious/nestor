@@ -479,7 +479,7 @@
       "idempotent": true
     },
     "nestor.digest.get": {
-      "description": "Read the per-project digest grouped into shipped automatically, worth review, and blocked items.",
+      "description": "Read the per-project digest with shipped, worth review, blocked and optionally pending jobs (includePending).",
       "audience": [
         "mcp",
         "cli",
@@ -489,6 +489,9 @@
       "input": {
         "additionalProperties": true,
         "properties": {
+          "includePending": {
+            "type": "boolean"
+          },
           "includeSeen": {
             "type": "boolean"
           },
@@ -506,6 +509,138 @@
               "additionalProperties": true,
               "properties": {
                 "blocked": {
+                  "items": {
+                    "additionalProperties": true,
+                    "properties": {
+                      "headSha": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "id": {
+                        "type": "string"
+                      },
+                      "implModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "issue",
+                          "pr",
+                          "review",
+                          "renovate",
+                          "tooling",
+                          "skills",
+                          "readme",
+                          "docs",
+                          "release"
+                        ],
+                        "type": "string"
+                      },
+                      "orchestratorRef": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "refNumber": {
+                        "anyOf": [
+                          {
+                            "maximum": 9007199254740991,
+                            "minimum": -9007199254740991,
+                            "type": "integer"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "repo": {
+                        "type": "string"
+                      },
+                      "reviewModel": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "shadowDecision": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "status": {
+                        "enum": [
+                          "queued",
+                          "claimed",
+                          "running",
+                          "needs_review",
+                          "automerged",
+                          "released",
+                          "done",
+                          "blocked",
+                          "failed"
+                        ],
+                        "type": "string"
+                      },
+                      "summary": {
+                        "anyOf": [
+                          {
+                            "type": "string"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "updatedAt": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "headSha",
+                      "id",
+                      "implModel",
+                      "kind",
+                      "orchestratorRef",
+                      "refNumber",
+                      "repo",
+                      "reviewModel",
+                      "shadowDecision",
+                      "status",
+                      "summary",
+                      "updatedAt"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "pending": {
                   "items": {
                     "additionalProperties": true,
                     "properties": {

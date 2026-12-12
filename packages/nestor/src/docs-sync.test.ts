@@ -434,6 +434,17 @@ testEffect(
           // Internal negative docs-check row must stay hidden from human digest.
           const digest = yield* getProjectDigest({ includeSeen: true });
           assert.equal(digest.totalItems, 0);
+          const briefing = yield* getProjectDigest({
+            includeSeen: true,
+            includePending: true,
+          });
+          assert.equal(briefing.totalItems, 2);
+          assert.deepEqual(
+            briefing.projects
+              .flatMap((group) => group.pending?.map((item) => item.id) ?? [])
+              .toSorted(),
+            queuedDocs.map((job) => job.id).toSorted()
+          );
 
           // Repeat sweep uses cached docs-check rows and makes zero extra Clef calls.
           const secondSweep = yield* runMaintenanceSweep({});

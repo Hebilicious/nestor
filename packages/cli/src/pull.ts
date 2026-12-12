@@ -5,6 +5,9 @@ import { NodeRuntime } from "@effect/platform-node";
 import type { NestorError } from "@nestor/acidcat/nestor";
 import {
   OrchestratorAdapterErrorSchema,
+  CommandRunner,
+  deliverBriefing,
+  readBriefing,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
   nestorControlPlaneMcpLayer,
@@ -16,7 +19,6 @@ import {
   t3CliHarnessLayer,
 } from "@nestor/node-runtime";
 import type {
-  CommandRunner,
   OrchestratorAdapterError,
   OrchestratorHarness,
   PullDaemonOptions,
@@ -25,6 +27,7 @@ import type {
 import { Console, Effect, Layer, Predicate } from "effect";
 
 interface PullCliOptions {
+  readonly briefingOnly: boolean;
   readonly error: string | undefined;
   readonly help: boolean;
   readonly intervalRaw: string | undefined;
@@ -38,6 +41,7 @@ const HELP_TEXT = `Usage: pull.js [options]
 Self-contained external Nestor pull service.
 
 Options:
+  --briefing-only           Report one --repo without claiming jobs. Set NESTOR_BRIEFING_THREAD for T3 delivery.
   --once                    Run one claim/dispatch cycle and exit (prints cycle JSON)
   --interval <duration>     Override poll interval (e.g. 500ms, 30s, 15m, 1h);
                             defaults to NESTOR_POLL_INTERVAL or nestor.config.get("schedules")
@@ -87,6 +91,7 @@ function splitFlagAndInlineValue(arg: string): ParsedFlagToken {
 function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
   const parsed = new Map<"intervalRaw" | "orchestrator" | "repo", string>();
   let help = false;
+  let briefingOnly = false;
   let once = false;
   let error: string | undefined;
 
@@ -97,6 +102,10 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
     }
     if (arg === "--help" || arg === "-h") {
       help = true;
+      continue;
+    }
+    if (arg === "--briefing-only") {
+      briefingOnly = true;
       continue;
     }
     if (arg === "--once") {
@@ -127,6 +136,7 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
   }
 
   return {
+    briefingOnly,
     error,
     help,
     intervalRaw: parsed.get("intervalRaw"),
@@ -237,6 +247,31 @@ function createPullProgram(): Effect.Effect<
     daemonOptions = { ...daemonOptions, repo: cliOptions.repo };
   }
 
+  if (cliOptions.briefingOnly) {
+    const { repo } = cliOptions;
+    if (repo === undefined) {
+      return Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: "--briefing-only requires --repo owner/name.",
+        })
+      );
+    }
+    const threadId = readOptionalEnv(process.env, "NESTOR_BRIEFING_THREAD");
+    const briefingOnly = Effect.gen(function* () {
+      const report = yield* readBriefing(repo);
+      if (threadId === undefined) {
+        return yield* Console.log(report);
+      }
+      const delivery = yield* deliverBriefing(
+        yield* CommandRunner,
+        t3Config,
+        threadId,
+        report
+      );
+      return yield* Console.log(delivery);
+    }).pipe(Effect.provide(nodeCommandRunnerLayer));
+    daemonOptions = { ...daemonOptions, briefingOnly };
+  }
   return runPullDaemon(daemonOptions).pipe(
     Effect.provide(runtimeLayer),
     Effect.asVoid

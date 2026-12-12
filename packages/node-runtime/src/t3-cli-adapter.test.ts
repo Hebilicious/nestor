@@ -30,6 +30,7 @@ import {
 } from "./orchestrator-adapter.ts";
 import type { T3CliAdapterConfig } from "./t3-cli-adapter.ts";
 import { t3CliConfigFromEnv, t3CliHarnessLayer } from "./t3-cli-adapter.ts";
+import { deliverBriefing } from "./t3-mcp-client.ts";
 
 function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
   return {
@@ -2453,6 +2454,57 @@ testEffect(
       assert.equal(
         yield* inspector.verifyPullRequestIsInternal("Hebilicious/gommage", 23),
         false
+      );
+    })
+);
+
+testEffect(
+  "A briefing sends only changes, including a return to an earlier report",
+  () =>
+    Effect.gen(function* () {
+      const history: { itemId: string; text: string }[] = [];
+      const server = makeFakeT3McpFetch((name, args) => {
+        if (name === "t3_thread_read") {
+          return { content: [], structuredContent: { items: history } };
+        }
+        assert.equal(name, "t3_thread_send");
+        const message = args?.message;
+        assert.ok(Predicate.isString(message));
+        history.push({ itemId: String(history.length), text: message });
+        return { content: [], structuredContent: { runId: "briefing" } };
+      });
+      const runner = CommandRunner.of({
+        run: () =>
+          Effect.succeed({
+            exitCode: 0,
+            stderr: "",
+            stdout: "Issued MCP client session test local\nToken: fixture\n",
+          }),
+      });
+      for (const report of ["queued", "queued", "running", "queued"]) {
+        yield* deliverBriefing(
+          runner,
+          {
+            baseDir: "/fixture",
+            t3BinPath: "t3",
+            mcpUrl: "http://localhost:9000/mcp",
+            fetch: server.fetchFn,
+          },
+          "pilot",
+          report
+        );
+      }
+      assert.deepEqual(
+        history.map((item) => item.text.split("\n").at(-1)),
+        ["queued", "running", "queued"]
+      );
+      assert.equal(
+        new Set(
+          server.calls
+            .filter((call) => call.name === "t3_thread_send")
+            .map((call) => call.args?.clientRequestId)
+        ).size,
+        3
       );
     })
 );

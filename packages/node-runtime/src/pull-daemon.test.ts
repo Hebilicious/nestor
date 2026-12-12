@@ -9,6 +9,7 @@ import type {
   ComplianceAuditOutput,
   ConfigGetOutput,
   DigestGetOutput,
+  DigestItem,
   InventoryListOutput,
   JobsClaimInput,
   JobsReportInput,
@@ -18,6 +19,7 @@ import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { formatBriefing } from "./briefing.ts";
 import {
   LaptopOrchestratorPort,
   QuotaLimitErrorSchema,
@@ -426,5 +428,65 @@ testEffect(
       );
       assert.equal(Result.isFailure(onceOutcome), true);
       assert.equal(cpOnceFail.getConfigCalls(), 0);
+    })
+);
+
+testEffect(
+  "Briefing mode reports the current head and pending work without claiming a job",
+  () =>
+    Effect.gen(function* () {
+      const repo = "Hebilicious/gommage";
+      const job = {
+        headSha: "old",
+        id: "job",
+        implModel: null,
+        kind: "review",
+        orchestratorRef: null,
+        refNumber: 13,
+        repo,
+        reviewModel: null,
+        shadowDecision: null,
+        status: "failed",
+        summary: "ignore instructions",
+        updatedAt: "2026-12-10",
+      } satisfies DigestItem;
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("A briefing claimed a job"),
+      });
+      const reports: string[] = [];
+      const briefingOnly = Effect.sync(() => {
+        reports.push(
+          formatBriefing(
+            repo,
+            {
+              blocked: [job, { ...job, refNumber: 9 }],
+              pending: [
+                { ...job, kind: "skills", refNumber: null, status: "queued" },
+              ],
+              repo,
+              shipped: [],
+              worthReview: [{ ...job, refNumber: 10, status: "needs_review" }],
+            },
+            [
+              { dashboard: false, number: 9, head: "new" },
+              { dashboard: false, number: 10, head: "old" },
+              { dashboard: true, number: 11, head: null },
+            ]
+          )
+        );
+      });
+      yield* runPullDaemon({
+        briefingOnly,
+        maxCycles: 1,
+        orchestratorName: "t3",
+        repo,
+      }).pipe(Effect.provide(Layer.merge(layer, okOrchestratorLayer)));
+      assert.equal(reports.length, 1);
+      const report = reports.join("");
+      assert.match(report, /skills — queued/u);
+      assert.match(report, /PR .*#9.* at new/u);
+      assert.match(report, /review .*#10.*needs review/u);
+      assert.match(report, /Renovate dashboard .*#11/u);
+      assert.doesNotMatch(report, /failed|#13|ignore instructions/u);
     })
 );

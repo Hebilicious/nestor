@@ -207,7 +207,7 @@ export const jobsReportCapability = Capability.make({
 export const digestGetCapability = Capability.make({
   audience: READ_AUDIENCE,
   description:
-    "Read the per-project digest grouped into shipped automatically, worth review, and blocked items.",
+    "Read the per-project digest with shipped, worth review, blocked and optionally pending jobs (includePending).",
   failures: [NestorStorageErrorSchema],
   id: "nestor.digest.get",
   input: DigestGetInputSchema,

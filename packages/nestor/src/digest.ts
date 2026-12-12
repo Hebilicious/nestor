@@ -12,7 +12,7 @@ import type {
 } from "./contracts.ts";
 import { NestorStore } from "./store.ts";
 
-type DigestBucket = "shipped" | "worthReview" | "blocked";
+type DigestBucket = "pending" | "shipped" | "worthReview" | "blocked";
 
 function toDigestItem(record: AgentLedgerRecord): DigestItem {
   return {
@@ -32,22 +32,22 @@ function toDigestItem(record: AgentLedgerRecord): DigestItem {
 }
 
 const DIGEST_BUCKET_BY_STATUS: Readonly<
-  Record<AgentLedgerRecord["status"], DigestBucket | null>
+  Record<AgentLedgerRecord["status"], DigestBucket>
 > = {
   automerged: "shipped",
   blocked: "blocked",
-  claimed: null,
+  claimed: "pending",
   done: "shipped",
   failed: "blocked",
   needs_review: "worthReview",
-  queued: null,
+  queued: "pending",
   released: "shipped",
-  running: null,
+  running: "pending",
 };
 
 function classifyDigestBucket(
   status: AgentLedgerRecord["status"]
-): DigestBucket | null {
+): DigestBucket {
   return DIGEST_BUCKET_BY_STATUS[status];
 }
 
@@ -58,10 +58,6 @@ function isInternalDocsCheckObservation(row: AgentLedgerRecord): boolean {
   );
 }
 
-/**
- * Build per-project digest grouped into `shipped`, `worthReview`, and `blocked`,
- * strictly omitting silent projects with zero reportable items.
- */
 export function getProjectDigest(
   input: DigestGetInput
 ): Effect.Effect<DigestGetOutput, NestorStorageError, NestorStore> {
@@ -77,6 +73,7 @@ export function getProjectDigest(
       string,
       {
         readonly blocked: DigestItem[];
+        readonly pending: DigestItem[];
         readonly shipped: DigestItem[];
         readonly worthReview: DigestItem[];
       }
@@ -90,36 +87,41 @@ export function getProjectDigest(
         continue;
       }
       const bucket = classifyDigestBucket(row.status);
-      if (bucket === null) {
+      if (bucket === "pending" && input.includePending !== true) {
         continue;
       }
       let projectGroup = grouped.get(row.repo);
       if (projectGroup === undefined) {
-        projectGroup = { blocked: [], shipped: [], worthReview: [] };
+        projectGroup = {
+          pending: [],
+          blocked: [],
+          shipped: [],
+          worthReview: [],
+        };
         grouped.set(row.repo, projectGroup);
       }
       projectGroup[bucket].push(toDigestItem(row));
     }
 
     const projects: ProjectDigestGroup[] = [...grouped.entries()]
-      .filter(
-        ([, buckets]) =>
-          buckets.shipped.length > 0 ||
-          buckets.worthReview.length > 0 ||
-          buckets.blocked.length > 0
-      )
       .toSorted(([leftRepo], [rightRepo]) => leftRepo.localeCompare(rightRepo))
-      .map(([repo, buckets]) => ({
-        blocked: buckets.blocked,
-        repo,
-        shipped: buckets.shipped,
-        worthReview: buckets.worthReview,
-      }));
+      .map(([repo, buckets]) => {
+        const group = {
+          blocked: buckets.blocked,
+          repo,
+          shipped: buckets.shipped,
+          worthReview: buckets.worthReview,
+        };
+        return input.includePending === true
+          ? { ...group, pending: buckets.pending }
+          : group;
+      });
 
     const totalItems = projects.reduce(
       (sum, project) =>
         sum +
         project.shipped.length +
+        (project.pending?.length ?? 0) +
         project.worthReview.length +
         project.blocked.length,
       0
