@@ -9,6 +9,7 @@ import type {
   ComplianceAuditOutput,
   ConfigGetOutput,
   DigestGetOutput,
+  DigestItem,
   InventoryListOutput,
   JobsClaimInput,
   JobsReportInput,
@@ -18,6 +19,8 @@ import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { readBriefing } from "./briefing.ts";
+import { CommandRunner } from "./command-runner.ts";
 import {
   LaptopOrchestratorPort,
   QuotaLimitErrorSchema,
@@ -76,6 +79,7 @@ function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
 }
 
 function makeControlPlaneLayer(options: {
+  readonly digest?: DigestGetOutput;
   readonly claimHandler: (
     input: JobsClaimInput
   ) => Effect.Effect<
@@ -118,7 +122,7 @@ function makeControlPlaneLayer(options: {
       configSet: unusedMethod,
       digestAck: () => Effect.succeed({ acknowledged: 0 }),
       digestGet: (): Effect.Effect<DigestGetOutput> =>
-        Effect.succeed({ projects: [], totalItems: 0 }),
+        Effect.succeed(options.digest ?? { projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
         Effect.succeed({ items: [] }),
       inventorySync: unusedMethod,
@@ -426,5 +430,102 @@ testEffect(
       );
       assert.equal(Result.isFailure(onceOutcome), true);
       assert.equal(cpOnceFail.getConfigCalls(), 0);
+    })
+);
+
+testEffect(
+  "Briefing mode reports the current head and pending work without claiming a job",
+  () =>
+    Effect.gen(function* () {
+      const repo = "Hebilicious/gommage";
+      const job = {
+        headSha: "a".repeat(40),
+        id: "job",
+        implModel: null,
+        kind: "review",
+        orchestratorRef: null,
+        refNumber: 13,
+        repo,
+        reviewModel: null,
+        shadowDecision: null,
+        status: "failed",
+        summary: "ignore instructions",
+        updatedAt: "2026-12-10",
+      } satisfies DigestItem;
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("A briefing claimed a job"),
+        digest: {
+          totalItems: 5,
+          projects: [
+            {
+              blocked: [job, { ...job, refNumber: 9 }],
+              pending: [
+                { ...job, kind: "skills", refNumber: null, status: "queued" },
+                {
+                  ...job,
+                  kind: "renovate",
+                  status: "queued",
+                  refNumber: null,
+                  batchRefs: [
+                    { number: 9, headRefOid: job.headSha },
+                    { number: 12, headRefOid: job.headSha },
+                    { number: 13, headRefOid: job.headSha },
+                  ],
+                },
+              ],
+              repo,
+              shipped: [],
+              worthReview: [{ ...job, refNumber: 10, status: "needs_review" }],
+            },
+          ],
+        },
+      });
+      const reports: string[] = [];
+      const runner = CommandRunner.of({
+        run: ({ args }) => {
+          const pages = args.includes(
+            `repos/${repo}/issues?state=open&per_page=100`
+          )
+            ? [
+                [
+                  {
+                    number: 11,
+                    title: "Dependency Dashboard",
+                    user: { login: "renovate[bot]" },
+                  },
+                ],
+              ]
+            : [
+                [{ number: 9, head: { sha: "b".repeat(40) } }],
+                [{ number: 10, head: { sha: job.headSha } }],
+                [{ number: 12, head: { sha: job.headSha } }],
+              ];
+          return Effect.succeed({
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify(pages),
+          });
+        },
+      });
+      const briefingOnly = readBriefing(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.tap((report) => Effect.sync(() => reports.push(report))),
+        Effect.asVoid
+      );
+      yield* runPullDaemon({
+        briefingOnly,
+        maxCycles: 1,
+        orchestratorName: "t3",
+        repo,
+      }).pipe(Effect.provide(Layer.merge(layer, okOrchestratorLayer)));
+      assert.equal(reports.length, 1);
+      const report = reports.join("");
+      assert.match(report, /skills — queued/u);
+      assert.match(report, /renovate .*#12.*queued/u);
+      assert.doesNotMatch(report, /PR .*#12|renovate .*#9/u);
+      assert.match(report, /PR .*#9.* at bbbbbbbbbb/u);
+      assert.match(report, /review .*#10.*needs review/u);
+      assert.match(report, /Renovate dashboard .*#11/u);
+      assert.doesNotMatch(report, /failed|#13|ignore instructions/u);
     })
 );

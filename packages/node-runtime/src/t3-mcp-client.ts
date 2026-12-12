@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -798,4 +799,55 @@ export function createT3McpThreadControl(
         })
       ),
   };
+}
+
+const BriefingHistory = Schema.Struct({
+  items: Schema.Array(
+    Schema.Struct({
+      itemId: Schema.String,
+      text: Schema.NullOr(Schema.String),
+    })
+  ),
+});
+
+export function deliverBriefing(
+  runner: CommandRunner["Service"],
+  config: T3McpClientConfig,
+  threadId: string,
+  report: string
+) {
+  const prefix =
+    "Nestor briefing. Display the following report verbatim. Do not use tools or take action.\n\n";
+  const message = prefix + report;
+  return withT3McpSession(runner, config, "approval-required", (session) =>
+    Effect.gen(function* () {
+      const history = yield* callT3McpTool(session, 2, "t3_thread_read", {
+        threadId,
+        limit: 20,
+        maxCharsPerItem: 20_000,
+      });
+      const { items } = yield* decodeMcpToolResult(
+        history,
+        BriefingHistory,
+        Schema.fromJsonString(BriefingHistory),
+        "Could not read briefing history."
+      );
+      const previous = items.findLast(
+        (item) => item.text?.startsWith(prefix) === true
+      );
+      if (previous?.text === message) {
+        return "unchanged";
+      }
+      const clientRequestId = createHash("sha256")
+        .update(JSON.stringify([threadId, previous?.itemId, message]))
+        .digest("hex");
+      yield* callT3McpTool(session, 3, "t3_thread_send", {
+        threadId,
+        mode: "queue",
+        message,
+        clientRequestId,
+      });
+      return "sent";
+    })
+  );
 }

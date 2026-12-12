@@ -67,6 +67,11 @@ export type PullDaemonTelemetryEvent =
   | PullDaemonErrorEvent;
 
 export interface PullDaemonOptions {
+  readonly briefingOnly?: Effect.Effect<
+    void,
+    OrchestratorAdapterError | NestorError,
+    NestorControlPlane
+  >;
   readonly baseBackoffMs?: number;
   readonly drainDelayMs?: number;
   readonly failOnSingleCycleError?: boolean;
@@ -249,9 +254,16 @@ export function runPullDaemon(
               minRemoteIntervalMs
             );
       const outcome = yield* Effect.result(
-        runPullCycle(
-          buildPullCycleOptions(options, snapshot.context.exhaustedProviders)
-        )
+        options.briefingOnly === undefined
+          ? runPullCycle(
+              buildPullCycleOptions(
+                options,
+                snapshot.context.exhaustedProviders
+              )
+            )
+          : Effect.as(options.briefingOnly, {
+              action: "idle",
+            } satisfies PullCycleResult)
       );
 
       if (Result.isSuccess(outcome)) {

@@ -473,6 +473,11 @@ export const JobsApproveOutputSchema = Schema.Struct({
 export type JobsApproveOutput = typeof JobsApproveOutputSchema.Type;
 
 export const DigestItemSchema = Schema.Struct({
+  batchRefs: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({ number: Schema.Int, headRefOid: Schema.String })
+    )
+  ),
   headSha: Schema.NullOr(Schema.String),
   id: Schema.String,
   implModel: Schema.NullOr(Schema.String),
@@ -489,6 +494,7 @@ export const DigestItemSchema = Schema.Struct({
 export type DigestItem = typeof DigestItemSchema.Type;
 
 export const ProjectDigestGroupSchema = Schema.Struct({
+  pending: Schema.optionalKey(Schema.Array(DigestItemSchema)),
   blocked: Schema.Array(DigestItemSchema),
   repo: Schema.String,
   shipped: Schema.Array(DigestItemSchema),
@@ -497,6 +503,7 @@ export const ProjectDigestGroupSchema = Schema.Struct({
 export type ProjectDigestGroup = typeof ProjectDigestGroupSchema.Type;
 
 export const DigestGetInputSchema = Schema.Struct({
+  includePending: Schema.optionalKey(Schema.Boolean),
   includeSeen: Schema.optionalKey(Schema.Boolean),
   repo: Schema.optionalKey(Schema.String),
 });
