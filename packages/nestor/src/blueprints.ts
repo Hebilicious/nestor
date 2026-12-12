@@ -133,7 +133,12 @@ export function hasHebReleaseWorkflow(files: GitHubRepoFilesSummary): boolean {
   );
 }
 
-export function hasKazixReleaseSetup(files: GitHubRepoFilesSummary): boolean {
+export function hasKazixReleaseSetup(
+  files: Pick<
+    GitHubRepoFilesSummary,
+    "kazixConfigText" | "kazixPklText" | "releaseWorkflowText"
+  >
+): boolean {
   if (
     (files.kazixConfigText !== null &&
       files.kazixConfigText.trim().length > 0) ||
