@@ -6,6 +6,7 @@ export {
   ClassifierProviderSchema,
   DEFAULT_AUTOMERGE_CONFIG,
   DEFAULT_CLASSIFIER_CONFIG,
+  GEMINI_DECISION_MODEL,
   DecisionClassifier,
   DocsImpactClassificationSchema,
   IssuePrioritySchema,

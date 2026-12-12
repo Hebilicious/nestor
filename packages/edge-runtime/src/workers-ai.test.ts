@@ -22,6 +22,7 @@ testEffect(
 
       const binding: WorkersAiBinding = {
         run: async (model, payload) => {
+          assert.ok("state" in payload);
           seenCalls.push({ model, payload });
           return await Promise.resolve({
             answers: {
@@ -165,7 +166,7 @@ const choice = (value: string) => ({
 });
 
 testEffect(
-  "Only PR context overflow routes the same diff and description to Jev long context",
+  "Only PR context overflow routes the same diff and description to Gemini Decision 1",
   () =>
     Effect.gen(function* () {
       let error =
@@ -212,17 +213,19 @@ testEffect(
         });
       }).pipe(Effect.provide(layer));
       const decision = yield* classify;
-      assert.equal(decision.provider, "jev");
-      assert.equal(decision.modelUsed, "jev-1.14.0");
+      assert.equal(decision.provider, "gemini-decision");
+      assert.equal(decision.modelUsed, "google/gemini-decision-1");
       assert.equal(decision.confidence, 0.91);
       const [request] = requests;
       assert.ok(request);
-      assert.equal(request[0], "typesafe/jev-1.14.0");
-      assert.deepEqual(request[2]?.extraHeaders, {
-        "TypeSafe-Danger-Zone-Long-Context": "true",
-      });
-      assert.equal(request[1].state.diff, "+change");
-      assert.equal(request[1].state.body, "release notes");
+      assert.equal(request[0], "google/gemini-decision-1");
+      const [, payload] = request;
+      assert.ok("input" in payload);
+      assert.ok(payload.input.includes('"diff":"+change"'));
+      assert.ok(payload.input.includes('"body":"release notes"'));
+      const { category } = payload.questions;
+      assert.ok(category?.type === "choice");
+      assert.equal(category.criteria.renovate, "renovate");
       assert.equal(request[1].questions.decision?.type, "choice");
       error = "service unavailable";
       yield* Effect.flip(classify);

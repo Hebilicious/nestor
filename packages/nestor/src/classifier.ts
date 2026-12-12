@@ -33,9 +33,12 @@ export const AutomergeDecisionSchema = Schema.Literals([
 ]);
 export type AutomergeDecision = typeof AutomergeDecisionSchema.Type;
 
+export const GEMINI_DECISION_MODEL = "google/gemini-decision-1";
+
 export const ClassifierProviderSchema = Schema.Literals([
   "clef-flash",
   "clef",
+  "gemini-decision",
   "jev",
 ]);
 export type ClassifierProvider = typeof ClassifierProviderSchema.Type;

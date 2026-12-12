@@ -1,7 +1,7 @@
 import { NestorUpstreamErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorUpstreamError } from "@nestor/acidcat/nestor";
 import {
-  DEFAULT_CLASSIFIER_CONFIG,
+  GEMINI_DECISION_MODEL,
   WorkersAiRunner,
 } from "@nestor/acidcat/nestor-classifier";
 import type {
@@ -29,17 +29,21 @@ export type CloudflareQuestion =
     };
 
 export interface CloudflareClefPayload {
-  readonly model?: string;
+  readonly model: string;
   readonly questions: Record<string, CloudflareQuestion>;
   readonly state: Schema.JsonObject;
+}
+
+interface GeminiDecisionPayload {
+  readonly input: string;
+  readonly questions: Record<string, CloudflareQuestion>;
 }
 
 export interface WorkersAiBinding {
   // BOUNDARY: Cloudflare env.AI.run accepts untyped model payloads and returns runtime JSON.
   readonly run: (
     model: string,
-    inputs: CloudflareClefPayload,
-    options?: { readonly extraHeaders: Record<string, string> }
+    inputs: CloudflareClefPayload | GeminiDecisionPayload
   ) => Promise<unknown>;
 }
 
@@ -83,7 +87,10 @@ const CloudflareClefResponseSchema = Schema.Struct({
   model: Schema.optionalKey(Schema.String),
 });
 
-function toCloudflareQuestion(question: ClefQuestion): CloudflareQuestion {
+function toCloudflareQuestion(
+  question: ClefQuestion,
+  model: string
+): CloudflareQuestion {
   if (question.type === "noul") {
     return {
       instructions: question.prompt,
@@ -93,7 +100,9 @@ function toCloudflareQuestion(question: ClefQuestion): CloudflareQuestion {
   if (question.type === "choice") {
     const criteria: Record<string, string | null> = {};
     for (const choice of question.choices ?? []) {
-      criteria[choice] = question.choiceCriteria?.[choice] ?? null;
+      criteria[choice] =
+        question.choiceCriteria?.[choice] ??
+        (model === GEMINI_DECISION_MODEL ? choice : null);
     }
     return {
       criteria,
@@ -108,14 +117,18 @@ function toCloudflareQuestion(question: ClefQuestion): CloudflareQuestion {
   };
 }
 
-function toCloudflarePayload(input: ClefRunInput): CloudflareClefPayload {
+function toQuestions(input: ClefRunInput, model: string) {
   const questions: Record<string, CloudflareQuestion> = {};
   for (const question of input.questions) {
-    questions[question.id] = toCloudflareQuestion(question);
+    questions[question.id] = toCloudflareQuestion(question, model);
   }
+  return questions;
+}
+
+function toCloudflarePayload(input: ClefRunInput): CloudflareClefPayload {
   return {
     model: input.model.replace(/^@cf\/cloudflare\//u, ""),
-    questions,
+    questions: toQuestions(input, input.model),
     state: input.state,
   };
 }
@@ -203,22 +216,15 @@ export function workersAiRunnerLayer(
               result.failure.message
             )
           ) {
-            const model = DEFAULT_CLASSIFIER_CONFIG.jevModel;
-            const { questions, state } = toCloudflarePayload(input);
             const raw = yield* Effect.tryPromise({
               catch: toWorkersAiUpstreamError,
               try: async () =>
-                await binding.run(
-                  `typesafe/${model}`,
-                  { questions, state },
-                  {
-                    extraHeaders: {
-                      "TypeSafe-Danger-Zone-Long-Context": "true",
-                    },
-                  }
-                ),
+                await binding.run(GEMINI_DECISION_MODEL, {
+                  input: JSON.stringify(input.state),
+                  questions: toQuestions(input, GEMINI_DECISION_MODEL),
+                }),
             });
-            return yield* decodeClefResponse(model, raw);
+            return yield* decodeClefResponse(GEMINI_DECISION_MODEL, raw);
           }
           return yield* Effect.fail(result.failure);
         }),
