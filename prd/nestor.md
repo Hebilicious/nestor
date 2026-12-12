@@ -322,11 +322,10 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | PR Class | Merge Owner | Gate |
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
-| **Renovate GitHub Actions upgrades** | **Nestor** | Green CI, mergeable, no unresolved reviews, and complete GitHub comparison containing only numeric version increases in existing workflow `uses:` steps, including major upgrades. The publisher, action, subpath and tag precision must stay the same. Mixed edits and SHA changes require review. Bind auto-merge to that exact head. |
-| **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Renovate dependency updates** | **Nestor** | For a trusted bot on the default branch, require green CI, mergeability, resolved reviews and a complete diff for this revision. Clef 2 evaluates the actual patch, including workflow changes and major upgrades. Only an eligible auto-merge verdict meeting the configured threshold can enable auto-merge for that head. Nestor excludes auth, crypto, security and secret paths and changes above the line limit before fetching patches. |
 | **Kazix Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`; legacy `changeset-release/*` by `heb-release` during migration) | **Nestor** | Deterministic check (only `package.json` / `jsr.json` / `Cargo.toml` / `Cargo.lock` / `pyproject.toml` / `CHANGELOG.md` / `.kazix/{notes,releases}/*` or legacy `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
-| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
-| **Renovate Major Bumps / Sensitive Paths / >400 LOC** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
+| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + complete diff evaluated by `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Clef review or block decisions, insufficient confidence** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
 | **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + `Clef` summary in digest |
 
 ### Automatic Releases (`Hebilicious/kazix` + `kazix-app` OIDC + Trusted Publishing)

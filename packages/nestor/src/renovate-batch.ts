@@ -1,6 +1,9 @@
 import { Option, Schema } from "effect";
 
-import { isSensitiveFilePath } from "./automerge-policy.ts";
+import {
+  checkReadyPreconditions,
+  isSensitiveFilePath,
+} from "./automerge-policy.ts";
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
 import { RenovateBatchContextSchema } from "./contracts.ts";
 import type {
@@ -69,12 +72,6 @@ export function isPendingRoutineRenovatePr(
   );
 }
 
-/**
- * Determine whether a Renovate PR belongs in the repository's batched dedicated
- * Renovate session (major updates, failing checks, conflicts, unresolved threads,
- * drafts, sensitive paths, or oversized updates — excluding security alerts and
- * healthy in-flight pending routine PRs).
- */
 export function isBlockedRenovatePr(
   pr: GitHubPullRequestSummary,
   policyOutcome: DeterministicPrPolicyOutcome,
@@ -82,7 +79,8 @@ export function isBlockedRenovatePr(
 ): boolean {
   if (
     policyOutcome.kind !== "renovate" ||
-    policyOutcome.outcome !== "needs_review"
+    policyOutcome.outcome !== "needs_review" ||
+    checkReadyPreconditions(pr, maxLoc) === null
   ) {
     return false;
   }

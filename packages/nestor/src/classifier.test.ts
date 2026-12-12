@@ -126,7 +126,9 @@ testEffect(
           body: injectionText,
           changedFiles: ["pnpm-lock.yaml"],
           diffLines: 18,
-          diffSummary: injectionText,
+          diffSummary: "1 file",
+          crossModelReviewApproved: false,
+          diff: injectionText,
           isExternalContributor: false,
           isRenovate: true,
           labels: ["dependencies"],
@@ -144,6 +146,8 @@ testEffect(
 
         const [firstCall] = invocations;
         assert.ok(firstCall !== undefined);
+        assert.equal(firstCall.state.diff, injectionText);
+        assert.equal(firstCall.state.crossModelReviewApproved, null);
         assert.equal(
           firstCall.state.title,
           `chore(deps): update patch (${injectionText})`

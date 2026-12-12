@@ -160,6 +160,7 @@ export interface PrClassificationInput {
   readonly crossModelReviewApproved?: boolean;
   readonly diffLines: number;
   readonly diffSummary: string;
+  readonly diff?: string;
   readonly isExternalContributor: boolean;
   readonly isRenovate: boolean;
   readonly labels: readonly string[];

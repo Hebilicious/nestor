@@ -188,7 +188,7 @@ testEffect(
             title: "chore(deps): update effect minor",
           }),
           makeRenovatePr({
-            checksState: "SUCCESS",
+            checksState: "FAILURE",
             headRefName: "renovate/vite-major",
             headRefOid: "sha-major-12",
             labels: ["dependencies", "major"],
@@ -220,9 +220,15 @@ testEffect(
             title: "chore(deps): pending minor bump",
           }),
           makeRenovatePr({
+            headRefOid: "missing-diff",
+            number: 19,
+            title: "Missing comparison",
+          }),
+          makeRenovatePr({
             checksState: "SUCCESS",
             headRefName: "renovate/clean-17",
             headRefOid: "sha-clean-17",
+            diff: { head: "sha-clean-17", patch: "+dependency" },
             number: 17,
             title: "chore(deps): clean patch bump",
           }),
@@ -251,6 +257,10 @@ testEffect(
 
           const jobsAfterFirst = yield* store.withSyncTx((tx) =>
             tx.listLedgerJobs()
+          );
+          assert.equal(
+            jobsAfterFirst.find((job) => job.refNumber === 19)?.status,
+            "needs_review"
           );
           const batchJobs = jobsAfterFirst.filter(
             (job) =>

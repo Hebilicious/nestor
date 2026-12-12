@@ -411,10 +411,10 @@ testEffect(
         const github = yield* GitHubClient;
         const [firstBatch, secondBatch] = yield* Effect.all(
           [
-            github.fetchRepoSnapshots([
-              "Hebilicious/gommage",
-              "Hebilicious/archived-old",
-            ]),
+            github.fetchRepoSnapshots(
+              ["Hebilicious/gommage", "Hebilicious/archived-old"],
+              { diffMaxLoc: 400 }
+            ),
             github.fetchRepoSnapshots([
               "Hebilicious/gommage",
               "Hebilicious/archived-old",
@@ -432,10 +432,13 @@ testEffect(
         assert.equal(activeRepo.issues[0]?.authorAssociation, "OWNER");
         assert.equal(activeRepo.latestRelease, "v0.1.0");
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
-        assert.equal(
-          activeRepo.pullRequests[0]?.verifiedActionUpgradeHead,
-          "deadbeef1234"
+        assert.equal(activeRepo.pullRequests[0]?.diff?.head, "deadbeef1234");
+        assert.ok(
+          activeRepo.pullRequests[0]?.diff?.patch.includes(
+            "+      - uses: actions/setup-node@v5"
+          )
         );
+        assert.equal(secondBatch[0]?.pullRequests[0]?.diff, undefined);
         assert.equal(activeRepo.pullRequests[0]?.checksState, "SUCCESS");
         assert.equal(
           activeRepo.pullRequests[0]?.hasUnresolvedReviewThreads,

@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import { Effect } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { verifyActionUpgrade } from "./action-upgrade.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
+import { completeDiff } from "./pr-diff.ts";
 
 function makeKazixPullRequest(
   overrides: Partial<GitHubPullRequestSummary> = {}
@@ -99,91 +99,79 @@ testEffect(
 );
 
 testEffect(
-  "Only a complete GitHub Actions version upgrade on the reviewed Renovate head qualifies for automatic merging",
+  "A green major workflow update needs classification on its current diff",
   () =>
     Effect.sync(() => {
-      const filename = ".github/workflows/release.yml";
+      const options = { crossModelReviewApproved: false, maxLoc: 400 };
       const pr = makeKazixPullRequest({
         authorLogin: "renovate",
-        files: [filename],
+        headRefName: "renovate/major",
+        title: "Major dependency update",
+        files: [".github/workflows/ci.yml"],
         changedFiles: 1,
-        headRefName: "renovate/actions-checkout-7.x",
-        headRefOid: "abc",
-        title: "Update actions/checkout (major)",
+        headRefOid: "current",
         additions: 1,
         deletions: 1,
       });
-      const patch =
-        "-      - uses: actions/checkout@v6.0.2\n+      - uses: actions/checkout@v7.0.1";
-      const file = {
-        filename,
-        patch,
-        additions: 1,
-        deletions: 1,
-        status: "modified",
+      const diff = {
+        head: "current",
+        patch: "- uses: org/tool@v1\n+ uses: org/tool@v2",
       };
-      assert.equal(verifyActionUpgrade(pr, { files: [file] }), true);
-      const grouped = [
-        "-      - uses: actions/setup-node@v9",
-        "-      - uses: actions/cache@v3",
-        "+      - uses: actions/setup-node@v10",
-        "+      - uses: actions/cache@v4",
-        "       - name: Set up pnpm",
-        "-        uses: pnpm/action-setup@v4.1.0",
-        "+        uses: pnpm/action-setup@v4.2.0",
-      ].join("\n");
+      const ready = { ...pr, diff };
       assert.equal(
-        verifyActionUpgrade(
-          { ...pr, additions: 3, deletions: 3 },
-          { files: [{ ...file, additions: 3, deletions: 3, patch: grouped }] }
-        ),
-        true
+        evaluatePullRequestPolicy(ready, options).outcome,
+        "classify"
       );
-      for (const changed of [
-        patch.replace("actions/checkout@v7", "another/checkout@v7"),
-        patch.replace("v7.0.1", "v6.0.2"),
-        patch.replace("v7.0.1", "v6.0.1"),
-        patch.replace("v7.0.1", "main"),
-        patch.replace("v7.0.1", "v7"),
-        patch.replace("checkout@v7", "checkout/sub@v7"),
-        patch.replace("v7.0.1", "a".repeat(40)),
-        patch.replace("v7.0.1", "v7.0.1 # changed"),
-        patch.replaceAll(
-          "actions/checkout",
-          "org/project/.github/workflows/build.yml"
-        ),
-        "-    permissions: read-all\n+    permissions: write-all",
-        "-      run: echo ok\n+      run: echo changed",
-        patch.replace("v7", "v5"),
-        patch.replace("checkout@v7", "other@v7"),
-        `${patch}\n+      run: echo changed`,
-        patch.replace("+      -", "+    -"),
-        "",
+      for (const blocked of [
+        pr,
+        { ...ready, headRefOid: "new" },
+        { ...ready, checksState: "FAILURE" as const },
+        { ...ready, isDraft: true },
+        { ...ready, hasUnresolvedReviewThreads: true },
+        { ...ready, mergeable: "CONFLICTING" },
+        { ...ready, additions: 401 },
+        { ...ready, files: [".env.production"] },
       ]) {
         assert.equal(
-          verifyActionUpgrade(pr, { files: [{ ...file, patch: changed }] }),
-          false
+          evaluatePullRequestPolicy(blocked, options).outcome,
+          "needs_review"
         );
       }
-      const verified = { ...pr, verifiedActionUpgradeHead: pr.headRefOid };
-      const options = { crossModelReviewApproved: false, maxLoc: 400 };
       assert.equal(
-        evaluatePullRequestPolicy(verified, options).outcome,
-        "deterministic_automerge_action_upgrade"
+        evaluatePullRequestPolicy(
+          { ...ready, isCrossRepository: true },
+          options
+        ).outcome,
+        "external_needs_review"
       );
-      for (const change of [
-        { headRefOid: "changed" },
-        { checksState: "FAILURE" as const },
-        { isCrossRepository: true },
-        { hasUnresolvedReviewThreads: true },
-        { isDraft: true },
-        { mergeable: "CONFLICTING" },
-      ]) {
-        assert.notEqual(
-          evaluatePullRequestPolicy({ ...verified, ...change }, options)
-            .outcome,
-          "deterministic_automerge_action_upgrade"
-        );
-      }
     })
+);
+
+testEffect("Partial GitHub comparisons cannot authorize classification", () =>
+  Effect.sync(() => {
+    const file = {
+      filename: "package.json",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "-old\n+new",
+    };
+    const second = { ...file, filename: "lockfile" };
+    const pr = makeKazixPullRequest({
+      files: [file.filename, second.filename],
+      changedFiles: 2,
+      additions: 2,
+      deletions: 2,
+    });
+    assert.ok(completeDiff(pr, { files: [file, second] }));
+    for (const files of [
+      [file],
+      [file, file],
+      [file, { ...second, patch: "+new" }],
+      [file, { ...second, patch: "" }],
+      [file, { ...second, status: "renamed" }],
+    ]) {
+      assert.equal(completeDiff(pr, { files }), null);
+    }
+  })
 );
