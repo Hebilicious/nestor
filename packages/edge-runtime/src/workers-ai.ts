@@ -26,7 +26,7 @@ export type CloudflareQuestion =
     };
 
 export interface CloudflareClefPayload {
-  readonly model: "clef" | "clef-flash";
+  readonly model: string;
   readonly questions: Record<string, CloudflareQuestion>;
   readonly state: Schema.JsonObject;
 }
@@ -110,7 +110,7 @@ function toCloudflarePayload(input: ClefRunInput): CloudflareClefPayload {
     questions[question.id] = toCloudflareQuestion(question);
   }
   return {
-    model: input.model.includes("flash") ? "clef-flash" : "clef",
+    model: input.model.replace(/^@cf\/cloudflare\//u, ""),
     questions,
     state: input.state,
   };

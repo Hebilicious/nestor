@@ -81,11 +81,11 @@ testEffect(
       assert.equal(result.risk, "low");
       assert.equal(result.category, "renovate");
       assert.equal(result.confidence, 0.94);
-      assert.equal(result.modelUsed, "@cf/cloudflare/clef-flash");
+      assert.equal(result.modelUsed, "@cf/cloudflare/clef-2");
 
       assert.equal(seenCalls.length, 1);
-      assert.equal(seenCalls[0]?.model, "@cf/cloudflare/clef-flash");
-      assert.equal(seenCalls[0]?.payload.model, "clef-flash");
+      assert.equal(seenCalls[0]?.model, "@cf/cloudflare/clef-2");
+      assert.equal(seenCalls[0]?.payload.model, "clef-2");
       assert.equal(seenCalls[0]?.payload.questions.category?.type, "choice");
       assert.equal(
         seenCalls[0]?.payload.questions.breakingChange?.type,

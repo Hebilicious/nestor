@@ -331,12 +331,6 @@ function isFlashEligiblePr(input: PrClassificationInput): boolean {
   );
 }
 
-/**
- * Construct a Cloudflare Workers AI Clef DecisionClassifier layer:
- * uses `flashModel` for routine Renovate/docs PRs and post-merge docs impact, escalating
- * low-confidence or flagged cases to `fullModel` (`@cf/cloudflare/clef` 27B), and `fullModel`
- * directly for code PRs and issue triage.
- */
 export function clefClassifierLayer(
   config: ClassifierConfig = DEFAULT_CLASSIFIER_CONFIG
 ): Layer.Layer<DecisionClassifier, never, WorkersAiRunner> {
@@ -359,7 +353,10 @@ export function clefClassifierLayer(
               decodedFlash,
               config.flashModel
             );
-            if (flashResult.confidence >= config.escalateBelowConfidence) {
+            if (
+              config.flashModel === config.fullModel ||
+              flashResult.confidence >= config.escalateBelowConfidence
+            ) {
               return flashResult;
             }
             const rawFull = yield* ai.runClef({
@@ -373,7 +370,10 @@ export function clefClassifierLayer(
         classifyPr: (input) =>
           Effect.gen(function* () {
             const state = buildPrState(input);
-            if (!isFlashEligiblePr(input)) {
+            if (
+              config.flashModel === config.fullModel ||
+              !isFlashEligiblePr(input)
+            ) {
               const rawFull = yield* ai.runClef({
                 model: config.fullModel,
                 questions: PR_CLASSIFICATION_QUESTIONS,

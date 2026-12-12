@@ -19,7 +19,7 @@ import { NestorValidationErrorSchema } from "./contracts.ts";
 import { NestorStore, nodeSqliteStoreLayer } from "./store.ts";
 
 testEffect(
-  "Clef routes routine PRs to flash, escalates uncertain verdicts & code PRs & docs impact to 27B, and isolates untrusted input",
+  "Clef routes routine PRs to flash, escalates uncertain verdicts & code PRs & docs impact to Clef 2, and isolates untrusted input",
   () =>
     Effect.gen(function* () {
       const invocations: ClefRunInput[] = [];
@@ -111,9 +111,10 @@ testEffect(
         })
       );
 
-      const classifierLayer = clefClassifierLayer(
-        DEFAULT_CLASSIFIER_CONFIG
-      ).pipe(Layer.provide(aiLayer));
+      const classifierLayer = clefClassifierLayer({
+        ...DEFAULT_CLASSIFIER_CONFIG,
+        flashModel: "@cf/cloudflare/clef-flash",
+      }).pipe(Layer.provide(aiLayer));
 
       yield* Effect.gen(function* () {
         const classifier = yield* DecisionClassifier;
@@ -166,9 +167,9 @@ testEffect(
         });
 
         assert.equal(uncertain.provider, "clef");
-        assert.equal(uncertain.modelUsed, "@cf/cloudflare/clef");
+        assert.equal(uncertain.modelUsed, "@cf/cloudflare/clef-2");
         assert.equal(invocations[1]?.model, "@cf/cloudflare/clef-flash");
-        assert.equal(invocations[2]?.model, "@cf/cloudflare/clef");
+        assert.equal(invocations[2]?.model, "@cf/cloudflare/clef-2");
 
         const codePr = yield* classifier.classifyPr({
           author: "Hebilicious",
@@ -184,7 +185,7 @@ testEffect(
           title: "fix: parser edge case",
         });
         assert.equal(codePr.provider, "clef");
-        assert.equal(invocations[3]?.model, "@cf/cloudflare/clef");
+        assert.equal(invocations[3]?.model, "@cf/cloudflare/clef-2");
 
         const docsImpact = yield* classifier.classifyDocsImpact({
           changedFiles: ["apps/cli/src/index.ts"],
@@ -197,7 +198,7 @@ testEffect(
         assert.equal(docsImpact.affectedArea, "cli");
         assert.equal(docsImpact.provider, "clef");
         assert.equal(invocations[4]?.model, "@cf/cloudflare/clef-flash");
-        assert.equal(invocations[5]?.model, "@cf/cloudflare/clef");
+        assert.equal(invocations[5]?.model, "@cf/cloudflare/clef-2");
       }).pipe(Effect.provide(classifierLayer));
     })
 );
