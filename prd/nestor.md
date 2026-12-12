@@ -233,7 +233,7 @@ CREATE TABLE agent_ledger (
   review_family     TEXT,                     -- enforced != impl_family by Worker
   orchestrator      TEXT,                     -- e.g. 't3'
   orchestrator_ref  TEXT,                     -- thread link / run id
-  classifier_json   TEXT,                     -- Clef / Jev verdict + probabilities (incl. shadow logs)
+  classifier_json   TEXT,                     -- Clef / Gemini Decision verdict + probabilities (incl. shadow logs)
   shadow_decision   TEXT,                     -- logged in shadow mode before live automerge
   summary           TEXT,
   digest_seen_at    TEXT,
@@ -251,14 +251,14 @@ CREATE TABLE runtime_config (
 
 ---
 
-## 5. System One Classification: `Clef` vs `Jev` & Shadow-Mode Calibration
+## 5. Classification and shadow-mode calibration
 
-Both **`Clef`** (Cloudflare's Apache 2.0 open-weight decision model on Workers AI) and **`Jev`** (`jev-1.14.0`, TypeSafe AI) are **System One decision models**—single-pass (~200–300ms) typed schema classification with **$0 output tokens** (input-token billing only).
+Clef 2 and Gemini Decision 1 evaluate typed questions and return probabilities. Neither model bills for output tokens.
 
 - **Estimated fleet workload (~25 repos)**: ~30–60 PRs/mo + ~15–40 issues/mo + ~20–35 doc checks = **~250k–450k input tokens/month**.
 - **Monthly cost at 0.5M input tokens/mo**:
   - Clef 2 on Workers AI costs $0.24 per million input tokens, or $0.12 for 500,000 tokens before allowances.
-  - **`Jev` (`jev-1.14.0`)**: ~$0.042–$0.42/1M -> **$0.02–$0.21/mo** (Cloudflare AI Gateway unified billing).
+  - Gemini Decision 1 via Cloudflare AI Gateway costs $0.10 per million input tokens, or $0.05 for 500,000 tokens.
 - The Worker uses `@cf/cloudflare/clef-2` for PRs, issues and documentation. When both classifier stages use the same model, one call supplies the decision.
 - **Automerge mode**: The two pilot repositories use live automerge. Shadow mode records proposed merges without sending the GitHub merge request. Both modes can queue work for laptop agents. Use briefing-only mode to read the queue without claiming work.
 
@@ -322,7 +322,7 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | PR Class | Merge Owner | Gate |
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
-| **Renovate dependency updates** | **Nestor** | For a trusted bot on the default branch, require green CI, mergeability, resolved reviews and a complete diff for this revision. Clef 2 evaluates the actual patch, including workflow changes and major upgrades. Only an eligible auto-merge verdict meeting the configured threshold can enable auto-merge for that head. Nestor excludes auth, crypto, security and secret paths before fetching patches. Line counts never decide eligibility. Verify the full file inventory, then omit generated lockfiles and their counts. Lockfile-only changes require review. When Clef reports a context overflow, send the same patch and description to Jev 1.14 through the Workers AI binding with the long-context header. Insufficient gateway credits or a failed classification leave the PR for review. |
+| **Renovate dependency updates** | **Nestor** | For a trusted bot on the default branch, require green CI, mergeability, resolved reviews and a complete diff for this revision. Clef 2 evaluates the actual patch, including workflow changes and major upgrades. Only an eligible auto-merge verdict meeting the configured threshold can enable auto-merge for that head. Nestor excludes auth, crypto, security and secret paths before fetching patches. Line counts never decide eligibility. Verify the full file inventory, then omit generated lockfiles and their counts. Lockfile-only changes require review. When Clef reports a context overflow, send the same patch and description to Gemini Decision 1 through the Workers AI binding (262,144 tokens). Insufficient gateway credits or a failed classification leave the PR for review. |
 | **Kazix Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`; legacy `changeset-release/*` by `heb-release` during migration) | **Nestor** | Deterministic check (only `package.json` / `jsr.json` / `Cargo.toml` / `Cargo.lock` / `pyproject.toml` / `CHANGELOG.md` / `.kazix/{notes,releases}/*` or legacy `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + complete diff evaluated by `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Clef review or block decisions, insufficient confidence** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
@@ -358,7 +358,7 @@ Both peer reviews independently confirmed the core architecture and recommended 
 ### Step 1 — One-Shot Core Build (`/home/heb/GitHub/nestor`)
 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
-2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef 2` `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
+2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef 2` `DecisionClassifier` service (with Gemini Decision 1 for PR context overflow), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
 3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
 4. Prepare **`Hebilicious/gommage`** prerequisites: for the initial Pilot Phase 1-2 bootstrap, switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (later superseded in Step 4 fleet rollout by `Hebilicious/kazix` + `kazix-app` OIDC with zero per-repo `release-key` secrets), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 

@@ -339,13 +339,11 @@ testEffect(
           async run(
             this: { readonly prefix: string },
             model: string,
-            inputs: Schema.JsonObject,
-            options: Schema.JsonObject
+            inputs: Schema.JsonObject
           ) {
             return await Promise.resolve({
               inputs,
               model,
-              options,
               prefix: this.prefix,
             });
           },
@@ -354,20 +352,16 @@ testEffect(
       assert.notEqual(wrappedAi, null);
       if (wrappedAi !== null) {
         const payload = {
+          model: "clef" as const,
           questions: {},
           state: { title: "Test" },
         };
-        const options = {
-          extraHeaders: { "TypeSafe-Danger-Zone-Long-Context": "true" },
-        };
         const result = yield* Effect.promise(
-          async () =>
-            await wrappedAi.run("typesafe/jev-1.14.0", payload, options)
+          async () => await wrappedAi.run("@cf/cloudflare/clef", payload)
         );
         assert.deepEqual(result, {
           inputs: payload,
-          model: "typesafe/jev-1.14.0",
-          options,
+          model: "@cf/cloudflare/clef",
           prefix: "clef",
         });
       }
