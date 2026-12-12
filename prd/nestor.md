@@ -120,7 +120,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 │  │  • DO alarm() ──► Dynamic sweep cadence                                │  │
 │  │  • Atomic SQLite job leases (claimed_until + claim_token, no IO races) │  │
 │  │  • Model assignment & cross-model family invariant enforced HERE       │  │
-│  │  • Cloudflare Workers AI (Clef / Clef-flash) ──► System One decisions  │  │
+│  │  • Cloudflare Workers AI (Clef 2) ──► System One decisions  │  │
 │  │  • GitHub GraphQL/REST (`heb-release`) + registry collectors           │  │
 │  │  • Native GitHub auto-merge (`enablePullRequestAutoMerge`) + digest    │  │
 │  └────────────────────────────────────────────────────────────────────────┘  │
@@ -257,10 +257,9 @@ Both **`Clef`** (Cloudflare's Apache 2.0 open-weight decision model on Workers A
 
 - **Estimated fleet workload (~25 repos)**: ~30–60 PRs/mo + ~15–40 issues/mo + ~20–35 doc checks = **~250k–450k input tokens/month**.
 - **Monthly cost at 0.5M input tokens/mo**:
-  - **`Clef-flash` (9B, CF `env.AI`)**: ~$0.09/1M _(+ 10k free neurons/day)_ -> **$0.00–$0.05/mo**.
-  - **`Clef` (27B, CF `env.AI`)**: ~$0.24/1M -> **$0.08–$0.12/mo**.
+  - Clef 2 on Workers AI costs $0.24 per million input tokens, or $0.12 for 500,000 tokens before allowances.
   - **`Jev` (`jev-1.14`)**: ~$0.042–$0.42/1M -> **$0.02–$0.21/mo** (external HTTP hop + key).
-- **Default**: **`Clef-flash`** (routine Renovate/docs) + **`Clef` 27B** (code PRs/issue triage) natively via `env.AI`, behind a swappable Effect `DecisionClassifier` service so **`Jev`** can be enabled via `runtime_config['classifier']`.
+- The Worker uses `@cf/cloudflare/clef-2` for PRs, issues and documentation. When both classifier stages use the same model, one call supplies the decision.
 - **Shadow Mode First (Pilot Phase 1)**: During the initial `gommage` pilot, `runtime_config['automerge'].mode = "shadow"`. `Clef` scores every PR and logs `shadow_decision` + probabilities in `agent_ledger` without merging, so you calibrate the real merge threshold against actual PRs before flipping `mode = "live"`.
 
 ---
@@ -323,9 +322,9 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | PR Class | Merge Owner | Gate |
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
-| **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef-flash` -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Renovate Routine Updates** (grouped weekly non-major) | **Nestor** _(Renovate `automerge: false`)_ | Deterministic checks + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Kazix Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`; legacy `changeset-release/*` by `heb-release` during migration) | **Nestor** | Deterministic check (only `package.json` / `jsr.json` / `Cargo.toml` / `Cargo.lock` / `pyproject.toml` / `CHANGELOG.md` / `.kazix/{notes,releases}/*` or legacy `.changeset/*` touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
-| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef` 27B -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Renovate Major Bumps / Sensitive Paths / >400 LOC** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
 | **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + `Clef` summary in digest |
 
@@ -359,7 +358,7 @@ Both peer reviews independently confirmed the core architecture and recommended 
 ### Step 1 — One-Shot Core Build (`/home/heb/GitHub/nestor`)
 
 1. Scaffold from `Hebilicious/heb-stack` (`AcidCat`, `Effect 4`, `XState 6`, `Vue 3.6 Vapor`, `vize`, `cssforge`, `capnweb`, `Alchemy`) + `reylo` (bundled native engine, SQLite / DO SQLite) + Worker bearer/Access auth.
-2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef-flash`/`Clef` 27B `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
+2. Implement `NestorDO` (5 `reylo` tables, DO `alarm()`, atomic claim leases + expiry + `failed` state + unique idempotency keys + `max_rounds = 2`), `heb-release` GitHub App client, npm metrics collector, `Clef 2` `DecisionClassifier` service (with `Jev` interface ready), native GitHub `enablePullRequestAutoMerge` (starting in **shadow mode**), and per-project digest builder.
 3. Implement minimal 2-view Vue Vapor UI + `nestor` CLI + self-contained external pull service (`pull.js` / `cli:daemon`, `--once` via `cli:pull`, XState drain/backoff loop + dynamic `schedules` cadence) backed by a swappable `OrchestratorHarness` and thin `t3 thread` CLI adapter (plus manual `nestor-supervisor` skill).
 4. Prepare **`Hebilicious/gommage`** prerequisites: for the initial Pilot Phase 1-2 bootstrap, switch `gommage/.github/workflows/release.yml` from `GITHUB_TOKEN` to `heb-release` (later superseded in Step 4 fleet rollout by `Hebilicious/kazix` + `kazix-app` OIDC with zero per-repo `release-key` secrets), and review Renovate PR `#1` alongside upgrading `Hebilicious/renovate-config`.
 

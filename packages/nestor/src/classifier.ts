@@ -120,8 +120,8 @@ export const DEFAULT_AUTOMERGE_CONFIG: AutomergeConfig = {
 export const DEFAULT_CLASSIFIER_CONFIG: ClassifierConfig = {
   backend: "clef",
   escalateBelowConfidence: 0.82,
-  flashModel: "@cf/cloudflare/clef-flash",
-  fullModel: "@cf/cloudflare/clef",
+  flashModel: "@cf/cloudflare/clef-2",
+  fullModel: "@cf/cloudflare/clef-2",
   jevModel: "jev-1.14",
 };
 
