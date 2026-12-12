@@ -69,7 +69,6 @@ testEffect(
       assert.equal(pilotP2?.blueprint, "nuxt-module");
       assert.deepEqual(pilotP2?.overrides, { summarizeExternalPrs: true });
       assert.equal(PILOT_RUNTIME_CONFIG.automerge.mode, "shadow");
-      assert.equal(PILOT_RUNTIME_CONFIG.automerge.maxLoc, 400);
     })
 );
 
@@ -104,7 +103,7 @@ testEffect(
       // Simulate operator calibrating automerge mode and enabling a second repo.
       yield* controlPlane.configSet({
         key: "automerge",
-        value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+        value: { minConfidence: 0.9, mode: "live" },
       });
       yield* controlPlane.policySet({
         blueprint: "heb-stack",
@@ -173,7 +172,7 @@ testEffect(
               tx.upsertRuntimeConfig({
                 key: "automerge",
                 updatedAt: "2026-12-09T00:01:00Z",
-                value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+                value: { minConfidence: 0.9, mode: "live" },
               });
             });
 
@@ -239,7 +238,7 @@ testEffect(
       yield* seedInitialPortfolio();
       yield* controlPlane.configSet({
         key: "automerge",
-        value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+        value: { minConfidence: 0.9, mode: "live" },
       });
 
       const fleetResult = yield* seedInitialPortfolio({

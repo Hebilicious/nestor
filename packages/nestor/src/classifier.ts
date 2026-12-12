@@ -93,7 +93,6 @@ export type DocsImpactClassification =
   typeof DocsImpactClassificationSchema.Type;
 
 export const AutomergeConfigSchema = Schema.Struct({
-  maxLoc: Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(1))),
   minConfidence: ProbabilitySchema,
   mode: AutomergeModeSchema,
 });
@@ -112,7 +111,6 @@ export const ClassifierConfigSchema = Schema.Struct({
 export type ClassifierConfig = typeof ClassifierConfigSchema.Type;
 
 export const DEFAULT_AUTOMERGE_CONFIG: AutomergeConfig = {
-  maxLoc: 400,
   minConfidence: 0.85,
   mode: "shadow",
 };
@@ -219,23 +217,10 @@ export interface AutomergeGateOutcome {
   readonly shouldEnableAutoMerge: boolean;
 }
 
-export interface EvaluateAutomergeGateOptions {
-  readonly diffLines?: number;
-}
-
-/**
- * Evaluate shadow vs live gating for a classified PR, enforcing `maxLoc`, red flags,
- * breaking changes, risk, and calibrated confidence thresholds.
- * In `shadow` mode, logs the candidate decision while strictly returning `shouldEnableAutoMerge: false`.
- */
 export function evaluateAutomergeGate(
   classification: PrAutomergeClassification,
-  config: AutomergeConfig,
-  options: EvaluateAutomergeGateOptions = {}
+  config: AutomergeConfig
 ): AutomergeGateOutcome {
-  const exceedsLocLimit =
-    options.diffLines !== undefined && options.diffLines > config.maxLoc;
-
   let shadowDecision: AutomergeDecision = "needs_review";
   if (
     classification.hasRedFlags ||
@@ -245,7 +230,6 @@ export function evaluateAutomergeGate(
   ) {
     shadowDecision = "block";
   } else if (
-    !exceedsLocLimit &&
     classification.decision === "automerge" &&
     classification.confidence >= config.minConfidence
   ) {

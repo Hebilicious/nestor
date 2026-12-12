@@ -33,7 +33,6 @@ export type {
   ClassifierProvider,
   DocsImpactClassification,
   DocsImpactInput,
-  EvaluateAutomergeGateOptions,
   IssuePriority,
   IssueTriageClassification,
   IssueTriageInput,

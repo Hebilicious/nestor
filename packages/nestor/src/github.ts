@@ -1237,7 +1237,7 @@ export class GitHubClient extends Context.Service<
     >;
     readonly fetchRepoSnapshots: (
       repos: readonly string[],
-      options?: { readonly diffMaxLoc: number }
+      options?: { readonly includeDiffs: boolean }
     ) => Effect.Effect<
       readonly GitHubRepoSnapshot[],
       NestorUpstreamError | NestorValidationError
@@ -1461,7 +1461,7 @@ export function githubClientLayer(
                     Effect.gen(function* () {
                       const raw = rawRepo.pullRequests.nodes[index];
                       if (
-                        options === undefined ||
+                        options?.includeDiffs !== true ||
                         raw?.baseRefOid === undefined ||
                         raw.author === null ||
                         (isRenovateAuthor(pr.authorLogin) &&
@@ -1469,7 +1469,7 @@ export function githubClientLayer(
                             raw.author.login !== "renovate")) ||
                         raw.reviewThreads.pageInfo?.hasNextPage !== false ||
                         pr.baseRefName !== snapshot.defaultBranch ||
-                        !shouldFetchPrDiff(pr, options.diffMaxLoc)
+                        !shouldFetchPrDiff(pr)
                       ) {
                         return pr;
                       }

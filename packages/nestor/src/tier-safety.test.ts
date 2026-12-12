@@ -220,7 +220,7 @@ testEffect(
             tx.upsertRuntimeConfig({
               key: "automerge",
               updatedAt: "2026-12-09T00:00:00Z",
-              value: { maxLoc: 400, minConfidence: 0.9, mode: "live" },
+              value: { minConfidence: 0.9, mode: "live" },
             });
             tx.upsertRepoPolicy({
               blueprint: "ts-lib",

@@ -762,10 +762,9 @@ function handleSinglePullRequest(params: {
     );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
       crossModelReviewApproved,
-      maxLoc: automergeConfig.maxLoc,
     });
 
-    if (isBlockedRenovatePr(pr, policyOutcome, automergeConfig.maxLoc)) {
+    if (isBlockedRenovatePr(pr, policyOutcome)) {
       return toRenovateBatchItem(pr, policyOutcome);
     }
 
@@ -930,7 +929,6 @@ function handleSinglePullRequest(params: {
         automergeConfig,
         input: {
           classification,
-          diffLines: pr.additions + pr.deletions,
           headSha: pr.headRefOid,
           id: rowId,
           idempotencyKey,
@@ -1623,7 +1621,7 @@ export function runMaintenanceSweep(
     const remoteSnapshots = yield* github
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
-        { diffMaxLoc: initial.automergeConfig.maxLoc }
+        { includeDiffs: true }
       )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
