@@ -882,8 +882,8 @@ function handleSinglePullRequest(params: {
       return null;
     }
 
-    if (!policyOutcome.enqueueClassifier) {
-      yield* store.withSyncTx((tx) => {
+    const recordOutcome = (outcome: DeterministicPrPolicyOutcome) =>
+      store.withSyncTx((tx) => {
         const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
         const existing = tx.getLedgerJobByKey(key);
         const obs = recordNonClassifiedPrSync({
@@ -891,7 +891,7 @@ function handleSinglePullRequest(params: {
           existing,
           id: rowId,
           nowIso: params.nowIso,
-          outcome: policyOutcome,
+          outcome,
           pr,
           repo,
           stats,
@@ -900,19 +900,22 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(obs);
         }
       });
+    if (!policyOutcome.enqueueClassifier) {
+      yield* recordOutcome(policyOutcome);
       return null;
     }
 
-    const classification = yield* classifier
+    const { diff } = policyOutcome;
+    const verdict = yield* classifier
       .classifyPr({
         author: pr.authorLogin ?? "unknown",
         body: pr.body,
-        changedFiles: pr.files,
+        changedFiles: diff.files,
         checksPassed: pr.checksState === "SUCCESS",
         crossModelReviewApproved,
-        diffLines: pr.additions + pr.deletions,
-        diff: policyOutcome.diff,
-        diffSummary: `${pr.changedFiles} files (+${pr.additions}/-${pr.deletions})`,
+        diffLines: diff.additions + diff.deletions,
+        diff: diff.patch,
+        diffSummary: `${diff.files.length} files (+${diff.additions}/-${diff.deletions})`,
         isExternalContributor: false,
         isRenovate: policyOutcome.kind === "renovate",
         labels: pr.labels,
@@ -921,8 +924,20 @@ function handleSinglePullRequest(params: {
         repo,
         title: pr.title,
       })
-      .pipe(Effect.mapError(toInvariantOrUpstream));
+      .pipe(Effect.result);
 
+    if (Result.isFailure(verdict)) {
+      yield* recordOutcome({
+        kind: policyOutcome.kind,
+        prClass: policyOutcome.prClass,
+        enqueueClassifier: false,
+        enqueueLocalJob: false,
+        outcome: "needs_review",
+        reason: "Classification unavailable for this revision.",
+      });
+      return null;
+    }
+    const classification = verdict.success;
     const idempotencyKey = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
     const recorded = yield* store.withSyncTx((tx) =>
       recordPrClassificationSync({

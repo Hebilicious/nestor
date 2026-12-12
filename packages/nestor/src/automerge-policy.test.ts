@@ -114,6 +114,9 @@ testEffect(
       });
       const diff = {
         head: "current",
+        files: pr.files,
+        additions: 1,
+        deletions: 1,
         patch: "- uses: org/tool@v1\n+ uses: org/tool@v2",
       };
       const ready = { ...pr, diff };
@@ -172,4 +175,60 @@ testEffect("Partial GitHub comparisons cannot authorize classification", () =>
       assert.equal(completeDiff(pr, { files }), null);
     }
   })
+);
+
+testEffect(
+  "Compare every file but omit generated lockfiles from classifier input",
+  () =>
+    Effect.sync(() => {
+      for (const filename of [
+        "packages/app/pnpm-lock.yaml",
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "bun.lock",
+        "uv.lock",
+      ]) {
+        const lock = {
+          filename,
+          status: "modified",
+          additions: 604,
+          deletions: 870,
+        };
+        const source = {
+          filename: "package.json",
+          status: "modified",
+          patch: "-old\n+new",
+          additions: 1,
+          deletions: 1,
+        };
+        const pr = makeKazixPullRequest({
+          files: [filename, source.filename],
+          changedFiles: 2,
+          additions: 605,
+          deletions: 871,
+        });
+        assert.deepEqual(completeDiff(pr, { files: [lock, source] }), {
+          head: pr.headRefOid,
+          files: ["package.json"],
+          additions: 1,
+          deletions: 1,
+          patch: 'modified "package.json"\n-old\n+new',
+        });
+        assert.equal(completeDiff(pr, { files: [source] }), null);
+        assert.equal(
+          completeDiff(
+            {
+              ...pr,
+              files: [filename],
+              changedFiles: 1,
+              additions: 604,
+              deletions: 870,
+            },
+            { files: [lock] }
+          ),
+          null
+        );
+      }
+    })
 );

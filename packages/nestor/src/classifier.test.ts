@@ -339,7 +339,7 @@ testEffect(
           title: "Support JSON output",
         });
         assert.equal(issueVerdict.provider, "jev");
-        assert.equal(issueVerdict.modelUsed, "jev-1.14");
+        assert.equal(issueVerdict.modelUsed, "jev-1.14.0");
         assert.equal(issueVerdict.actionable, true);
         assert.equal(issueVerdict.priority, "high");
 

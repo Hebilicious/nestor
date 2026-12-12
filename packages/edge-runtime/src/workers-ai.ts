@@ -1,13 +1,16 @@
 import { NestorUpstreamErrorSchema } from "@nestor/acidcat/nestor";
 import type { NestorUpstreamError } from "@nestor/acidcat/nestor";
-import { WorkersAiRunner } from "@nestor/acidcat/nestor-classifier";
+import {
+  DEFAULT_CLASSIFIER_CONFIG,
+  WorkersAiRunner,
+} from "@nestor/acidcat/nestor-classifier";
 import type {
   ClefAnswer,
   ClefQuestion,
   ClefRunInput,
   ClefRunResponse,
 } from "@nestor/acidcat/nestor-classifier";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Predicate, Result, Schema } from "effect";
 
 export type CloudflareQuestion =
   | {
@@ -165,7 +168,7 @@ function decodeClefResponse(
       answers: Object.entries(parsed.answers).map(([id, entry]) =>
         mapCloudflareAnswer(id, entry)
       ),
-      model: parsed.model ?? requestedModel,
+      model: requestedModel,
     })),
     Effect.mapError((cause) =>
       NestorUpstreamErrorSchema.make({
@@ -177,19 +180,70 @@ function decodeClefResponse(
   );
 }
 
+interface LongContextOptions {
+  readonly apiKey: string;
+  readonly send?: (request: Request) => Promise<Response>;
+}
+
+function classifyLongContext(input: ClefRunInput, options: LongContextOptions) {
+  const model = DEFAULT_CLASSIFIER_CONFIG.jevModel;
+  return Effect.tryPromise({
+    catch: () =>
+      NestorUpstreamErrorSchema.make({
+        service: "typesafe",
+        status: 502,
+        message: "Jev long-context classification failed.",
+      }),
+    try: async () => {
+      const request = new Request("https://api.typesafe.ai/v1/systemone", {
+        method: "POST",
+        redirect: "error",
+        headers: {
+          Authorization: `Bearer ${options.apiKey}`,
+          "Content-Type": "application/json",
+          "TypeSafe-Danger-Zone-Long-Context": "true",
+        },
+        body: JSON.stringify({ ...toCloudflarePayload(input), model }),
+      });
+      const response = await (options.send ?? fetch)(request);
+      if (!response.ok) {
+        throw new Error("TypeSafe request failed");
+      }
+      const responseBody: unknown = await response.json();
+      return responseBody;
+    },
+  }).pipe(Effect.flatMap((raw) => decodeClefResponse(model, raw)));
+}
+
 /** Concrete Cloudflare `env.AI` runtime adapter implementing WorkersAiRunner. */
 export function workersAiRunnerLayer(
-  binding: WorkersAiBinding
+  binding: WorkersAiBinding,
+  longContext?: LongContextOptions
 ): Layer.Layer<WorkersAiRunner> {
   return Layer.succeed(
     WorkersAiRunner,
     WorkersAiRunner.of({
       runClef: (input: ClefRunInput) =>
-        Effect.tryPromise({
-          catch: toWorkersAiUpstreamError,
-          try: async () =>
-            await binding.run(input.model, toCloudflarePayload(input)),
-        }).pipe(Effect.flatMap((raw) => decodeClefResponse(input.model, raw))),
+        Effect.gen(function* () {
+          const result = yield* Effect.tryPromise({
+            catch: toWorkersAiUpstreamError,
+            try: async () =>
+              await binding.run(input.model, toCloudflarePayload(input)),
+          }).pipe(Effect.result);
+          if (Result.isSuccess(result)) {
+            return yield* decodeClefResponse(input.model, result.success);
+          }
+          if (
+            longContext !== undefined &&
+            Predicate.isString(input.state.diff) &&
+            /request requires [\d,]+ tokens; the maximum is [\d,]+|context length exceeded/iu.test(
+              result.failure.message
+            )
+          ) {
+            return yield* classifyLongContext(input, longContext);
+          }
+          return yield* Effect.fail(result.failure);
+        }),
     })
   );
 }

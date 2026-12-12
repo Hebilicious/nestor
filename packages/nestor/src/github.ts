@@ -22,6 +22,7 @@ import {
 } from "./contracts.ts";
 import { GitHubAppJwtSigner, mintGitHubAppJwt } from "./github-auth.ts";
 import { PullRequestComparison, completeDiff } from "./pr-diff.ts";
+import type { PrDiff } from "./pr-diff.ts";
 import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
 import type { DiscoveredManifestFile } from "./workspace-discovery.ts";
 
@@ -100,7 +101,7 @@ export interface GitHubMergedPullRequestSummary {
 }
 
 export interface GitHubPullRequestSummary {
-  readonly diff?: { readonly head: string; readonly patch: string };
+  readonly diff?: PrDiff;
   readonly additions: number;
   readonly authorAssociation: string;
   readonly authorLogin: string | null;

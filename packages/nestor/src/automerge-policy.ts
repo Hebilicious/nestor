@@ -48,7 +48,7 @@ export type DeterministicPrPolicyOutcome =
       readonly enqueueLocalJob: false;
       readonly kind: "docs" | "renovate" | "pr";
       readonly outcome: "classify";
-      readonly diff: string;
+      readonly diff: NonNullable<GitHubPullRequestSummary["diff"]>;
       readonly prClass: "renovate_routine" | "renovate_major" | "agent";
       readonly reason: string;
     };
@@ -336,7 +336,7 @@ function evaluateRenovatePrPolicy(
     kind: "renovate",
     outcome: "classify",
     prClass,
-    diff: pr.diff.patch,
+    diff: pr.diff,
     reason: "Renovate PR ready for diff classification.",
   };
 }
@@ -420,7 +420,7 @@ export function evaluatePullRequestPolicy(
 
   return {
     enqueueClassifier: true,
-    diff: pr.diff.patch,
+    diff: pr.diff,
     enqueueLocalJob: false,
     kind,
     outcome: "classify",
