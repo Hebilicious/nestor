@@ -11,6 +11,11 @@ import {
 } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import {
+  CheckoutComparison,
+  checkoutCandidate,
+  verifyCheckoutUpgrade,
+} from "./checkout-upgrade.ts";
 import type {
   NestorUpstreamError,
   NestorValidationError,
@@ -98,6 +103,7 @@ export interface GitHubMergedPullRequestSummary {
 }
 
 export interface GitHubPullRequestSummary {
+  readonly verifiedCheckoutHead?: string;
   readonly additions: number;
   readonly authorAssociation: string;
   readonly authorLogin: string | null;
@@ -359,7 +365,12 @@ const RawMergedPullRequestSchema = Schema.Struct({
 
 const RawPullRequestSchema = Schema.Struct({
   additions: Schema.Int,
-  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  author: Schema.NullOr(
+    Schema.Struct({
+      login: Schema.String,
+      __typename: Schema.optionalKey(Schema.String),
+    })
+  ),
   authorAssociation: Schema.String,
   autoMergeRequest: Schema.NullOr(
     Schema.Struct({
@@ -367,6 +378,7 @@ const RawPullRequestSchema = Schema.Struct({
     })
   ),
   baseRefName: Schema.String,
+  baseRefOid: Schema.optionalKey(Schema.String),
   body: Schema.String,
   changedFiles: Schema.Int,
   commits: Schema.Struct({
@@ -408,6 +420,9 @@ const RawPullRequestSchema = Schema.Struct({
   mergeable: Schema.String,
   number: Schema.Int,
   reviewThreads: Schema.Struct({
+    pageInfo: Schema.optionalKey(
+      Schema.Struct({ hasNextPage: Schema.Boolean })
+    ),
     nodes: Schema.Array(
       Schema.Struct({
         isResolved: Schema.Boolean,
@@ -562,10 +577,10 @@ const REPO_SNAPSHOT_FRAGMENT = `
         body
         headRefOid
         headRefName
-        baseRefName
+        baseRefName baseRefOid
         isDraft
         isCrossRepository
-        author { login }
+        author { login __typename }
         authorAssociation
         mergeable
         mergeStateStatus
@@ -575,7 +590,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
         changedFiles
         files(first: 40) { nodes { path } }
         labels(first: 15) { nodes { name } }
-        reviewThreads(first: 30) { nodes { isResolved } }
+        reviewThreads(first: 30) { pageInfo { hasNextPage } nodes { isResolved } }
         commits(last: 1) {
           nodes {
             commit {
@@ -1442,7 +1457,34 @@ export function githubClientLayer(
                     )
                   );
                 }
-                results.push(mapRawRepository(rawRepo));
+                const snapshot = mapRawRepository(rawRepo);
+                const pullRequests = yield* Effect.all(
+                  snapshot.pullRequests.map((pr, index) =>
+                    Effect.gen(function* () {
+                      const raw = rawRepo.pullRequests.nodes[index];
+                      if (
+                        raw?.author?.__typename !== "Bot" ||
+                        raw.author.login !== "renovate" ||
+                        raw.baseRefOid === undefined ||
+                        raw.reviewThreads.pageInfo?.hasNextPage !== false ||
+                        pr.baseRefName !== snapshot.defaultBranch ||
+                        !checkoutCandidate(pr)
+                      ) {
+                        return pr;
+                      }
+                      const url = `${baseUrl}/repos/${snapshot.repo}/compare/${raw.baseRefOid}...${pr.headRefOid}`;
+                      const comparison = yield* sendAuthorizedJson(
+                        (token) => Effect.succeed(makeGetRequest(url, token)),
+                        CheckoutComparison
+                      ).pipe(Effect.result);
+                      return Result.isSuccess(comparison) &&
+                        verifyCheckoutUpgrade(pr, comparison.success)
+                        ? { ...pr, verifiedCheckoutHead: pr.headRefOid }
+                        : pr;
+                    })
+                  )
+                );
+                results.push({ ...snapshot, pullRequests });
               }
             }
             return results;

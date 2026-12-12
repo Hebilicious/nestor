@@ -1,3 +1,4 @@
+import { checkoutCandidate } from "./checkout-upgrade.ts";
 import type { JobKind } from "./contracts.ts";
 import { hasPassingVaporPressBuildCheck, isDocsOnlyPr } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
@@ -11,6 +12,14 @@ export type PullRequestClass =
   | "agent";
 
 export type DeterministicPrPolicyOutcome =
+  | {
+      readonly enqueueClassifier: false;
+      readonly enqueueLocalJob: false;
+      readonly kind: "renovate";
+      readonly outcome: "deterministic_automerge_checkout";
+      readonly prClass: "renovate_routine";
+      readonly reason: string;
+    }
   | {
       readonly enqueueClassifier: false;
       readonly enqueueLocalJob: false;
@@ -310,6 +319,20 @@ function evaluateRenovatePrPolicy(
       prClass: "renovate_security",
       reason:
         "Renovate owns vulnerabilityAlerts auto-merge directly (single merge authority).",
+    };
+  }
+  if (
+    pr.verifiedCheckoutHead === pr.headRefOid &&
+    checkoutCandidate(pr) &&
+    pr.additions + pr.deletions <= maxLoc
+  ) {
+    return {
+      enqueueClassifier: false,
+      enqueueLocalJob: false,
+      kind: "renovate",
+      outcome: "deterministic_automerge_checkout",
+      prClass: "renovate_routine",
+      reason: "Verified checkout version upgrades with green CI.",
     };
   }
   if (isRenovateMajorPr(pr)) {

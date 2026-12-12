@@ -4,6 +4,7 @@ import { Effect } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
+import { verifyCheckoutUpgrade } from "./checkout-upgrade.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 
 function makeKazixPullRequest(
@@ -94,5 +95,65 @@ testEffect(
         policyOptions
       );
       assert.equal(spoofedFork.outcome, "external_needs_review");
+    })
+);
+
+testEffect(
+  "Only a complete checkout upgrade on the reviewed Renovate head qualifies for automatic merging",
+  () =>
+    Effect.sync(() => {
+      const filename = ".github/workflows/release.yml";
+      const pr = makeKazixPullRequest({
+        authorLogin: "renovate",
+        files: [filename],
+        changedFiles: 1,
+        headRefName: "renovate/actions-checkout-7.x",
+        headRefOid: "abc",
+        title: "Update actions/checkout (major)",
+        additions: 1,
+        deletions: 1,
+      });
+      const patch =
+        "-      - uses: actions/checkout@v6.0.2\n+      - uses: actions/checkout@v7.0.1";
+      const file = {
+        filename,
+        patch,
+        additions: 1,
+        deletions: 1,
+        status: "modified",
+      };
+      assert.equal(verifyCheckoutUpgrade(pr, { files: [file] }), true);
+      for (const changed of [
+        patch.replace("v7", "v5"),
+        patch.replace("checkout@v7", "other@v7"),
+        `${patch}\n+      run: echo changed`,
+        patch.replace("+      -", "+    -"),
+        "",
+      ]) {
+        assert.equal(
+          verifyCheckoutUpgrade(pr, { files: [{ ...file, patch: changed }] }),
+          false
+        );
+      }
+      const verified = { ...pr, verifiedCheckoutHead: pr.headRefOid };
+      const options = { crossModelReviewApproved: false, maxLoc: 400 };
+      assert.equal(
+        evaluatePullRequestPolicy(verified, options).outcome,
+        "deterministic_automerge_checkout"
+      );
+      for (const change of [
+        { headRefOid: "changed" },
+        { checksState: "FAILURE" as const },
+        { isCrossRepository: true },
+        { hasUnresolvedReviewThreads: true },
+        { isDraft: true },
+        { mergeable: "CONFLICTING" },
+      ]) {
+        assert.notEqual(
+          evaluatePullRequestPolicy({ ...verified, ...change }, options)
+            .outcome,
+          "deterministic_automerge_checkout"
+        );
+      }
     })
 );
