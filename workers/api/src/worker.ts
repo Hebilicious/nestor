@@ -6,7 +6,6 @@ import * as Effect from "effect/Effect";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Predicate from "effect/Predicate";
-import * as Redacted from "effect/Redacted";
 
 import { Api } from "./contract.ts";
 import { NestorDO, NestorDOLive } from "./nestor-do.ts";
@@ -57,9 +56,6 @@ export default Api.make(
     dev: { port: Number(process.env.NESTOR_PORT ?? "1337") },
     env: {
       AI: Cloudflare.Workers.AI(),
-      TYPESAFE_API_KEY: Config.Redacted("TYPESAFE_API_KEY").pipe(
-        Config.withDefault(Redacted.make(""))
-      ),
       GITHUB_APP_ID: optionalSecretConfig("GITHUB_APP_ID"),
       GITHUB_APP_INSTALLATION_ID: optionalSecretConfig(
         "GITHUB_APP_INSTALLATION_ID"

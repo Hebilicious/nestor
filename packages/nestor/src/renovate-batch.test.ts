@@ -140,7 +140,7 @@ function makeSweepLayer(db: DatabaseSync, snapshotRef: MutableSnapshotRef) {
         input.number === 20
           ? Effect.fail(
               NestorUpstreamErrorSchema.make({
-                service: "typesafe",
+                service: "cloudflare-workers-ai",
                 message: "unavailable",
                 status: 503,
               })

@@ -170,33 +170,28 @@ testEffect(
     Effect.gen(function* () {
       let error =
         "AiError: Request requires 72636 tokens; the maximum is 65536";
-      const requests: Request[] = [];
+      const requests: Parameters<WorkersAiBinding["run"]>[] = [];
       const layer = clefClassifierLayer().pipe(
         Layer.provide(
-          workersAiRunnerLayer(
-            {
-              run: async () => await Promise.reject(new Error(error)),
+          workersAiRunnerLayer({
+            run: async (...args) => {
+              if (args[0] === "@cf/cloudflare/clef-2") {
+                throw new Error(error);
+              }
+              requests.push(args);
+              const no = { type: "noul", noul: 0.01 };
+              return await Promise.resolve({
+                answers: {
+                  risk: choice("low"),
+                  decision: choice("automerge"),
+                  category: choice("renovate"),
+                  breakingChange: no,
+                  docsImpact: no,
+                  hasRedFlags: no,
+                },
+              });
             },
-            {
-              apiKey: "fixture",
-              send: async (request) => {
-                requests.push(request);
-                const no = { type: "noul", noul: 0.01 };
-                return await Promise.resolve(
-                  Response.json({
-                    answers: {
-                      risk: choice("low"),
-                      decision: choice("automerge"),
-                      category: choice("renovate"),
-                      breakingChange: no,
-                      docsImpact: no,
-                      hasRedFlags: no,
-                    },
-                  })
-                );
-              },
-            }
-          )
+          })
         )
       );
       const classify = Effect.gen(function* () {
@@ -222,16 +217,13 @@ testEffect(
       assert.equal(decision.confidence, 0.91);
       const [request] = requests;
       assert.ok(request);
-      assert.equal(request.url, "https://api.typesafe.ai/v1/systemone");
-      assert.equal(
-        request.headers.get("TypeSafe-Danger-Zone-Long-Context"),
-        "true"
-      );
-      assert.equal(request.headers.get("Authorization"), "Bearer fixture");
-      const body = yield* Effect.promise(async () => await request.text());
-      assert.ok(body.includes('"diff":"+change"'));
-      assert.ok(body.includes('"body":"release notes"'));
-      assert.ok(body.includes('"model":"jev-1.14.0"'));
+      assert.equal(request[0], "typesafe/jev-1.14.0");
+      assert.deepEqual(request[2]?.extraHeaders, {
+        "TypeSafe-Danger-Zone-Long-Context": "true",
+      });
+      assert.equal(request[1].state.diff, "+change");
+      assert.equal(request[1].state.body, "release notes");
+      assert.equal(request[1].questions.decision?.type, "choice");
       error = "service unavailable";
       yield* Effect.flip(classify);
       assert.equal(requests.length, 1);
