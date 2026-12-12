@@ -1,4 +1,3 @@
-import { isActionUpgradeCandidate } from "./action-upgrade.ts";
 import type { JobKind } from "./contracts.ts";
 import { hasPassingVaporPressBuildCheck, isDocsOnlyPr } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
@@ -12,14 +11,6 @@ export type PullRequestClass =
   | "agent";
 
 export type DeterministicPrPolicyOutcome =
-  | {
-      readonly enqueueClassifier: false;
-      readonly enqueueLocalJob: false;
-      readonly kind: "renovate";
-      readonly outcome: "deterministic_automerge_action_upgrade";
-      readonly prClass: "renovate_routine";
-      readonly reason: string;
-    }
   | {
       readonly enqueueClassifier: false;
       readonly enqueueLocalJob: false;
@@ -57,7 +48,8 @@ export type DeterministicPrPolicyOutcome =
       readonly enqueueLocalJob: false;
       readonly kind: "docs" | "renovate" | "pr";
       readonly outcome: "classify";
-      readonly prClass: "renovate_routine" | "agent";
+      readonly diff: string;
+      readonly prClass: "renovate_routine" | "renovate_major" | "agent";
       readonly reason: string;
     };
 
@@ -96,8 +88,6 @@ const KAZIX_ALLOWED_BASENAMES = new Set([
 ]);
 
 const SENSITIVE_PATH_PATTERNS = [
-  /^\.github\/workflows\//u,
-  /^\/?\.github\/workflows\//u,
   /(?:^|\/)auth(?:\/|\.|-|$)/u,
   /(?:^|\/)crypto(?:\/|\.|-|$)/u,
   /(?:^|\/)secrets?(?:\/|\.|-|$)/u,
@@ -242,7 +232,7 @@ const KAZIX_RELEASE_RULE: ReleasePolicyRule = {
   okReason: "Kazix release PR touches only release files with green CI.",
 };
 
-function checkReadyPreconditions(
+export function checkReadyPreconditions(
   pr: GitHubPullRequestSummary,
   maxLoc: number
 ): string | null {
@@ -259,7 +249,7 @@ function checkReadyPreconditions(
     return "Pull request still has unresolved review threads.";
   }
   if (pr.files.some(isSensitiveFilePath)) {
-    return "Pull request touches sensitive workflow, auth, crypto, or secret paths.";
+    return "Pull request touches sensitive auth, crypto, security or secret paths.";
   }
   const totalLoc = pr.additions + pr.deletions;
   if (totalLoc > maxLoc) {
@@ -268,12 +258,30 @@ function checkReadyPreconditions(
   return null;
 }
 
+export function shouldFetchPrDiff(
+  pr: GitHubPullRequestSummary,
+  maxLoc: number
+): boolean {
+  return (
+    checkReadyPreconditions(pr, maxLoc) === null &&
+    pr.files.length === pr.changedFiles &&
+    !isExternalContributorPr(pr) &&
+    !isRenovateSecurityPr(pr) &&
+    !isKazixReleasePr(pr) &&
+    !isChangesetsReleasePr(pr)
+  );
+}
+
 function evaluateReleasePrPolicy(
   pr: GitHubPullRequestSummary,
   maxLoc: number,
   rule: ReleasePolicyRule
 ): DeterministicPrPolicyOutcome {
-  const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
+  const preconditionFailure =
+    checkReadyPreconditions(pr, maxLoc) ??
+    (pr.files.some((path) => path.startsWith(".github/workflows/"))
+      ? "Release touches workflow files."
+      : null);
   if (preconditionFailure !== null) {
     return {
       enqueueClassifier: false,
@@ -321,39 +329,16 @@ function evaluateRenovatePrPolicy(
         "Renovate owns vulnerabilityAlerts auto-merge directly (single merge authority).",
     };
   }
-  if (
-    pr.verifiedActionUpgradeHead === pr.headRefOid &&
-    isActionUpgradeCandidate(pr) &&
-    pr.additions + pr.deletions <= maxLoc
-  ) {
-    return {
-      enqueueClassifier: false,
-      enqueueLocalJob: false,
-      kind: "renovate",
-      outcome: "deterministic_automerge_action_upgrade",
-      prClass: "renovate_routine",
-      reason: "Verified GitHub Actions version upgrades with green CI.",
-    };
-  }
-  if (isRenovateMajorPr(pr)) {
+  const prClass = isRenovateMajorPr(pr) ? "renovate_major" : "renovate_routine";
+  const failure = checkReadyPreconditions(pr, maxLoc);
+  if (failure !== null || pr.diff?.head !== pr.headRefOid) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "renovate",
       outcome: "needs_review",
-      prClass: "renovate_major",
-      reason: "Major Renovate update requires human review.",
-    };
-  }
-  const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
-  if (preconditionFailure !== null) {
-    return {
-      enqueueClassifier: false,
-      enqueueLocalJob: false,
-      kind: "renovate",
-      outcome: "needs_review",
-      prClass: "renovate_routine",
-      reason: preconditionFailure,
+      prClass,
+      reason: failure ?? "Complete diff unavailable for this revision.",
     };
   }
   return {
@@ -361,8 +346,9 @@ function evaluateRenovatePrPolicy(
     enqueueLocalJob: false,
     kind: "renovate",
     outcome: "classify",
-    prClass: "renovate_routine",
-    reason: "Routine Renovate PR passed deterministic preconditions.",
+    prClass,
+    diff: pr.diff.patch,
+    reason: "Renovate PR ready for diff classification.",
   };
 }
 
@@ -376,11 +362,6 @@ function isDocumentationPr(pr: GitHubPullRequestSummary): boolean {
   });
 }
 
-/**
- * Evaluate deterministic PR merge/review policy rules BEFORE invoking System One DecisionClassifier.
- * Enforces single merge authority (`prd/nestor.md §7`), hard remote-only isolation for external
- * contributor PRs, sensitive-path / LOC limits, VaporPress build checks on docs PRs, and deterministic release checks.
- */
 export function evaluatePullRequestPolicy(
   pr: GitHubPullRequestSummary,
   options: PolicyEvaluationOptions
@@ -435,19 +416,22 @@ export function evaluatePullRequestPolicy(
     };
   }
 
-  if (!options.crossModelReviewApproved) {
+  if (!options.crossModelReviewApproved || pr.diff?.head !== pr.headRefOid) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind,
       outcome: "needs_review",
       prClass: "agent",
-      reason: "Awaiting completed cross-model review approval before merge.",
+      reason: options.crossModelReviewApproved
+        ? "Complete diff unavailable for this revision."
+        : "Awaiting completed cross-model review approval before merge.",
     };
   }
 
   return {
     enqueueClassifier: true,
+    diff: pr.diff.patch,
     enqueueLocalJob: false,
     kind,
     outcome: "classify",

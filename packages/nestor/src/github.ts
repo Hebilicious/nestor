@@ -11,11 +11,7 @@ import {
 } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import {
-  ActionUpgradeComparison,
-  isActionUpgradeCandidate,
-  verifyActionUpgrade,
-} from "./action-upgrade.ts";
+import { isRenovateAuthor, shouldFetchPrDiff } from "./automerge-policy.ts";
 import type {
   NestorUpstreamError,
   NestorValidationError,
@@ -25,6 +21,7 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import { GitHubAppJwtSigner, mintGitHubAppJwt } from "./github-auth.ts";
+import { PullRequestComparison, completeDiff } from "./pr-diff.ts";
 import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
 import type { DiscoveredManifestFile } from "./workspace-discovery.ts";
 
@@ -103,7 +100,7 @@ export interface GitHubMergedPullRequestSummary {
 }
 
 export interface GitHubPullRequestSummary {
-  readonly verifiedActionUpgradeHead?: string;
+  readonly diff?: { readonly head: string; readonly patch: string };
   readonly additions: number;
   readonly authorAssociation: string;
   readonly authorLogin: string | null;
@@ -1239,7 +1236,8 @@ export class GitHubClient extends Context.Service<
       NestorUpstreamError | NestorValidationError
     >;
     readonly fetchRepoSnapshots: (
-      repos: readonly string[]
+      repos: readonly string[],
+      options?: { readonly diffMaxLoc: number }
     ) => Effect.Effect<
       readonly GitHubRepoSnapshot[],
       NestorUpstreamError | NestorValidationError
@@ -1404,7 +1402,7 @@ export function githubClientLayer(
             };
           }),
 
-        fetchRepoSnapshots: (repos) =>
+        fetchRepoSnapshots: (repos, options) =>
           Effect.gen(function* () {
             if (repos.length === 0) {
               return [];
@@ -1463,24 +1461,27 @@ export function githubClientLayer(
                     Effect.gen(function* () {
                       const raw = rawRepo.pullRequests.nodes[index];
                       if (
-                        raw?.author?.__typename !== "Bot" ||
-                        raw.author.login !== "renovate" ||
-                        raw.baseRefOid === undefined ||
+                        options === undefined ||
+                        raw?.baseRefOid === undefined ||
+                        raw.author === null ||
+                        (isRenovateAuthor(pr.authorLogin) &&
+                          (raw.author.__typename !== "Bot" ||
+                            raw.author.login !== "renovate")) ||
                         raw.reviewThreads.pageInfo?.hasNextPage !== false ||
                         pr.baseRefName !== snapshot.defaultBranch ||
-                        !isActionUpgradeCandidate(pr)
+                        !shouldFetchPrDiff(pr, options.diffMaxLoc)
                       ) {
                         return pr;
                       }
                       const url = `${baseUrl}/repos/${snapshot.repo}/compare/${raw.baseRefOid}...${pr.headRefOid}`;
                       const comparison = yield* sendAuthorizedJson(
                         (token) => Effect.succeed(makeGetRequest(url, token)),
-                        ActionUpgradeComparison
+                        PullRequestComparison
                       ).pipe(Effect.result);
-                      return Result.isSuccess(comparison) &&
-                        verifyActionUpgrade(pr, comparison.success)
-                        ? { ...pr, verifiedActionUpgradeHead: pr.headRefOid }
-                        : pr;
+                      const diff = Result.isSuccess(comparison)
+                        ? completeDiff(pr, comparison.success)
+                        : null;
+                      return diff === null ? pr : { ...pr, diff };
                     })
                   )
                 );

@@ -102,6 +102,7 @@ function makeDocsPr(
     hasUnresolvedReviewThreads: false,
     headRefName: "docs/vaporpress-sync",
     headRefOid: "docshead123",
+    diff: { head: "docshead123", patch: "+guide" },
     id: "PR_docs_1",
     isCrossRepository: false,
     isDraft: false,

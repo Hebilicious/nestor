@@ -144,8 +144,9 @@ function buildScenarioLayer(
             provider: "clef-flash",
           };
         }),
-      classifyPr: (): Effect.Effect<PrAutomergeClassification> =>
+      classifyPr: (input): Effect.Effect<PrAutomergeClassification> =>
         Effect.sync(() => {
+          assert.equal(input.diff, "+dependency");
           world.classifierCalls += 1;
           return {
             breakingChange: false,
@@ -252,6 +253,7 @@ function makePullRequest(params: {
     hasUnresolvedReviewThreads: params.hasUnresolvedReviewThreads,
     headRefName: params.headRefName ?? `pr/${params.number}`,
     headRefOid: params.headSha,
+    diff: { head: params.headSha, patch: "+dependency" },
     id: params.id,
     isCrossRepository: params.isCrossRepository,
     isDraft: false,

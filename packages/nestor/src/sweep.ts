@@ -420,11 +420,11 @@ export function syncRepoInventory(
 function hasApprovedCrossModelReview(
   ledgerRows: readonly AgentLedgerRecord[],
   repo: string,
-  prNumber: number
+  pr: GitHubPullRequestSummary
 ): boolean {
   const reviews = ledgerRows.filter(
     (row) =>
-      row.repo === repo && row.kind === "review" && row.refNumber === prNumber
+      row.repo === repo && row.kind === "review" && row.refNumber === pr.number
   );
   if (reviews.length === 0) {
     return false;
@@ -435,6 +435,7 @@ function hasApprovedCrossModelReview(
   return (
     latest !== undefined &&
     latest.status === "done" &&
+    latest.headSha === pr.headRefOid &&
     latest.implFamily !== null &&
     latest.reviewFamily !== null &&
     latest.implFamily !== latest.reviewFamily
@@ -461,16 +462,15 @@ function recordNonClassifiedPrSync(params: {
 }) {
   const { existing, outcome, pr, repo, stats } = params;
   const idempotencyKey = `${repo}:${outcome.kind}:${pr.number}:${pr.headRefOid}`;
-  const isShadowMerge =
-    (outcome.outcome === "deterministic_automerge_release" ||
-      outcome.outcome === "deterministic_automerge_action_upgrade") &&
+  const isShadowRelease =
+    outcome.outcome === "deterministic_automerge_release" &&
     params.automergeConfig.mode === "shadow";
 
   if (outcome.outcome === "renovate_owns_security") {
     return null;
   }
 
-  if (isShadowMerge) {
+  if (isShadowRelease) {
     stats.shadowLogged += 1;
   } else {
     stats.needsReview += 1;
@@ -497,7 +497,7 @@ function recordNonClassifiedPrSync(params: {
     kind: outcome.kind,
     refNumber: pr.number,
     repo,
-    shadowDecision: isShadowMerge ? "automerge" : null,
+    shadowDecision: isShadowRelease ? "automerge" : null,
     status: preservedStatus,
     summary: `PR #${pr.number} (${outcome.prClass}): ${outcome.reason}`,
     updatedAt: params.nowIso,
@@ -572,12 +572,7 @@ function confirmAutoMergeOnGitHub(params: {
     const classifierJson =
       params.classification !== null && params.gate !== null
         ? toClassifierJson(params.classification, params.gate)
-        : {
-            deterministicOutcome:
-              params.kind === "renovate"
-                ? "deterministic_automerge_action_upgrade"
-                : "deterministic_automerge_release",
-          };
+        : { deterministicOutcome: "deterministic_automerge_release" };
 
     const summaryPrefix = params.pr.autoMergeEnabled
       ? "Auto-merge already enabled"
@@ -763,7 +758,7 @@ function handleSinglePullRequest(params: {
     const crossModelReviewApproved = hasApprovedCrossModelReview(
       params.ledgerRows,
       repo,
-      pr.number
+      pr
     );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
       crossModelReviewApproved,
@@ -777,21 +772,16 @@ function handleSinglePullRequest(params: {
     const generatedId = yield* tokenGen.nextToken();
     const rowId = `job-${generatedId}`;
 
-    if (
-      policyOutcome.outcome === "deterministic_automerge_release" ||
-      policyOutcome.outcome === "deterministic_automerge_action_upgrade"
-    ) {
-      const allowed =
-        policyOutcome.kind === "renovate" || params.allowReleaseAutomerge;
-      if (automergeConfig.mode === "live" && allowed) {
-        const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
+    if (policyOutcome.outcome === "deterministic_automerge_release") {
+      if (automergeConfig.mode === "live" && params.allowReleaseAutomerge) {
+        const key = `${repo}:release:${pr.number}:${pr.headRefOid}`;
         yield* confirmAutoMergeOnGitHub({
           classification: null,
           dryRun: params.dryRun,
           gate: null,
           id: rowId,
           idempotencyKey: key,
-          kind: policyOutcome.kind,
+          kind: "release",
           nowIso: params.nowIso,
           pr,
           repo,
@@ -799,16 +789,17 @@ function handleSinglePullRequest(params: {
         });
         return null;
       }
-      const effectiveOutcome: DeterministicPrPolicyOutcome = allowed
-        ? policyOutcome
-        : {
-            enqueueClassifier: false,
-            enqueueLocalJob: false,
-            kind: "release",
-            outcome: "needs_review",
-            prClass: "release",
-            reason: "WIP tier disables release auto-merge.",
-          };
+      const effectiveOutcome: DeterministicPrPolicyOutcome =
+        params.allowReleaseAutomerge
+          ? policyOutcome
+          : {
+              enqueueClassifier: false,
+              enqueueLocalJob: false,
+              kind: "release",
+              outcome: "needs_review",
+              prClass: "release",
+              reason: "WIP tier disables release auto-merge.",
+            };
       yield* store.withSyncTx((tx) => {
         const key = `${repo}:${effectiveOutcome.kind}:${pr.number}:${pr.headRefOid}`;
         const existing = tx.getLedgerJobByKey(key);
@@ -921,6 +912,7 @@ function handleSinglePullRequest(params: {
         checksPassed: pr.checksState === "SUCCESS",
         crossModelReviewApproved,
         diffLines: pr.additions + pr.deletions,
+        diff: policyOutcome.diff,
         diffSummary: `${pr.changedFiles} files (+${pr.additions}/-${pr.deletions})`,
         isExternalContributor: false,
         isRenovate: policyOutcome.kind === "renovate",
@@ -1629,7 +1621,10 @@ export function runMaintenanceSweep(
     }
 
     const remoteSnapshots = yield* github
-      .fetchRepoSnapshots(initial.targetPolicies.map((entry) => entry.repo))
+      .fetchRepoSnapshots(
+        initial.targetPolicies.map((entry) => entry.repo),
+        { diffMaxLoc: initial.automergeConfig.maxLoc }
+      )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
     const targetPolicyByRepo = new Map(
