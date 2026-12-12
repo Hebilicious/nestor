@@ -182,6 +182,25 @@ testEffect(
               );
             }
 
+            if (request.url.endsWith("/compare/base123...deadbeef1234")) {
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  files: [
+                    {
+                      filename: ".github/workflows/ci.yml",
+                      status: "modified",
+                      additions: 4,
+                      deletions: 4,
+                      patch:
+                        "-      - uses: actions/setup-node@v4\n+      - uses: actions/setup-node@v5\n".repeat(
+                          4
+                        ),
+                    },
+                  ],
+                })
+              );
+            }
             if (request.url.endsWith("/graphql")) {
               const payload = decodeCapturedGraphQl(JSON.parse(body));
               if (payload.query.includes("enablePullRequestAutoMerge")) {
@@ -246,11 +265,12 @@ testEffect(
                         pullRequests: {
                           nodes: [
                             {
-                              additions: 12,
-                              author: { login: "app/renovate" },
+                              additions: 4,
+                              author: { login: "renovate", __typename: "Bot" },
                               authorAssociation: "NONE",
                               autoMergeRequest: null,
                               baseRefName: "main",
+                              baseRefOid: "base123",
                               body: "Update vitest",
                               changedFiles: 1,
                               commits: {
@@ -276,7 +296,9 @@ testEffect(
                               },
                               createdAt: "2026-12-03T00:00:00Z",
                               deletions: 4,
-                              files: { nodes: [{ path: "package.json" }] },
+                              files: {
+                                nodes: [{ path: ".github/workflows/ci.yml" }],
+                              },
                               headRefName: "renovate/vitest-5.x",
                               headRefOid: "deadbeef1234",
                               id: "PR_node_1",
@@ -288,6 +310,7 @@ testEffect(
                               number: 42,
                               reviewThreads: {
                                 nodes: [{ isResolved: true }],
+                                pageInfo: { hasNextPage: false },
                               },
                               title: "chore(deps): update vitest",
                               updatedAt: "2026-12-03T01:00:00Z",
@@ -388,10 +411,10 @@ testEffect(
         const github = yield* GitHubClient;
         const [firstBatch, secondBatch] = yield* Effect.all(
           [
-            github.fetchRepoSnapshots([
-              "Hebilicious/gommage",
-              "Hebilicious/archived-old",
-            ]),
+            github.fetchRepoSnapshots(
+              ["Hebilicious/gommage", "Hebilicious/archived-old"],
+              { includeDiffs: true }
+            ),
             github.fetchRepoSnapshots([
               "Hebilicious/gommage",
               "Hebilicious/archived-old",
@@ -409,6 +432,13 @@ testEffect(
         assert.equal(activeRepo.issues[0]?.authorAssociation, "OWNER");
         assert.equal(activeRepo.latestRelease, "v0.1.0");
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
+        assert.equal(activeRepo.pullRequests[0]?.diff?.head, "deadbeef1234");
+        assert.ok(
+          activeRepo.pullRequests[0]?.diff?.patch.includes(
+            "+      - uses: actions/setup-node@v5"
+          )
+        );
+        assert.equal(secondBatch[0]?.pullRequests[0]?.diff, undefined);
         assert.equal(activeRepo.pullRequests[0]?.checksState, "SUCCESS");
         assert.equal(
           activeRepo.pullRequests[0]?.hasUnresolvedReviewThreads,

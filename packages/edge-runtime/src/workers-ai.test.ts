@@ -22,6 +22,7 @@ testEffect(
 
       const binding: WorkersAiBinding = {
         run: async (model, payload) => {
+          assert.ok("state" in payload);
           seenCalls.push({ model, payload });
           return await Promise.resolve({
             answers: {
@@ -154,5 +155,80 @@ testEffect(
       }).pipe(Effect.provide(lowScoreLayer));
 
       assert.equal(lowResult.confidence, 0.1);
+    })
+);
+
+const choice = (value: string) => ({
+  type: "choice",
+  choice: value,
+  confidence: 0.9,
+  probabilities: { [value]: 0.91 },
+});
+
+testEffect(
+  "Only PR context overflow routes the same diff and description to Gemini Decision 1",
+  () =>
+    Effect.gen(function* () {
+      let error =
+        "AiError: Request requires 72636 tokens; the maximum is 65536";
+      const requests: Parameters<WorkersAiBinding["run"]>[] = [];
+      const layer = clefClassifierLayer().pipe(
+        Layer.provide(
+          workersAiRunnerLayer({
+            run: async (...args) => {
+              if (args[0] === "@cf/cloudflare/clef-2") {
+                throw new Error(error);
+              }
+              requests.push(args);
+              const no = { type: "noul", noul: 0.01 };
+              return await Promise.resolve({
+                answers: {
+                  risk: choice("low"),
+                  decision: choice("automerge"),
+                  category: choice("renovate"),
+                  breakingChange: no,
+                  docsImpact: no,
+                  hasRedFlags: no,
+                },
+              });
+            },
+          })
+        )
+      );
+      const classify = Effect.gen(function* () {
+        const classifier = yield* DecisionClassifier;
+        return yield* classifier.classifyPr({
+          repo: "owner/repo",
+          author: "renovate",
+          body: "release notes",
+          changedFiles: ["manifest"],
+          diff: "+change",
+          diffSummary: "1 file",
+          diffLines: 1,
+          isExternalContributor: false,
+          isRenovate: true,
+          number: 1,
+          labels: [],
+          title: "dependency upgrade",
+        });
+      }).pipe(Effect.provide(layer));
+      const decision = yield* classify;
+      assert.equal(decision.provider, "gemini-decision");
+      assert.equal(decision.modelUsed, "google/gemini-decision-1");
+      assert.equal(decision.confidence, 0.91);
+      const [request] = requests;
+      assert.ok(request);
+      assert.equal(request[0], "google/gemini-decision-1");
+      const [, payload] = request;
+      assert.ok("input" in payload);
+      assert.ok(payload.input.includes('"diff":"+change"'));
+      assert.ok(payload.input.includes('"body":"release notes"'));
+      const { category } = payload.questions;
+      assert.ok(category?.type === "choice");
+      assert.equal(category.criteria.renovate, "renovate");
+      assert.equal(request[1].questions.decision?.type, "choice");
+      error = "service unavailable";
+      yield* Effect.flip(classify);
+      assert.equal(requests.length, 1);
     })
 );

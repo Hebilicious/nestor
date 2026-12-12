@@ -7,7 +7,7 @@ Feature: Sweep engine, guarded native auto-merge, Changesets release handling, a
       | number | author        | assoc | cross | title                       | checks  | mergeable | unresolved | files                            | loc |
       | 101    | claude        | OWNER | false | fix: pending checks         | PENDING | MERGEABLE | false      | packages/core/src/a.ts           | 30  |
       | 102    | claude        | OWNER | false | fix: sensitive workflow     | SUCCESS | MERGEABLE | false      | .github/workflows/ci.yml         | 20  |
-      | 103    | claude        | OWNER | false | feat: oversized diff        | SUCCESS | MERGEABLE | false      | packages/core/src/big.ts         | 450 |
+      | 103    | claude        | OWNER | false | feat: awaiting review       | SUCCESS | MERGEABLE | false      | packages/core/src/big.ts         | 450 |
       | 104    | renovate[bot] | NONE  | false | fix(deps): alert advisory   | SUCCESS | MERGEABLE | false      | pnpm-lock.yaml                   | 10  |
     When I execute "nestor.sweep.run"
     Then DecisionClassifier was invoked 0 times
@@ -25,7 +25,7 @@ Feature: Sweep engine, guarded native auto-merge, Changesets release handling, a
     And "nestor.digest.get" shows repository "Hebilicious/gommage" worthReview count 1
 
   @scenario:shadow-vs-live-automerge
-  Scenario: Shadow mode logs shadow_decision without auto-merge and live mode enables auto-merge
+  Scenario: A 1,514-line Renovate diff reaches the classifier in shadow and live modes
     Given a managed pilot repository "Hebilicious/gommage" with automerge mode "shadow"
     And the repository has a clean approved Renovate routine pull request #301 at sha "sha-301"
     When I execute "nestor.sweep.run"

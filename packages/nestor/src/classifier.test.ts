@@ -126,7 +126,9 @@ testEffect(
           body: injectionText,
           changedFiles: ["pnpm-lock.yaml"],
           diffLines: 18,
-          diffSummary: injectionText,
+          diffSummary: "1 file",
+          crossModelReviewApproved: false,
+          diff: injectionText,
           isExternalContributor: false,
           isRenovate: true,
           labels: ["dependencies"],
@@ -144,6 +146,8 @@ testEffect(
 
         const [firstCall] = invocations;
         assert.ok(firstCall !== undefined);
+        assert.equal(firstCall.state.diff, injectionText);
+        assert.equal(firstCall.state.crossModelReviewApproved, null);
         assert.equal(
           firstCall.state.title,
           `chore(deps): update patch (${injectionText})`
@@ -335,7 +339,7 @@ testEffect(
           title: "Support JSON output",
         });
         assert.equal(issueVerdict.provider, "jev");
-        assert.equal(issueVerdict.modelUsed, "jev-1.14");
+        assert.equal(issueVerdict.modelUsed, "jev-1.14.0");
         assert.equal(issueVerdict.actionable, true);
         assert.equal(issueVerdict.priority, "high");
 
@@ -365,7 +369,7 @@ testEffect(
 );
 
 testEffect(
-  "shadow & live classification enforce maxLoc, avoid premature automerged status, and preserve existing round/lease",
+  "shadow & live classification avoid premature automerged status, and preserve existing round/lease",
   () =>
     Effect.gen(function* () {
       const db = new DatabaseSync(":memory:");
@@ -387,7 +391,6 @@ testEffect(
 
         const shadowResult = yield* recordPrClassification({
           classification,
-          diffLines: 45,
           headSha: "sha-pr-1",
           id: "job-shadow-1",
           idempotencyKey: "Hebilicious/gommage:pr:1:sha-pr-1",
@@ -408,26 +411,17 @@ testEffect(
           "@cf/cloudflare/clef-flash"
         );
 
-        const oversizedGate = evaluateAutomergeGate(
-          classification,
-          { ...DEFAULT_AUTOMERGE_CONFIG, mode: "live" },
-          { diffLines: 450 }
-        );
-        assert.equal(oversizedGate.shadowDecision, "needs_review");
-        assert.equal(oversizedGate.shouldEnableAutoMerge, false);
-
-        const liveSmallGate = evaluateAutomergeGate(
-          classification,
-          { ...DEFAULT_AUTOMERGE_CONFIG, mode: "live" },
-          { diffLines: 80 }
-        );
-        assert.equal(liveSmallGate.shouldEnableAutoMerge, true);
+        const liveGate = evaluateAutomergeGate(classification, {
+          ...DEFAULT_AUTOMERGE_CONFIG,
+          mode: "live",
+        });
+        assert.equal(liveGate.shouldEnableAutoMerge, true);
 
         yield* store.withSyncTx((tx) => {
           tx.upsertRuntimeConfig({
             key: "automerge",
             updatedAt: "2026-12-08T00:00:00Z",
-            value: { maxLoc: 400, minConfidence: 0.85, mode: "live" },
+            value: { minConfidence: 0.85, mode: "live" },
           });
           tx.enqueueLedgerJob({
             attempts: 1,
@@ -458,7 +452,6 @@ testEffect(
 
         const liveResult = yield* recordPrClassification({
           classification,
-          diffLines: 40,
           headSha: "sha-live-2",
           id: "job-different-id",
           idempotencyKey: "Hebilicious/gommage:pr:2:sha-live-2",

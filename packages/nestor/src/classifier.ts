@@ -33,9 +33,12 @@ export const AutomergeDecisionSchema = Schema.Literals([
 ]);
 export type AutomergeDecision = typeof AutomergeDecisionSchema.Type;
 
+export const GEMINI_DECISION_MODEL = "google/gemini-decision-1";
+
 export const ClassifierProviderSchema = Schema.Literals([
   "clef-flash",
   "clef",
+  "gemini-decision",
   "jev",
 ]);
 export type ClassifierProvider = typeof ClassifierProviderSchema.Type;
@@ -93,7 +96,6 @@ export type DocsImpactClassification =
   typeof DocsImpactClassificationSchema.Type;
 
 export const AutomergeConfigSchema = Schema.Struct({
-  maxLoc: Schema.Int.pipe(Schema.check(Schema.isGreaterThanOrEqualTo(1))),
   minConfidence: ProbabilitySchema,
   mode: AutomergeModeSchema,
 });
@@ -112,7 +114,6 @@ export const ClassifierConfigSchema = Schema.Struct({
 export type ClassifierConfig = typeof ClassifierConfigSchema.Type;
 
 export const DEFAULT_AUTOMERGE_CONFIG: AutomergeConfig = {
-  maxLoc: 400,
   minConfidence: 0.85,
   mode: "shadow",
 };
@@ -122,7 +123,7 @@ export const DEFAULT_CLASSIFIER_CONFIG: ClassifierConfig = {
   escalateBelowConfidence: 0.82,
   flashModel: "@cf/cloudflare/clef-2",
   fullModel: "@cf/cloudflare/clef-2",
-  jevModel: "jev-1.14",
+  jevModel: "jev-1.14.0",
 };
 
 // BOUNDARY: Decode runtime_config['automerge'] JSON via Effect Schema.
@@ -160,6 +161,7 @@ export interface PrClassificationInput {
   readonly crossModelReviewApproved?: boolean;
   readonly diffLines: number;
   readonly diffSummary: string;
+  readonly diff?: string;
   readonly isExternalContributor: boolean;
   readonly isRenovate: boolean;
   readonly labels: readonly string[];
@@ -218,23 +220,10 @@ export interface AutomergeGateOutcome {
   readonly shouldEnableAutoMerge: boolean;
 }
 
-export interface EvaluateAutomergeGateOptions {
-  readonly diffLines?: number;
-}
-
-/**
- * Evaluate shadow vs live gating for a classified PR, enforcing `maxLoc`, red flags,
- * breaking changes, risk, and calibrated confidence thresholds.
- * In `shadow` mode, logs the candidate decision while strictly returning `shouldEnableAutoMerge: false`.
- */
 export function evaluateAutomergeGate(
   classification: PrAutomergeClassification,
-  config: AutomergeConfig,
-  options: EvaluateAutomergeGateOptions = {}
+  config: AutomergeConfig
 ): AutomergeGateOutcome {
-  const exceedsLocLimit =
-    options.diffLines !== undefined && options.diffLines > config.maxLoc;
-
   let shadowDecision: AutomergeDecision = "needs_review";
   if (
     classification.hasRedFlags ||
@@ -244,7 +233,6 @@ export function evaluateAutomergeGate(
   ) {
     shadowDecision = "block";
   } else if (
-    !exceedsLocLimit &&
     classification.decision === "automerge" &&
     classification.confidence >= config.minConfidence
   ) {

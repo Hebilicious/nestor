@@ -20,6 +20,7 @@ import type {
 } from "./classifier.ts";
 import {
   DEFAULT_CLASSIFIER_CONFIG,
+  GEMINI_DECISION_MODEL,
   DecisionClassifier,
   decodeDocsImpactEffect,
   decodeIssueTriageEffect,
@@ -247,8 +248,11 @@ function interpretPrResponse(
     decision: decision.success,
     docsImpact: docsImpact.success,
     hasRedFlags: hasRedFlags.success,
-    modelUsed,
-    provider: resolveClefProvider(modelUsed),
+    modelUsed: response.model ?? modelUsed,
+    provider:
+      response.model === GEMINI_DECISION_MODEL
+        ? "gemini-decision"
+        : resolveClefProvider(modelUsed),
     risk: risk.success,
   });
 }

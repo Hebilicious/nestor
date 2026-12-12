@@ -5,6 +5,7 @@ import { Effect } from "effect";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
+import { completeDiff } from "./pr-diff.ts";
 
 function makeKazixPullRequest(
   overrides: Partial<GitHubPullRequestSummary> = {}
@@ -48,7 +49,6 @@ testEffect(
     Effect.sync(() => {
       const policyOptions = {
         crossModelReviewApproved: false,
-        maxLoc: 400,
       };
 
       const greenJsRustRelease = evaluatePullRequestPolicy(
@@ -94,5 +94,141 @@ testEffect(
         policyOptions
       );
       assert.equal(spoofedFork.outcome, "external_needs_review");
+    })
+);
+
+testEffect(
+  "A green major workflow update needs classification on its current diff",
+  () =>
+    Effect.sync(() => {
+      const options = { crossModelReviewApproved: false };
+      const pr = makeKazixPullRequest({
+        authorLogin: "renovate",
+        headRefName: "renovate/major",
+        title: "Major dependency update",
+        files: [".github/workflows/ci.yml"],
+        changedFiles: 1,
+        headRefOid: "current",
+        additions: 1,
+        deletions: 1,
+      });
+      const diff = {
+        head: "current",
+        files: pr.files,
+        additions: 1,
+        deletions: 1,
+        patch: "- uses: org/tool@v1\n+ uses: org/tool@v2",
+      };
+      const ready = { ...pr, diff };
+      assert.equal(
+        evaluatePullRequestPolicy(ready, options).outcome,
+        "classify"
+      );
+      for (const blocked of [
+        pr,
+        { ...ready, headRefOid: "new" },
+        { ...ready, checksState: "FAILURE" as const },
+        { ...ready, isDraft: true },
+        { ...ready, hasUnresolvedReviewThreads: true },
+        { ...ready, mergeable: "CONFLICTING" },
+        { ...ready, files: [".env.production"] },
+      ]) {
+        assert.equal(
+          evaluatePullRequestPolicy(blocked, options).outcome,
+          "needs_review"
+        );
+      }
+      assert.equal(
+        evaluatePullRequestPolicy(
+          { ...ready, isCrossRepository: true },
+          options
+        ).outcome,
+        "external_needs_review"
+      );
+    })
+);
+
+testEffect("Partial GitHub comparisons cannot authorize classification", () =>
+  Effect.sync(() => {
+    const file = {
+      filename: "package.json",
+      status: "modified",
+      additions: 1,
+      deletions: 1,
+      patch: "-old\n+new",
+    };
+    const second = { ...file, filename: "lockfile" };
+    const pr = makeKazixPullRequest({
+      files: [file.filename, second.filename],
+      changedFiles: 2,
+      additions: 2,
+      deletions: 2,
+    });
+    assert.ok(completeDiff(pr, { files: [file, second] }));
+    for (const files of [
+      [file],
+      [file, file],
+      [file, { ...second, patch: "+new" }],
+      [file, { ...second, patch: "" }],
+      [file, { ...second, status: "renamed" }],
+    ]) {
+      assert.equal(completeDiff(pr, { files }), null);
+    }
+  })
+);
+
+testEffect(
+  "Compare every file but omit generated lockfiles from classifier input",
+  () =>
+    Effect.sync(() => {
+      for (const filename of [
+        "packages/app/pnpm-lock.yaml",
+        "Cargo.lock",
+        "package-lock.json",
+        "yarn.lock",
+        "bun.lock",
+        "uv.lock",
+      ]) {
+        const lock = {
+          filename,
+          status: "modified",
+          additions: 604,
+          deletions: 870,
+        };
+        const source = {
+          filename: "package.json",
+          status: "modified",
+          patch: "-old\n+new",
+          additions: 1,
+          deletions: 1,
+        };
+        const pr = makeKazixPullRequest({
+          files: [filename, source.filename],
+          changedFiles: 2,
+          additions: 605,
+          deletions: 871,
+        });
+        assert.deepEqual(completeDiff(pr, { files: [lock, source] }), {
+          head: pr.headRefOid,
+          files: ["package.json"],
+          additions: 1,
+          deletions: 1,
+          patch: 'modified "package.json"\n-old\n+new',
+        });
+        assert.equal(completeDiff(pr, { files: [source] }), null);
+        assert.equal(
+          completeDiff(
+            {
+              ...pr,
+              files: [filename],
+              changedFiles: 1,
+              additions: 604,
+              deletions: 870,
+            },
+            { files: [lock] }
+          ),
+          null
+        );
+      }
     })
 );

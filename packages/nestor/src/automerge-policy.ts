@@ -48,13 +48,13 @@ export type DeterministicPrPolicyOutcome =
       readonly enqueueLocalJob: false;
       readonly kind: "docs" | "renovate" | "pr";
       readonly outcome: "classify";
-      readonly prClass: "renovate_routine" | "agent";
+      readonly diff: NonNullable<GitHubPullRequestSummary["diff"]>;
+      readonly prClass: "renovate_routine" | "renovate_major" | "agent";
       readonly reason: string;
     };
 
 export interface PolicyEvaluationOptions {
   readonly crossModelReviewApproved: boolean;
-  readonly maxLoc: number;
 }
 
 const KNOWN_INTERNAL_ACCOUNTS = new Set([
@@ -87,8 +87,6 @@ const KAZIX_ALLOWED_BASENAMES = new Set([
 ]);
 
 const SENSITIVE_PATH_PATTERNS = [
-  /^\.github\/workflows\//u,
-  /^\/?\.github\/workflows\//u,
   /(?:^|\/)auth(?:\/|\.|-|$)/u,
   /(?:^|\/)crypto(?:\/|\.|-|$)/u,
   /(?:^|\/)secrets?(?:\/|\.|-|$)/u,
@@ -233,9 +231,8 @@ const KAZIX_RELEASE_RULE: ReleasePolicyRule = {
   okReason: "Kazix release PR touches only release files with green CI.",
 };
 
-function checkReadyPreconditions(
-  pr: GitHubPullRequestSummary,
-  maxLoc: number
+export function checkReadyPreconditions(
+  pr: GitHubPullRequestSummary
 ): string | null {
   if (pr.isDraft) {
     return "Pull request is still a draft.";
@@ -250,21 +247,31 @@ function checkReadyPreconditions(
     return "Pull request still has unresolved review threads.";
   }
   if (pr.files.some(isSensitiveFilePath)) {
-    return "Pull request touches sensitive workflow, auth, crypto, or secret paths.";
-  }
-  const totalLoc = pr.additions + pr.deletions;
-  if (totalLoc > maxLoc) {
-    return `Pull request changes ${totalLoc} LOC, exceeding max_loc=${maxLoc}.`;
+    return "Pull request touches sensitive auth, crypto, security or secret paths.";
   }
   return null;
 }
 
+export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
+  return (
+    checkReadyPreconditions(pr) === null &&
+    pr.files.length === pr.changedFiles &&
+    !isExternalContributorPr(pr) &&
+    !isRenovateSecurityPr(pr) &&
+    !isKazixReleasePr(pr) &&
+    !isChangesetsReleasePr(pr)
+  );
+}
+
 function evaluateReleasePrPolicy(
   pr: GitHubPullRequestSummary,
-  maxLoc: number,
   rule: ReleasePolicyRule
 ): DeterministicPrPolicyOutcome {
-  const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
+  const preconditionFailure =
+    checkReadyPreconditions(pr) ??
+    (pr.files.some((path) => path.startsWith(".github/workflows/"))
+      ? "Release touches workflow files."
+      : null);
   if (preconditionFailure !== null) {
     return {
       enqueueClassifier: false,
@@ -298,8 +305,7 @@ function evaluateReleasePrPolicy(
 }
 
 function evaluateRenovatePrPolicy(
-  pr: GitHubPullRequestSummary,
-  maxLoc: number
+  pr: GitHubPullRequestSummary
 ): DeterministicPrPolicyOutcome {
   if (isRenovateSecurityPr(pr)) {
     return {
@@ -312,25 +318,16 @@ function evaluateRenovatePrPolicy(
         "Renovate owns vulnerabilityAlerts auto-merge directly (single merge authority).",
     };
   }
-  if (isRenovateMajorPr(pr)) {
+  const prClass = isRenovateMajorPr(pr) ? "renovate_major" : "renovate_routine";
+  const failure = checkReadyPreconditions(pr);
+  if (failure !== null || pr.diff?.head !== pr.headRefOid) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "renovate",
       outcome: "needs_review",
-      prClass: "renovate_major",
-      reason: "Major Renovate update requires human review.",
-    };
-  }
-  const preconditionFailure = checkReadyPreconditions(pr, maxLoc);
-  if (preconditionFailure !== null) {
-    return {
-      enqueueClassifier: false,
-      enqueueLocalJob: false,
-      kind: "renovate",
-      outcome: "needs_review",
-      prClass: "renovate_routine",
-      reason: preconditionFailure,
+      prClass,
+      reason: failure ?? "Complete diff unavailable for this revision.",
     };
   }
   return {
@@ -338,8 +335,9 @@ function evaluateRenovatePrPolicy(
     enqueueLocalJob: false,
     kind: "renovate",
     outcome: "classify",
-    prClass: "renovate_routine",
-    reason: "Routine Renovate PR passed deterministic preconditions.",
+    prClass,
+    diff: pr.diff,
+    reason: "Renovate PR ready for diff classification.",
   };
 }
 
@@ -353,11 +351,6 @@ function isDocumentationPr(pr: GitHubPullRequestSummary): boolean {
   });
 }
 
-/**
- * Evaluate deterministic PR merge/review policy rules BEFORE invoking System One DecisionClassifier.
- * Enforces single merge authority (`prd/nestor.md §7`), hard remote-only isolation for external
- * contributor PRs, sensitive-path / LOC limits, VaporPress build checks on docs PRs, and deterministic release checks.
- */
 export function evaluatePullRequestPolicy(
   pr: GitHubPullRequestSummary,
   options: PolicyEvaluationOptions
@@ -375,18 +368,18 @@ export function evaluatePullRequestPolicy(
   }
 
   if (isKazixReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, options.maxLoc, KAZIX_RELEASE_RULE);
+    return evaluateReleasePrPolicy(pr, KAZIX_RELEASE_RULE);
   }
 
   if (isChangesetsReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, options.maxLoc, CHANGESETS_RELEASE_RULE);
+    return evaluateReleasePrPolicy(pr, CHANGESETS_RELEASE_RULE);
   }
 
   if (isRenovateAuthor(pr.authorLogin)) {
-    return evaluateRenovatePrPolicy(pr, options.maxLoc);
+    return evaluateRenovatePrPolicy(pr);
   }
 
-  const preconditionFailure = checkReadyPreconditions(pr, options.maxLoc);
+  const preconditionFailure = checkReadyPreconditions(pr);
   if (preconditionFailure !== null) {
     return {
       enqueueClassifier: false,
@@ -412,19 +405,22 @@ export function evaluatePullRequestPolicy(
     };
   }
 
-  if (!options.crossModelReviewApproved) {
+  if (!options.crossModelReviewApproved || pr.diff?.head !== pr.headRefOid) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind,
       outcome: "needs_review",
       prClass: "agent",
-      reason: "Awaiting completed cross-model review approval before merge.",
+      reason: options.crossModelReviewApproved
+        ? "Complete diff unavailable for this revision."
+        : "Awaiting completed cross-model review approval before merge.",
     };
   }
 
   return {
     enqueueClassifier: true,
+    diff: pr.diff,
     enqueueLocalJob: false,
     kind,
     outcome: "classify",

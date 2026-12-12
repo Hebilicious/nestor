@@ -420,11 +420,11 @@ export function syncRepoInventory(
 function hasApprovedCrossModelReview(
   ledgerRows: readonly AgentLedgerRecord[],
   repo: string,
-  prNumber: number
+  pr: GitHubPullRequestSummary
 ): boolean {
   const reviews = ledgerRows.filter(
     (row) =>
-      row.repo === repo && row.kind === "review" && row.refNumber === prNumber
+      row.repo === repo && row.kind === "review" && row.refNumber === pr.number
   );
   if (reviews.length === 0) {
     return false;
@@ -435,6 +435,7 @@ function hasApprovedCrossModelReview(
   return (
     latest !== undefined &&
     latest.status === "done" &&
+    latest.headSha === pr.headRefOid &&
     latest.implFamily !== null &&
     latest.reviewFamily !== null &&
     latest.implFamily !== latest.reviewFamily
@@ -757,14 +758,13 @@ function handleSinglePullRequest(params: {
     const crossModelReviewApproved = hasApprovedCrossModelReview(
       params.ledgerRows,
       repo,
-      pr.number
+      pr
     );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
       crossModelReviewApproved,
-      maxLoc: automergeConfig.maxLoc,
     });
 
-    if (isBlockedRenovatePr(pr, policyOutcome, automergeConfig.maxLoc)) {
+    if (isBlockedRenovatePr(pr, policyOutcome)) {
       return toRenovateBatchItem(pr, policyOutcome);
     }
 
@@ -882,8 +882,8 @@ function handleSinglePullRequest(params: {
       return null;
     }
 
-    if (!policyOutcome.enqueueClassifier) {
-      yield* store.withSyncTx((tx) => {
+    const recordOutcome = (outcome: DeterministicPrPolicyOutcome) =>
+      store.withSyncTx((tx) => {
         const key = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
         const existing = tx.getLedgerJobByKey(key);
         const obs = recordNonClassifiedPrSync({
@@ -891,7 +891,7 @@ function handleSinglePullRequest(params: {
           existing,
           id: rowId,
           nowIso: params.nowIso,
-          outcome: policyOutcome,
+          outcome,
           pr,
           repo,
           stats,
@@ -900,18 +900,22 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(obs);
         }
       });
+    if (!policyOutcome.enqueueClassifier) {
+      yield* recordOutcome(policyOutcome);
       return null;
     }
 
-    const classification = yield* classifier
+    const { diff } = policyOutcome;
+    const verdict = yield* classifier
       .classifyPr({
         author: pr.authorLogin ?? "unknown",
         body: pr.body,
-        changedFiles: pr.files,
+        changedFiles: diff.files,
         checksPassed: pr.checksState === "SUCCESS",
         crossModelReviewApproved,
-        diffLines: pr.additions + pr.deletions,
-        diffSummary: `${pr.changedFiles} files (+${pr.additions}/-${pr.deletions})`,
+        diffLines: diff.additions + diff.deletions,
+        diff: diff.patch,
+        diffSummary: `${diff.files.length} files (+${diff.additions}/-${diff.deletions})`,
         isExternalContributor: false,
         isRenovate: policyOutcome.kind === "renovate",
         labels: pr.labels,
@@ -920,15 +924,26 @@ function handleSinglePullRequest(params: {
         repo,
         title: pr.title,
       })
-      .pipe(Effect.mapError(toInvariantOrUpstream));
+      .pipe(Effect.result);
 
+    if (Result.isFailure(verdict)) {
+      yield* recordOutcome({
+        kind: policyOutcome.kind,
+        prClass: policyOutcome.prClass,
+        enqueueClassifier: false,
+        enqueueLocalJob: false,
+        outcome: "needs_review",
+        reason: "Classification unavailable for this revision.",
+      });
+      return null;
+    }
+    const classification = verdict.success;
     const idempotencyKey = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
     const recorded = yield* store.withSyncTx((tx) =>
       recordPrClassificationSync({
         automergeConfig,
         input: {
           classification,
-          diffLines: pr.additions + pr.deletions,
           headSha: pr.headRefOid,
           id: rowId,
           idempotencyKey,
@@ -1619,7 +1634,10 @@ export function runMaintenanceSweep(
     }
 
     const remoteSnapshots = yield* github
-      .fetchRepoSnapshots(initial.targetPolicies.map((entry) => entry.repo))
+      .fetchRepoSnapshots(
+        initial.targetPolicies.map((entry) => entry.repo),
+        { includeDiffs: true }
+      )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
     const targetPolicyByRepo = new Map(

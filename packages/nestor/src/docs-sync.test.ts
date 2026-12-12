@@ -102,6 +102,13 @@ function makeDocsPr(
     hasUnresolvedReviewThreads: false,
     headRefName: "docs/vaporpress-sync",
     headRefOid: "docshead123",
+    diff: {
+      head: "docshead123",
+      files: ["docs/getting-started.md"],
+      additions: 1,
+      deletions: 0,
+      patch: "+guide",
+    },
     id: "PR_docs_1",
     isCrossRepository: false,
     isDraft: false,
@@ -133,7 +140,6 @@ testEffect(
       assert.equal(hasPassingVaporPressBuildCheck(withoutCheck), false);
       const blocked = evaluatePullRequestPolicy(withoutCheck, {
         crossModelReviewApproved: true,
-        maxLoc: 400,
       });
       assert.equal(blocked.kind, "docs");
       assert.equal(blocked.outcome, "needs_review");
@@ -161,7 +167,6 @@ testEffect(
       assert.equal(hasPassingVaporPressBuildCheck(passingVaporPress), true);
       const approved = evaluatePullRequestPolicy(passingVaporPress, {
         crossModelReviewApproved: true,
-        maxLoc: 400,
       });
       assert.equal(approved.kind, "docs");
       assert.equal(approved.outcome, "classify");

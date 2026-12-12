@@ -11,6 +11,7 @@ import {
 } from "effect";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
+import { isRenovateAuthor, shouldFetchPrDiff } from "./automerge-policy.ts";
 import type {
   NestorUpstreamError,
   NestorValidationError,
@@ -20,6 +21,8 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import { GitHubAppJwtSigner, mintGitHubAppJwt } from "./github-auth.ts";
+import { PullRequestComparison, completeDiff } from "./pr-diff.ts";
+import type { PrDiff } from "./pr-diff.ts";
 import { WorkspaceFileFetcher } from "./workspace-discovery.ts";
 import type { DiscoveredManifestFile } from "./workspace-discovery.ts";
 
@@ -98,6 +101,7 @@ export interface GitHubMergedPullRequestSummary {
 }
 
 export interface GitHubPullRequestSummary {
+  readonly diff?: PrDiff;
   readonly additions: number;
   readonly authorAssociation: string;
   readonly authorLogin: string | null;
@@ -359,7 +363,12 @@ const RawMergedPullRequestSchema = Schema.Struct({
 
 const RawPullRequestSchema = Schema.Struct({
   additions: Schema.Int,
-  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  author: Schema.NullOr(
+    Schema.Struct({
+      login: Schema.String,
+      __typename: Schema.optionalKey(Schema.String),
+    })
+  ),
   authorAssociation: Schema.String,
   autoMergeRequest: Schema.NullOr(
     Schema.Struct({
@@ -367,6 +376,7 @@ const RawPullRequestSchema = Schema.Struct({
     })
   ),
   baseRefName: Schema.String,
+  baseRefOid: Schema.optionalKey(Schema.String),
   body: Schema.String,
   changedFiles: Schema.Int,
   commits: Schema.Struct({
@@ -408,6 +418,9 @@ const RawPullRequestSchema = Schema.Struct({
   mergeable: Schema.String,
   number: Schema.Int,
   reviewThreads: Schema.Struct({
+    pageInfo: Schema.optionalKey(
+      Schema.Struct({ hasNextPage: Schema.Boolean })
+    ),
     nodes: Schema.Array(
       Schema.Struct({
         isResolved: Schema.Boolean,
@@ -562,10 +575,10 @@ const REPO_SNAPSHOT_FRAGMENT = `
         body
         headRefOid
         headRefName
-        baseRefName
+        baseRefName baseRefOid
         isDraft
         isCrossRepository
-        author { login }
+        author { login __typename }
         authorAssociation
         mergeable
         mergeStateStatus
@@ -575,7 +588,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
         changedFiles
         files(first: 40) { nodes { path } }
         labels(first: 15) { nodes { name } }
-        reviewThreads(first: 30) { nodes { isResolved } }
+        reviewThreads(first: 30) { pageInfo { hasNextPage } nodes { isResolved } }
         commits(last: 1) {
           nodes {
             commit {
@@ -1224,7 +1237,8 @@ export class GitHubClient extends Context.Service<
       NestorUpstreamError | NestorValidationError
     >;
     readonly fetchRepoSnapshots: (
-      repos: readonly string[]
+      repos: readonly string[],
+      options?: { readonly includeDiffs: boolean }
     ) => Effect.Effect<
       readonly GitHubRepoSnapshot[],
       NestorUpstreamError | NestorValidationError
@@ -1389,7 +1403,7 @@ export function githubClientLayer(
             };
           }),
 
-        fetchRepoSnapshots: (repos) =>
+        fetchRepoSnapshots: (repos, options) =>
           Effect.gen(function* () {
             if (repos.length === 0) {
               return [];
@@ -1442,7 +1456,37 @@ export function githubClientLayer(
                     )
                   );
                 }
-                results.push(mapRawRepository(rawRepo));
+                const snapshot = mapRawRepository(rawRepo);
+                const pullRequests = yield* Effect.all(
+                  snapshot.pullRequests.map((pr, index) =>
+                    Effect.gen(function* () {
+                      const raw = rawRepo.pullRequests.nodes[index];
+                      if (
+                        options?.includeDiffs !== true ||
+                        raw?.baseRefOid === undefined ||
+                        raw.author === null ||
+                        (isRenovateAuthor(pr.authorLogin) &&
+                          (raw.author.__typename !== "Bot" ||
+                            raw.author.login !== "renovate")) ||
+                        raw.reviewThreads.pageInfo?.hasNextPage !== false ||
+                        pr.baseRefName !== snapshot.defaultBranch ||
+                        !shouldFetchPrDiff(pr)
+                      ) {
+                        return pr;
+                      }
+                      const url = `${baseUrl}/repos/${snapshot.repo}/compare/${raw.baseRefOid}...${pr.headRefOid}`;
+                      const comparison = yield* sendAuthorizedJson(
+                        (token) => Effect.succeed(makeGetRequest(url, token)),
+                        PullRequestComparison
+                      ).pipe(Effect.result);
+                      const diff = Result.isSuccess(comparison)
+                        ? completeDiff(pr, comparison.success)
+                        : null;
+                      return diff === null ? pr : { ...pr, diff };
+                    })
+                  )
+                );
+                results.push({ ...snapshot, pullRequests });
               }
             }
             return results;

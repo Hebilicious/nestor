@@ -144,8 +144,10 @@ function buildScenarioLayer(
             provider: "clef-flash",
           };
         }),
-      classifyPr: (): Effect.Effect<PrAutomergeClassification> =>
+      classifyPr: (input): Effect.Effect<PrAutomergeClassification> =>
         Effect.sync(() => {
+          assert.equal(input.diffLines, 1514);
+          assert.equal(input.diff, "+dependency\n".repeat(1514));
           world.classifierCalls += 1;
           return {
             breakingChange: false,
@@ -252,6 +254,13 @@ function makePullRequest(params: {
     hasUnresolvedReviewThreads: params.hasUnresolvedReviewThreads,
     headRefName: params.headRefName ?? `pr/${params.number}`,
     headRefOid: params.headSha,
+    diff: {
+      head: params.headSha,
+      files: params.files,
+      additions: params.loc,
+      deletions: 0,
+      patch: "+dependency\n".repeat(params.loc),
+    },
     id: params.id,
     isCrossRepository: params.isCrossRepository,
     isDraft: false,
@@ -340,7 +349,7 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
           });
           await catalog.nestor.config.set.execute({
             key: "automerge",
-            value: { maxLoc: 400, minConfidence: 0.85, mode },
+            value: { minConfidence: 0.85, mode },
           });
           ensureSnapshot(world, repo);
         })
@@ -423,13 +432,13 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
           author: "renovate[bot]",
           authorAssociation: "NONE",
           checksState: "SUCCESS",
-          files: ["pnpm-lock.yaml"],
+          files: ["pnpm-workspace.yaml"],
           hasUnresolvedReviewThreads: false,
           headSha,
           id: `PR_${prNumber}`,
           isCrossRepository: false,
           labels: ["dependencies"],
-          loc: 15,
+          loc: 1514,
           mergeable: "MERGEABLE",
           number: prNumber,
           title: "chore(deps): update lockfile dependencies",
@@ -524,7 +533,7 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
         withCatalog(world, async (catalog) => {
           await catalog.nestor.config.set.execute({
             key: "automerge",
-            value: { maxLoc: 400, minConfidence: 0.85, mode },
+            value: { minConfidence: 0.85, mode },
           });
           const res = await catalog.nestor.sweep.run.execute({});
           assert.equal(res.ok, true);
