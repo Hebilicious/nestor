@@ -47,7 +47,6 @@ function withJevMetadata(
   ]);
 }
 
-/** Swappable Jev (`jev-1.14`) DecisionClassifier implementation behind the unified Effect service. */
 export function jevClassifierLayer(
   config: ClassifierConfig = DEFAULT_CLASSIFIER_CONFIG
 ): Layer.Layer<DecisionClassifier, never, JevTransport> {

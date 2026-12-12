@@ -247,8 +247,11 @@ function interpretPrResponse(
     decision: decision.success,
     docsImpact: docsImpact.success,
     hasRedFlags: hasRedFlags.success,
-    modelUsed,
-    provider: resolveClefProvider(modelUsed),
+    modelUsed: response.model ?? modelUsed,
+    provider:
+      response.model === DEFAULT_CLASSIFIER_CONFIG.jevModel
+        ? "jev"
+        : resolveClefProvider(modelUsed),
     risk: risk.success,
   });
 }

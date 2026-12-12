@@ -120,7 +120,7 @@ export const DEFAULT_CLASSIFIER_CONFIG: ClassifierConfig = {
   escalateBelowConfidence: 0.82,
   flashModel: "@cf/cloudflare/clef-2",
   fullModel: "@cf/cloudflare/clef-2",
-  jevModel: "jev-1.14",
+  jevModel: "jev-1.14.0",
 };
 
 // BOUNDARY: Decode runtime_config['automerge'] JSON via Effect Schema.

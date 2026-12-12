@@ -156,3 +156,84 @@ testEffect(
       assert.equal(lowResult.confidence, 0.1);
     })
 );
+
+const choice = (value: string) => ({
+  type: "choice",
+  choice: value,
+  confidence: 0.9,
+  probabilities: { [value]: 0.91 },
+});
+
+testEffect(
+  "Only PR context overflow routes the same diff and description to Jev long context",
+  () =>
+    Effect.gen(function* () {
+      let error =
+        "AiError: Request requires 72636 tokens; the maximum is 65536";
+      const requests: Request[] = [];
+      const layer = clefClassifierLayer().pipe(
+        Layer.provide(
+          workersAiRunnerLayer(
+            {
+              run: async () => await Promise.reject(new Error(error)),
+            },
+            {
+              apiKey: "fixture",
+              send: async (request) => {
+                requests.push(request);
+                const no = { type: "noul", noul: 0.01 };
+                return await Promise.resolve(
+                  Response.json({
+                    answers: {
+                      risk: choice("low"),
+                      decision: choice("automerge"),
+                      category: choice("renovate"),
+                      breakingChange: no,
+                      docsImpact: no,
+                      hasRedFlags: no,
+                    },
+                  })
+                );
+              },
+            }
+          )
+        )
+      );
+      const classify = Effect.gen(function* () {
+        const classifier = yield* DecisionClassifier;
+        return yield* classifier.classifyPr({
+          repo: "owner/repo",
+          author: "renovate",
+          body: "release notes",
+          changedFiles: ["manifest"],
+          diff: "+change",
+          diffSummary: "1 file",
+          diffLines: 1,
+          isExternalContributor: false,
+          isRenovate: true,
+          number: 1,
+          labels: [],
+          title: "dependency upgrade",
+        });
+      }).pipe(Effect.provide(layer));
+      const decision = yield* classify;
+      assert.equal(decision.provider, "jev");
+      assert.equal(decision.modelUsed, "jev-1.14.0");
+      assert.equal(decision.confidence, 0.91);
+      const [request] = requests;
+      assert.ok(request);
+      assert.equal(request.url, "https://api.typesafe.ai/v1/systemone");
+      assert.equal(
+        request.headers.get("TypeSafe-Danger-Zone-Long-Context"),
+        "true"
+      );
+      assert.equal(request.headers.get("Authorization"), "Bearer fixture");
+      const body = yield* Effect.promise(async () => await request.text());
+      assert.ok(body.includes('"diff":"+change"'));
+      assert.ok(body.includes('"body":"release notes"'));
+      assert.ok(body.includes('"model":"jev-1.14.0"'));
+      error = "service unavailable";
+      yield* Effect.flip(classify);
+      assert.equal(requests.length, 1);
+    })
+);

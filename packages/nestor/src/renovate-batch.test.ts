@@ -5,6 +5,7 @@ import { Effect, Layer } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
+import { NestorUpstreamErrorSchema } from "./contracts.ts";
 import { getProjectDigest } from "./digest.ts";
 import type { GitHubPullRequestSummary, GitHubRepoSnapshot } from "./github.ts";
 import { GitHubClient } from "./github.ts";
@@ -135,18 +136,26 @@ function makeSweepLayer(db: DatabaseSync, snapshotRef: MutableSnapshotRef) {
           modelUsed: "clef-test",
           provider: "clef",
         }),
-      classifyPr: () =>
-        Effect.succeed({
-          breakingChange: false,
-          category: "renovate",
-          confidence: 0.95,
-          decision: "automerge",
-          docsImpact: false,
-          hasRedFlags: false,
-          modelUsed: "clef-test",
-          provider: "clef",
-          risk: "low",
-        }),
+      classifyPr: (input) =>
+        input.number === 20
+          ? Effect.fail(
+              NestorUpstreamErrorSchema.make({
+                service: "typesafe",
+                message: "unavailable",
+                status: 503,
+              })
+            )
+          : Effect.succeed({
+              breakingChange: false,
+              category: "renovate",
+              confidence: 0.95,
+              decision: "automerge",
+              docsImpact: false,
+              hasRedFlags: false,
+              modelUsed: "clef-test",
+              provider: "clef",
+              risk: "low",
+            }),
       triageIssue: () =>
         Effect.succeed({
           actionable: true,
@@ -220,6 +229,18 @@ testEffect(
             title: "chore(deps): pending minor bump",
           }),
           makeRenovatePr({
+            headRefOid: "unavailable",
+            number: 20,
+            title: "Classifier unavailable",
+            diff: {
+              head: "unavailable",
+              files: ["package.json"],
+              additions: 1,
+              deletions: 0,
+              patch: "+dependency",
+            },
+          }),
+          makeRenovatePr({
             headRefOid: "missing-diff",
             number: 19,
             title: "Missing comparison",
@@ -228,7 +249,13 @@ testEffect(
             checksState: "SUCCESS",
             headRefName: "renovate/clean-17",
             headRefOid: "sha-clean-17",
-            diff: { head: "sha-clean-17", patch: "+dependency" },
+            diff: {
+              head: "sha-clean-17",
+              files: ["package.json"],
+              additions: 1,
+              deletions: 0,
+              patch: "+dependency",
+            },
             number: 17,
             title: "chore(deps): clean patch bump",
           }),
@@ -261,6 +288,17 @@ testEffect(
           assert.equal(
             jobsAfterFirst.find((job) => job.refNumber === 19)?.status,
             "needs_review"
+          );
+          assert.equal(
+            jobsAfterFirst.find((job) => job.refNumber === 20)?.status,
+            "needs_review"
+          );
+          assert.ok(
+            jobsAfterFirst.some(
+              (job) =>
+                job.refNumber === 17 &&
+                job.classifierJson?.modelUsed === "clef-test"
+            )
           );
           const batchJobs = jobsAfterFirst.filter(
             (job) =>
