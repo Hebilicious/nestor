@@ -12,10 +12,10 @@ import {
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
 
 import {
-  CheckoutComparison,
-  checkoutCandidate,
-  verifyCheckoutUpgrade,
-} from "./checkout-upgrade.ts";
+  ActionUpgradeComparison,
+  isActionUpgradeCandidate,
+  verifyActionUpgrade,
+} from "./action-upgrade.ts";
 import type {
   NestorUpstreamError,
   NestorValidationError,
@@ -103,7 +103,7 @@ export interface GitHubMergedPullRequestSummary {
 }
 
 export interface GitHubPullRequestSummary {
-  readonly verifiedCheckoutHead?: string;
+  readonly verifiedActionUpgradeHead?: string;
   readonly additions: number;
   readonly authorAssociation: string;
   readonly authorLogin: string | null;
@@ -1468,18 +1468,18 @@ export function githubClientLayer(
                         raw.baseRefOid === undefined ||
                         raw.reviewThreads.pageInfo?.hasNextPage !== false ||
                         pr.baseRefName !== snapshot.defaultBranch ||
-                        !checkoutCandidate(pr)
+                        !isActionUpgradeCandidate(pr)
                       ) {
                         return pr;
                       }
                       const url = `${baseUrl}/repos/${snapshot.repo}/compare/${raw.baseRefOid}...${pr.headRefOid}`;
                       const comparison = yield* sendAuthorizedJson(
                         (token) => Effect.succeed(makeGetRequest(url, token)),
-                        CheckoutComparison
+                        ActionUpgradeComparison
                       ).pipe(Effect.result);
                       return Result.isSuccess(comparison) &&
-                        verifyCheckoutUpgrade(pr, comparison.success)
-                        ? { ...pr, verifiedCheckoutHead: pr.headRefOid }
+                        verifyActionUpgrade(pr, comparison.success)
+                        ? { ...pr, verifiedActionUpgradeHead: pr.headRefOid }
                         : pr;
                     })
                   )

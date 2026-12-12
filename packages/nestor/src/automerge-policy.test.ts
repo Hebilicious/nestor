@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { Effect } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import { verifyActionUpgrade } from "./action-upgrade.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
-import { verifyCheckoutUpgrade } from "./checkout-upgrade.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 
 function makeKazixPullRequest(
@@ -99,7 +99,7 @@ testEffect(
 );
 
 testEffect(
-  "Only a complete checkout upgrade on the reviewed Renovate head qualifies for automatic merging",
+  "Only a complete GitHub Actions version upgrade on the reviewed Renovate head qualifies for automatic merging",
   () =>
     Effect.sync(() => {
       const filename = ".github/workflows/release.yml";
@@ -122,8 +122,38 @@ testEffect(
         deletions: 1,
         status: "modified",
       };
-      assert.equal(verifyCheckoutUpgrade(pr, { files: [file] }), true);
+      assert.equal(verifyActionUpgrade(pr, { files: [file] }), true);
+      const grouped = [
+        "-      - uses: actions/setup-node@v9",
+        "-      - uses: actions/cache@v3",
+        "+      - uses: actions/setup-node@v10",
+        "+      - uses: actions/cache@v4",
+        "       - name: Set up pnpm",
+        "-        uses: pnpm/action-setup@v4.1.0",
+        "+        uses: pnpm/action-setup@v4.2.0",
+      ].join("\n");
+      assert.equal(
+        verifyActionUpgrade(
+          { ...pr, additions: 3, deletions: 3 },
+          { files: [{ ...file, additions: 3, deletions: 3, patch: grouped }] }
+        ),
+        true
+      );
       for (const changed of [
+        patch.replace("actions/checkout@v7", "another/checkout@v7"),
+        patch.replace("v7.0.1", "v6.0.2"),
+        patch.replace("v7.0.1", "v6.0.1"),
+        patch.replace("v7.0.1", "main"),
+        patch.replace("v7.0.1", "v7"),
+        patch.replace("checkout@v7", "checkout/sub@v7"),
+        patch.replace("v7.0.1", "a".repeat(40)),
+        patch.replace("v7.0.1", "v7.0.1 # changed"),
+        patch.replaceAll(
+          "actions/checkout",
+          "org/project/.github/workflows/build.yml"
+        ),
+        "-    permissions: read-all\n+    permissions: write-all",
+        "-      run: echo ok\n+      run: echo changed",
         patch.replace("v7", "v5"),
         patch.replace("checkout@v7", "other@v7"),
         `${patch}\n+      run: echo changed`,
@@ -131,15 +161,15 @@ testEffect(
         "",
       ]) {
         assert.equal(
-          verifyCheckoutUpgrade(pr, { files: [{ ...file, patch: changed }] }),
+          verifyActionUpgrade(pr, { files: [{ ...file, patch: changed }] }),
           false
         );
       }
-      const verified = { ...pr, verifiedCheckoutHead: pr.headRefOid };
+      const verified = { ...pr, verifiedActionUpgradeHead: pr.headRefOid };
       const options = { crossModelReviewApproved: false, maxLoc: 400 };
       assert.equal(
         evaluatePullRequestPolicy(verified, options).outcome,
-        "deterministic_automerge_checkout"
+        "deterministic_automerge_action_upgrade"
       );
       for (const change of [
         { headRefOid: "changed" },
@@ -152,7 +182,7 @@ testEffect(
         assert.notEqual(
           evaluatePullRequestPolicy({ ...verified, ...change }, options)
             .outcome,
-          "deterministic_automerge_checkout"
+          "deterministic_automerge_action_upgrade"
         );
       }
     })
