@@ -413,7 +413,7 @@ testEffect(
           [
             github.fetchRepoSnapshots(
               ["Hebilicious/gommage", "Hebilicious/archived-old"],
-              { diffMaxLoc: 400 }
+              { includeDiffs: true }
             ),
             github.fetchRepoSnapshots([
               "Hebilicious/gommage",

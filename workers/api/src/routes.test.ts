@@ -466,7 +466,7 @@ testEffect(
           tx.upsertRuntimeConfig({
             key: "automerge",
             updatedAt: "2026-12-09T00:01:00Z",
-            value: { maxLoc: 400, minConfidence: 0.92, mode: "live" },
+            value: { minConfidence: 0.92, mode: "live" },
           });
         });
 

@@ -49,7 +49,6 @@ testEffect(
     Effect.sync(() => {
       const policyOptions = {
         crossModelReviewApproved: false,
-        maxLoc: 400,
       };
 
       const greenJsRustRelease = evaluatePullRequestPolicy(
@@ -102,7 +101,7 @@ testEffect(
   "A green major workflow update needs classification on its current diff",
   () =>
     Effect.sync(() => {
-      const options = { crossModelReviewApproved: false, maxLoc: 400 };
+      const options = { crossModelReviewApproved: false };
       const pr = makeKazixPullRequest({
         authorLogin: "renovate",
         headRefName: "renovate/major",
@@ -129,7 +128,6 @@ testEffect(
         { ...ready, isDraft: true },
         { ...ready, hasUnresolvedReviewThreads: true },
         { ...ready, mergeable: "CONFLICTING" },
-        { ...ready, additions: 401 },
         { ...ready, files: [".env.production"] },
       ]) {
         assert.equal(

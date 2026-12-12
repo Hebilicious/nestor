@@ -134,7 +134,6 @@ testEffect(
       assert.equal(hasPassingVaporPressBuildCheck(withoutCheck), false);
       const blocked = evaluatePullRequestPolicy(withoutCheck, {
         crossModelReviewApproved: true,
-        maxLoc: 400,
       });
       assert.equal(blocked.kind, "docs");
       assert.equal(blocked.outcome, "needs_review");
@@ -162,7 +161,6 @@ testEffect(
       assert.equal(hasPassingVaporPressBuildCheck(passingVaporPress), true);
       const approved = evaluatePullRequestPolicy(passingVaporPress, {
         crossModelReviewApproved: true,
-        maxLoc: 400,
       });
       assert.equal(approved.kind, "docs");
       assert.equal(approved.outcome, "classify");

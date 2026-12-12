@@ -49,14 +49,9 @@ function buildBatchKeyPrefix(repo: string): string {
   return `${repo}:renovate-batch:`;
 }
 
-/**
- * Determine whether a routine Renovate PR is still merely running CI without
- * conflicts, draft state, sensitive paths, unresolved threads, or LOC excess.
- */
 export function isPendingRoutineRenovatePr(
   pr: GitHubPullRequestSummary,
-  policyOutcome: DeterministicPrPolicyOutcome,
-  maxLoc: number
+  policyOutcome: DeterministicPrPolicyOutcome
 ): boolean {
   return (
     policyOutcome.kind === "renovate" &&
@@ -67,24 +62,22 @@ export function isPendingRoutineRenovatePr(
     PENDING_CHECKS_STATES.has(pr.checksState) &&
     pr.mergeable !== "CONFLICTING" &&
     !pr.hasUnresolvedReviewThreads &&
-    !pr.files.some(isSensitiveFilePath) &&
-    pr.additions + pr.deletions <= maxLoc
+    !pr.files.some(isSensitiveFilePath)
   );
 }
 
 export function isBlockedRenovatePr(
   pr: GitHubPullRequestSummary,
-  policyOutcome: DeterministicPrPolicyOutcome,
-  maxLoc: number
+  policyOutcome: DeterministicPrPolicyOutcome
 ): boolean {
   if (
     policyOutcome.kind !== "renovate" ||
     policyOutcome.outcome !== "needs_review" ||
-    checkReadyPreconditions(pr, maxLoc) === null
+    checkReadyPreconditions(pr) === null
   ) {
     return false;
   }
-  return !isPendingRoutineRenovatePr(pr, policyOutcome, maxLoc);
+  return !isPendingRoutineRenovatePr(pr, policyOutcome);
 }
 
 /** Project a blocked Renovate PR summary and policy outcome into a batch item. */

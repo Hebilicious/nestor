@@ -55,7 +55,6 @@ export type DeterministicPrPolicyOutcome =
 
 export interface PolicyEvaluationOptions {
   readonly crossModelReviewApproved: boolean;
-  readonly maxLoc: number;
 }
 
 const KNOWN_INTERNAL_ACCOUNTS = new Set([
@@ -233,8 +232,7 @@ const KAZIX_RELEASE_RULE: ReleasePolicyRule = {
 };
 
 export function checkReadyPreconditions(
-  pr: GitHubPullRequestSummary,
-  maxLoc: number
+  pr: GitHubPullRequestSummary
 ): string | null {
   if (pr.isDraft) {
     return "Pull request is still a draft.";
@@ -251,19 +249,12 @@ export function checkReadyPreconditions(
   if (pr.files.some(isSensitiveFilePath)) {
     return "Pull request touches sensitive auth, crypto, security or secret paths.";
   }
-  const totalLoc = pr.additions + pr.deletions;
-  if (totalLoc > maxLoc) {
-    return `Pull request changes ${totalLoc} LOC, exceeding max_loc=${maxLoc}.`;
-  }
   return null;
 }
 
-export function shouldFetchPrDiff(
-  pr: GitHubPullRequestSummary,
-  maxLoc: number
-): boolean {
+export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
   return (
-    checkReadyPreconditions(pr, maxLoc) === null &&
+    checkReadyPreconditions(pr) === null &&
     pr.files.length === pr.changedFiles &&
     !isExternalContributorPr(pr) &&
     !isRenovateSecurityPr(pr) &&
@@ -274,11 +265,10 @@ export function shouldFetchPrDiff(
 
 function evaluateReleasePrPolicy(
   pr: GitHubPullRequestSummary,
-  maxLoc: number,
   rule: ReleasePolicyRule
 ): DeterministicPrPolicyOutcome {
   const preconditionFailure =
-    checkReadyPreconditions(pr, maxLoc) ??
+    checkReadyPreconditions(pr) ??
     (pr.files.some((path) => path.startsWith(".github/workflows/"))
       ? "Release touches workflow files."
       : null);
@@ -315,8 +305,7 @@ function evaluateReleasePrPolicy(
 }
 
 function evaluateRenovatePrPolicy(
-  pr: GitHubPullRequestSummary,
-  maxLoc: number
+  pr: GitHubPullRequestSummary
 ): DeterministicPrPolicyOutcome {
   if (isRenovateSecurityPr(pr)) {
     return {
@@ -330,7 +319,7 @@ function evaluateRenovatePrPolicy(
     };
   }
   const prClass = isRenovateMajorPr(pr) ? "renovate_major" : "renovate_routine";
-  const failure = checkReadyPreconditions(pr, maxLoc);
+  const failure = checkReadyPreconditions(pr);
   if (failure !== null || pr.diff?.head !== pr.headRefOid) {
     return {
       enqueueClassifier: false,
@@ -379,18 +368,18 @@ export function evaluatePullRequestPolicy(
   }
 
   if (isKazixReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, options.maxLoc, KAZIX_RELEASE_RULE);
+    return evaluateReleasePrPolicy(pr, KAZIX_RELEASE_RULE);
   }
 
   if (isChangesetsReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, options.maxLoc, CHANGESETS_RELEASE_RULE);
+    return evaluateReleasePrPolicy(pr, CHANGESETS_RELEASE_RULE);
   }
 
   if (isRenovateAuthor(pr.authorLogin)) {
-    return evaluateRenovatePrPolicy(pr, options.maxLoc);
+    return evaluateRenovatePrPolicy(pr);
   }
 
-  const preconditionFailure = checkReadyPreconditions(pr, options.maxLoc);
+  const preconditionFailure = checkReadyPreconditions(pr);
   if (preconditionFailure !== null) {
     return {
       enqueueClassifier: false,

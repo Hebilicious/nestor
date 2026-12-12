@@ -250,7 +250,6 @@ export const PILOT_RUNTIME_CONFIG: Readonly<
   Record<RuntimeConfigKey, Schema.JsonObject>
 > = {
   automerge: {
-    maxLoc: DEFAULT_AUTOMERGE_CONFIG.maxLoc,
     minConfidence: DEFAULT_AUTOMERGE_CONFIG.minConfidence,
     mode: DEFAULT_AUTOMERGE_CONFIG.mode,
   },

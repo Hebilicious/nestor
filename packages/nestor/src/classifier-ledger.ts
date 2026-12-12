@@ -25,7 +25,6 @@ export interface RecordedPrClassification {
 
 export interface RecordPrClassificationInput {
   readonly classification: PrAutomergeClassification;
-  readonly diffLines?: number;
   readonly headSha: string;
   readonly id: string;
   readonly idempotencyKey: string;
@@ -116,10 +115,7 @@ export function recordPrClassificationSync(params: {
 }): RecordedPrClassification {
   const gate = evaluateAutomergeGate(
     params.input.classification,
-    params.automergeConfig,
-    params.input.diffLines === undefined
-      ? {}
-      : { diffLines: params.input.diffLines }
+    params.automergeConfig
   );
 
   const existing = params.tx.getLedgerJobByKey(params.input.idempotencyKey);
