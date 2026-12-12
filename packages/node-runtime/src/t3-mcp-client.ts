@@ -5,6 +5,7 @@ import path from "node:path";
 import type { ModelCandidate } from "@nestor/acidcat/nestor";
 import { Effect, Option, Predicate, Result, Schema } from "effect";
 
+import { decisionPrompt } from "./briefing.ts";
 import type { CommandRunRequest, CommandRunner } from "./command-runner.ts";
 import { inboxAction, InboxThread } from "./inbox.machine.ts";
 import {
@@ -920,11 +921,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   provider: string,
   exhausted: Set<string>
 ) {
-  const message = [
-    "Nestor decision briefing. Display only the report below, without taking action. On subsequent owner replies, help resolve their decision in the named repository. Verify the current revision before acting. For an explicit dismissal, use nestor_digest_get for this repo and nestor_digest_ack with only the matching nonempty IDs. Never acknowledge an entire batch for one member.",
-    `# Nestor · ${inbox.repo}`,
-    ...inbox.decisions.map((d) => d.line),
-  ].join("\n\n");
+  const message = decisionPrompt(inbox.repo, inbox.decisions);
   for (const candidate of [undefined, ...inbox.candidates]) {
     const current = candidate?.provider ?? provider;
     if (exhausted.has(current)) {
@@ -1028,19 +1025,20 @@ function planInbox(
   keys: readonly string[]
 ) {
   const thread = snapshot?.thread ?? null;
+  const pending = previous?.pending;
   const failed =
-    previous?.pending !== undefined &&
+    pending !== undefined &&
     snapshot !== null &&
-    quotaFailure(snapshot, previous.pending.runId);
+    quotaFailure(snapshot, pending.runId);
+  const retry =
+    pending !== undefined &&
+    thread?.latestRunId === pending.runId &&
+    thread.status !== "completed";
   const exhausted = new Set(failed ? previous?.pending?.exhausted : []);
   if (failed && thread !== null) {
     exhausted.add(thread.providerInstanceId);
   }
-  const action = inboxAction(
-    thread,
-    failed ? [] : (previous?.keys ?? []),
-    keys
-  );
+  const action = inboxAction(thread, retry ? [] : (previous?.keys ?? []), keys);
   return {
     action,
     exhausted,
