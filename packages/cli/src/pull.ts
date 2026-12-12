@@ -4,6 +4,7 @@ import path from "node:path";
 import { NodeRuntime } from "@effect/platform-node";
 import { NestorControlPlane } from "@nestor/acidcat/nestor";
 import type { NestorError } from "@nestor/acidcat/nestor";
+import { parseModelsConfig } from "@nestor/acidcat/nestor-queue";
 import {
   OrchestratorAdapterErrorSchema,
   CommandRunner,
@@ -281,6 +282,19 @@ function createPullProgram(): Effect.Effect<
               .map((item) => item.repo)
           : [repo];
       const runner = yield* CommandRunner;
+      const models = yield* plane.configGet({ key: "models" });
+      // BOUNDARY: Worker model configuration controls the available T3 providers.
+      const routing = yield* Effect.try({
+        try: () =>
+          parseModelsConfig(
+            models.entries.find((entry) => entry.key === "models")?.value ??
+              null
+          ),
+        catch: () =>
+          OrchestratorAdapterErrorSchema.make({
+            message: "Invalid inbox model configuration.",
+          }),
+      });
       const deliver = (slug: string) =>
         Effect.gen(function* () {
           const decisions = yield* readDecisions(slug);
@@ -293,6 +307,7 @@ function createPullProgram(): Effect.Effect<
             ),
             projectRoot: path.join(reposRoot, "nestor"),
             repo: slug,
+            candidates: [...routing.impl, ...routing.review],
             decisions,
             threadId,
           });

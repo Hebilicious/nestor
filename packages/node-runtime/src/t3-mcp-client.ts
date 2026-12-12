@@ -79,7 +79,7 @@ const DEFAULT_T3_MCP_PROTOCOL_VERSION = "2025-06-18";
 const DEFAULT_MCP_TIMEOUT_MS = 15_000;
 const DEFAULT_DELETE_TIMEOUT_MS = 5000;
 const QUOTA_ERROR_PATTERN =
-  /quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
+  /credit balance is too low|insufficient credits|out of credits|quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
 const SESSION_ID_PATTERN = /^Issued MCP client session (?<sessionId>\S+)/mu;
 const SESSION_TOKEN_PATTERN = /^Token:\s*(?<token>\S+)/mu;
 
@@ -806,9 +806,31 @@ const InboxCheckpoint = Schema.Struct({
   threadId: Schema.String,
   keys: Schema.Array(Schema.String),
   generation: Schema.Int,
+  retry: Schema.optionalKey(Schema.Boolean),
+  pending: Schema.optionalKey(
+    Schema.Struct({
+      runId: Schema.String,
+      exhausted: Schema.Array(Schema.String),
+    })
+  ),
 });
-const ThreadResult = Schema.Struct({ thread: InboxThread });
+const ThreadResult = Schema.Struct({
+  thread: InboxThread,
+  items: Schema.Array(
+    Schema.Struct({
+      runId: Schema.NullOr(Schema.String),
+      type: Schema.String,
+      text: Schema.NullOr(Schema.String),
+    })
+  ),
+});
+const WaitResult = Schema.Struct({
+  status: Schema.String,
+  timedOut: Schema.Boolean,
+  runId: Schema.String,
+});
 interface ProjectInbox {
+  readonly candidates: readonly ModelCandidate[];
   readonly directory: string;
   readonly projectRoot: string;
   readonly repo: string;
@@ -860,49 +882,192 @@ function saveInbox(file: string, state: typeof InboxCheckpoint.Type) {
   });
 }
 
+const readInboxThread = Effect.fn("Nestor.readInboxThread")(function* (
+  session: InitializedT3McpSession,
+  threadId: string
+) {
+  const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
+    threadId,
+    limit: 1,
+  });
+  return yield* decodeMcpToolResult(
+    result,
+    ThreadResult,
+    Schema.fromJsonString(ThreadResult),
+    "Invalid inbox thread state."
+  );
+});
+
+function quotaFailure(snapshot: typeof ThreadResult.Type, runId: string) {
+  return (
+    snapshot.thread.latestRunId === runId &&
+    snapshot.thread.status === "failed" &&
+    snapshot.items.some(
+      (item) =>
+        item.runId === runId &&
+        item.type === "assistant_message" &&
+        isQuotaErrorText(item.text ?? "")
+    )
+  );
+}
+
+const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  threadId: string,
+  generation: number,
+  keys: readonly string[],
+  provider: string,
+  exhausted: Set<string>
+) {
+  const message = [
+    "Nestor decision briefing. Display only the report below, without taking action. On subsequent owner replies, help resolve their decision in the named repository. Verify the current revision before acting. For an explicit dismissal, use nestor_digest_get for this repo and nestor_digest_ack with only the matching nonempty IDs. Never acknowledge an entire batch for one member.",
+    `# Nestor · ${inbox.repo}`,
+    ...inbox.decisions.map((d) => d.line),
+  ].join("\n\n");
+  for (const candidate of [undefined, ...inbox.candidates]) {
+    const current = candidate?.provider ?? provider;
+    if (exhausted.has(current)) {
+      continue;
+    }
+    const attempt = yield* Effect.gen(function* () {
+      if (candidate !== undefined) {
+        yield* callT3McpToolWithQuota(
+          session,
+          34,
+          "t3_thread_configure",
+          { threadId, modelSelection: toModelSelectionJson(candidate) },
+          current
+        );
+      }
+      const result = yield* callT3McpToolWithQuota(
+        session,
+        33,
+        "t3_thread_send",
+        {
+          threadId,
+          mode: "queue",
+          message,
+          clientRequestId: inboxId([threadId, generation, current, ...keys]),
+        },
+        current
+      );
+      return yield* decodeSendRunId(result);
+    }).pipe(Effect.result);
+    if (Result.isFailure(attempt)) {
+      if (!Predicate.isTagged(attempt.failure, "QuotaLimitError")) {
+        return yield* Effect.fail(attempt.failure);
+      }
+      exhausted.add(current);
+      continue;
+    }
+    const runId = attempt.success;
+    const waited = yield* callT3McpTool(session, 35, "t3_thread_wait", {
+      threadId,
+      runId,
+      timeoutMs: Math.floor(session.rpcTimeoutMs / 2),
+    });
+    const run = yield* decodeMcpToolResult(
+      waited,
+      WaitResult,
+      Schema.fromJsonString(WaitResult),
+      "Invalid inbox delivery status."
+    );
+    if (run.runId !== runId) {
+      return yield* Effect.fail(adapterError("Unexpected T3 inbox run."));
+    }
+    if (run.timedOut) {
+      return { runId, exhausted: [...exhausted] };
+    }
+    if (run.status === "completed") {
+      return null;
+    }
+    const snapshot = yield* readInboxThread(session, threadId);
+    if (
+      !quotaFailure(snapshot, runId) ||
+      inboxAction(snapshot.thread, [], keys) === "defer"
+    ) {
+      return yield* Effect.fail(
+        adapterError("T3 did not complete inbox delivery.")
+      );
+    }
+    exhausted.add(current);
+  }
+  return "exhausted";
+});
+
+const launchInbox = Effect.fn("Nestor.launchInbox")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox
+) {
+  const { repo } = inbox;
+  const projectId = yield* resolveProjectIdForRepo(session, inbox.projectRoot);
+  const [first] = inbox.candidates;
+  if (first === undefined) {
+    return yield* Effect.fail(adapterError("No configured inbox model."));
+  }
+  const launch = yield* callT3McpTool(session, 30, "t3_thread_launch", {
+    projectId,
+    title: `Nestor · ${repo}`,
+    modelSelection: toModelSelectionJson(first),
+    generateTitle: false,
+    runtimeMode: "approval-required",
+    clientRequestId: inboxId(["nestor-inbox", projectId, repo.toLowerCase()]),
+  });
+  return yield* decodeMcpToolResult(
+    launch,
+    T3ThreadLaunchResultSchema,
+    T3ThreadLaunchResultFromStringSchema,
+    "Missing inbox thread ID."
+  );
+});
+
+function planInbox(
+  snapshot: typeof ThreadResult.Type | null,
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[]
+) {
+  const thread = snapshot?.thread ?? null;
+  const failed =
+    previous?.pending !== undefined &&
+    snapshot !== null &&
+    quotaFailure(snapshot, previous.pending.runId);
+  const exhausted = new Set(failed ? previous?.pending?.exhausted : []);
+  if (failed && thread !== null) {
+    exhausted.add(thread.providerInstanceId);
+  }
+  const action = inboxAction(
+    thread,
+    failed ? [] : (previous?.keys ?? []),
+    keys
+  );
+  return {
+    action,
+    exhausted,
+    thread,
+    send: ["notify", "create", "wake"].includes(action),
+  };
+}
+
 const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
   session: InitializedT3McpSession,
   inbox: ProjectInbox,
   previous: typeof InboxCheckpoint.Type | undefined,
   keys: readonly string[]
 ) {
-  const { repo } = inbox;
   let threadId = previous?.threadId ?? inbox.threadId;
-  let thread = null;
-  if (threadId !== undefined) {
-    const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
-      threadId,
-      limit: 1,
-    });
-    ({ thread } = yield* decodeMcpToolResult(
-      result,
-      ThreadResult,
-      Schema.fromJsonString(ThreadResult),
-      "Invalid inbox thread state."
-    ));
-  }
-  const action = inboxAction(thread, previous?.keys ?? [], keys);
+  const snapshot =
+    threadId === undefined ? null : yield* readInboxThread(session, threadId);
+  const { action, exhausted, thread, send } = planInbox(
+    snapshot,
+    previous,
+    keys
+  );
   if (action === "defer") {
     return "deferred";
   }
   if (action === "create") {
-    const projectId = yield* resolveProjectIdForRepo(
-      session,
-      inbox.projectRoot
-    );
-    const launch = yield* callT3McpTool(session, 30, "t3_thread_launch", {
-      projectId,
-      title: `Nestor · ${repo}`,
-      generateTitle: false,
-      runtimeMode: "approval-required",
-      clientRequestId: inboxId(["nestor-inbox", projectId, repo.toLowerCase()]),
-    });
-    ({ threadId } = yield* decodeMcpToolResult(
-      launch,
-      T3ThreadLaunchResultSchema,
-      T3ThreadLaunchResultFromStringSchema,
-      "Missing inbox thread ID."
-    ));
+    ({ threadId } = yield* launchInbox(session, inbox));
   }
   if (threadId === undefined) {
     return "unchanged";
@@ -914,21 +1079,34 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
     });
   }
   const generation = (previous?.generation ?? 0) + 1;
-  const sent = action === "notify" || action === "create" || action === "wake";
-  if (sent) {
-    const message = [
-      "Nestor decision briefing. Display only the report below, without taking action. On subsequent owner replies, help resolve their decision in the named repository. Verify the current revision before acting. For an explicit dismissal, use nestor_digest_get for this repo and nestor_digest_ack with only the matching nonempty IDs. Never acknowledge an entire batch for one member.",
-      `# Nestor · ${repo}`,
-      ...inbox.decisions.map((d) => d.line),
-    ].join("\n\n");
-    yield* callT3McpTool(session, 33, "t3_thread_send", {
+  const state = { threadId, generation, keys };
+  if (send) {
+    const provider =
+      thread?.providerInstanceId ?? inbox.candidates[0]?.provider;
+    if (provider === undefined) {
+      return yield* Effect.fail(adapterError("Missing T3 provider."));
+    }
+    const pending = yield* sendDecision(
+      session,
+      inbox,
       threadId,
-      mode: "queue",
-      message,
-      clientRequestId: inboxId([threadId, generation, ...keys]),
-    });
+      generation,
+      keys,
+      provider,
+      exhausted
+    );
+    if (pending === "exhausted") {
+      return {
+        state: { ...state, keys: [], retry: true },
+        delivery: "exhausted",
+      };
+    }
+    if (pending !== null) {
+      return { state: { ...state, pending }, delivery: "pending" };
+    }
+    return { state, delivery: "sent" };
   }
-  return { state: { threadId, generation, keys }, sent };
+  return { state, delivery: keys.length === 0 ? "settled" : "unchanged" };
 });
 
 export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
@@ -956,6 +1134,8 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
   }
   if (
     previous &&
+    previous.pending === undefined &&
+    previous.retry !== true &&
     keys.every((key) => previous.keys.includes(key)) &&
     (keys.length > 0 || previous.keys.length === 0)
   ) {
@@ -974,5 +1154,10 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
     return next;
   }
   yield* saveInbox(file, next.state);
-  return next.sent ? "sent" : "settled";
+  if (next.delivery === "exhausted") {
+    return yield* Effect.fail(
+      adapterError("All configured inbox providers are out of usage.")
+    );
+  }
+  return next.delivery;
 });

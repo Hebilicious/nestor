@@ -13,3 +13,5 @@ Use `moon run cli:daemon -- --inbox` for recurring T3 delivery across enabled re
 Nestor creates a dedicated conversation in the Nestor T3 project on the first decision. To reuse an existing conversation, set `NESTOR_BRIEFING_THREAD` and pass `--repo` on the first run. This also works with `--briefing-only`. The thread must accept an approval-required MCP session. Unset the variable before polling multiple repositories. The laptop stores thread IDs and decision keys under `$XDG_STATE_HOME/nestor/inboxes` (default `~/.local/state/nestor/inboxes`).
 
 Reply in the conversation to investigate or dismiss a decision. Once the last decision is acknowledged, closed or superseded, Nestor settles the thread on the next poll. New decisions wake it. Nestor waits while a run or approval is pending or the thread is archived or snoozed.
+
+When a provider runs out of credit or quota, Nestor retries the briefing in the same thread. It uses the configured implementation models followed by review models, skipping exhausted providers. If every provider is unavailable, the next poll tries again. The last working model stays selected for replies.

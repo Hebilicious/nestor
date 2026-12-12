@@ -2465,6 +2465,10 @@ testEffect(
   () =>
     Effect.gen(function* () {
       let idleStatus = "completed";
+      let provider = "claudeAgent";
+      let failure: string | null = null;
+      const errors: string[] = [];
+      let timedOut = false;
       let requests = 0;
       let busy = false;
       let settled = false;
@@ -2483,6 +2487,28 @@ testEffect(
           actions.push("create");
           return { content: [], structuredContent: { threadId: "pilot" } };
         }
+        if (name === "t3_thread_wait") {
+          failure = errors.shift() ?? null;
+          idleStatus = failure === null ? "completed" : "failed";
+          return {
+            content: [],
+            structuredContent: {
+              status: idleStatus,
+              runId: "briefing",
+              timedOut,
+            },
+          };
+        }
+        if (name === "t3_thread_configure") {
+          const selection = args?.modelSelection;
+          assert.ok(
+            Predicate.hasProperty(selection, "instanceId") &&
+              Predicate.isString(selection.instanceId)
+          );
+          provider = selection.instanceId;
+          actions.push(provider);
+          return { content: [] };
+        }
         if (args?.threadId === "adopted") {
           if (name === "t3_thread_send") {
             actions.push("send adopted");
@@ -2494,7 +2520,12 @@ testEffect(
           return {
             content: [],
             structuredContent: {
+              items: [
+                { runId: "briefing", type: "assistant_message", text: failure },
+              ],
               thread: {
+                providerInstanceId: provider,
+                latestRunId: "briefing",
                 settled,
                 snoozed: false,
                 archived: false,
@@ -2547,6 +2578,12 @@ testEffect(
             fetch: server.fetchFn,
           },
           {
+            candidates: ["claudeAgent", "antigravity", "codex"].map((id) => ({
+              provider: id,
+              model: id,
+              family: id,
+              options: {},
+            })),
             directory,
             projectRoot: "/fixture",
             repo,
@@ -2590,7 +2627,22 @@ testEffect(
       assert.deepEqual(actions.slice(-2), ["send adopted", "send"]);
       assert.equal(yield* deliver("owner/second", undefined, "a"), "unchanged");
       assert.equal(yield* poll("a"), "unchanged");
-      idleStatus = "failed";
+      errors.push("Credit balance is too low", "Individual quota reached.");
+      timedOut = true;
+      assert.equal(yield* poll("c"), "pending");
+      timedOut = false;
       assert.equal(yield* poll("c"), "sent");
+      assert.deepEqual(actions.slice(-5), [
+        "send",
+        "antigravity",
+        "send",
+        "codex",
+        "send",
+      ]);
+      assert.equal(yield* poll("c"), "unchanged");
+      errors.push("quota reached", "Credit balance is too low", "usage limit");
+      assert.ok(Result.isFailure(yield* Effect.result(poll("d"))));
+      assert.equal(yield* poll("d"), "sent");
+      assert.equal(yield* poll("d"), "unchanged");
     }).pipe(Effect.scoped)
 );
