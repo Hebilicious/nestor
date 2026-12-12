@@ -53,7 +53,7 @@ function section(title: string, lines: readonly string[]): string {
   return [`**${title}**`, ...lines.map((line) => `- ${line}`)].join("\n");
 }
 
-export function formatBriefing(
+function formatBriefing(
   repo: string,
   project: ProjectDigestGroup | undefined,
   refs: readonly OpenRef[]
