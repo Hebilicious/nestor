@@ -44,7 +44,7 @@ import {
   computeNextAlarmMillis,
   parseSchedulesConfig,
 } from "./schedule.ts";
-import type { ScheduleCursorState } from "./schedule.ts";
+import type { ScheduleCursorState, SchedulesConfig } from "./schedule.ts";
 import { NestorControlPlane } from "./service.ts";
 import { NestorStore } from "./store.ts";
 import type { SyncStoreTx } from "./store.ts";
@@ -80,6 +80,7 @@ export {
   NestorAlarmScheduler,
   computeNextAlarmMillis,
   noopAlarmSchedulerLayer,
+  runDueMaintenance,
   parseSchedulesConfig,
 } from "./schedule.ts";
 export type { ScheduleCursorState, SchedulesConfig } from "./schedule.ts";
@@ -905,7 +906,12 @@ export function runScheduledLeaseReaper(
     readonly cursor?: ScheduleCursorState;
   } = {}
 ): Effect.Effect<
-  { readonly nextAlarmMillis: number; readonly recovery: LeaseRecoveryResult },
+  {
+    readonly nextAlarmMillis: number;
+    readonly recovery: LeaseRecoveryResult;
+    readonly schedules: SchedulesConfig;
+    readonly nowMs: number;
+  },
   NestorStorageError,
   NestorStore | NestorAlarmScheduler
 > {
@@ -924,7 +930,7 @@ export function runScheduledLeaseReaper(
         schedules,
         options.cursor
       );
-      return { nextAlarmMillis, recovery };
+      return { nextAlarmMillis, recovery, schedules, nowMs };
     });
 
     yield* scheduler.scheduleAlarm(outcome.nextAlarmMillis);

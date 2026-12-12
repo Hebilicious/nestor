@@ -1,6 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect";
 
 import type { NestorStorageError } from "./contracts.ts";
+import { NestorControlPlane } from "./service.ts";
 
 export interface SchedulesConfig {
   readonly laptopPollIntervalSeconds?: number;
@@ -36,10 +37,11 @@ export const SchedulesConfigSchema = Schema.Struct({
 // BOUNDARY: Decode runtime_config['schedules'] JSON payload via Effect Schema.
 const decodeSchedulesConfig = Schema.decodeUnknownSync(SchedulesConfigSchema);
 
-export const DEFAULT_SCHEDULES_CONFIG: SchedulesConfig = {
-  leaseReaperMinutes: 5,
+export const DEFAULT_SCHEDULES_CONFIG = {
+  laptopPollIntervalSeconds: 3600,
+  leaseReaperMinutes: 60,
   metricsCollectHourUtc: 3,
-  sweepIntervalMinutes: 15,
+  sweepIntervalMinutes: 360,
 };
 
 const MINUTE_MS = 60_000;
@@ -106,3 +108,71 @@ export const noopAlarmSchedulerLayer: Layer.Layer<NestorAlarmScheduler> =
       scheduleAlarm: () => Effect.void,
     })
   );
+
+interface MaintenanceTick {
+  readonly schedules: SchedulesConfig;
+  readonly nowMs: number;
+  readonly cursors: {
+    readonly get: (key: string) => number | undefined;
+    readonly put: (key: string, value: number) => void;
+  };
+}
+
+export function runDueMaintenance({
+  schedules,
+  nowMs,
+  cursors,
+}: MaintenanceTick) {
+  return Effect.gen(function* () {
+    const plane = yield* NestorControlPlane;
+    const inventory = yield* plane.inventoryList({ enabledOnly: true });
+    const target =
+      Math.floor(nowMs / DAY_MS) * DAY_MS +
+      schedules.metricsCollectHourUtc * 60 * MINUTE_MS;
+    for (const { repo, enabled } of inventory.items) {
+      if (!enabled) {
+        continue;
+      }
+      for (const operation of ["sweep", "metrics"] as const) {
+        const key = `maintenance:${operation}:${repo}`;
+        yield* Effect.gen(function* () {
+          const last = cursors.get(key);
+          if (operation === "sweep") {
+            if (
+              last !== undefined &&
+              nowMs - last < schedules.sweepIntervalMinutes * MINUTE_MS
+            ) {
+              return;
+            }
+            yield* plane.sweepRun({ repo });
+          } else {
+            if (nowMs < target || (last !== undefined && last >= target)) {
+              return;
+            }
+            const result = yield* plane.metricsCollect({ repo });
+            if (
+              result.partialFailures !== undefined &&
+              result.partialFailures.length > 0
+            ) {
+              yield* Effect.logWarning(
+                "Incomplete scheduled metrics",
+                repo,
+                result.partialFailures.length
+              );
+            }
+          }
+          cursors.put(key, nowMs);
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logError(
+              "Scheduled maintenance failed",
+              repo,
+              operation,
+              cause
+            )
+          )
+        );
+      }
+    }
+  });
+}
