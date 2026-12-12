@@ -1,5 +1,4 @@
 import * as Cloudflare from "@alchemy.run/cloudflare";
-import type { AcidCatServices } from "@nestor/acidcat";
 import {
   NestorStorageErrorSchema,
   seedInitialPortfolioSync,
@@ -25,6 +24,7 @@ import {
   ClaimTokenGenerator,
   NestorAlarmScheduler,
   runScheduledLeaseReaper,
+  runDueMaintenance,
 } from "@nestor/acidcat/nestor-queue";
 import {
   createSyncStoreTx,
@@ -37,7 +37,7 @@ import {
   workersAiRunnerLayer,
 } from "@nestor/edge-runtime";
 import type * as Alchemy from "alchemy";
-import { Clock, DateTime, Effect, Layer } from "effect";
+import { Clock, DateTime, Effect, Layer, Schema } from "effect";
 import { FetchHttpClient } from "effect/http";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 
@@ -51,6 +51,11 @@ export {
   extractGitHubAppConfig,
   extractWorkersAiBinding,
 } from "./env-bindings.ts";
+
+// BOUNDARY: Durable Object KV contains epoch milliseconds or no prior completion.
+const decodeCompletion = Schema.decodeUnknownSync(
+  Schema.UndefinedOr(Schema.Int)
+);
 
 export type RawDurableObjectStorage =
   Cloudflare.DurableObjectState["Service"]["raw"]["storage"];
@@ -205,22 +210,48 @@ export const NestorDOLive = NestorDO.make(
         workspaceFetcher,
         registryMetrics
       );
-      const services: AcidCatServices = nestorControlPlaneLayer.pipe(
+      const services = nestorControlPlaneLayer.pipe(
         Layer.provide(runtimeLayer)
       );
       const jwksCache = createJwksCache();
       const auth = workerAuthConfigFromEnv(env);
 
+      const rearm = runScheduledLeaseReaper().pipe(
+        Effect.provide(runtimeLayer),
+        Effect.orDie
+      );
       const endpoints = {
         alarm: () =>
-          runScheduledLeaseReaper().pipe(
-            Effect.provide(runtimeLayer),
-            Effect.catchCause((cause) =>
-              Effect.logError("NestorDO alarm failed", cause)
-            )
-          ),
+          Effect.gen(function* () {
+            const tick = yield* rearm;
+            if (githubConfig !== null) {
+              yield* runDueMaintenance({
+                ...tick,
+                cursors: {
+                  get: (key) =>
+                    decodeCompletion(doState.raw.storage.kv.get(key)),
+                  put: (key, value) => {
+                    doState.raw.storage.kv.put(key, value);
+                  },
+                },
+              }).pipe(
+                Effect.provide(services),
+                Effect.catchCause((cause) =>
+                  Effect.logError("NestorDO maintenance failed", cause)
+                )
+              );
+            }
+          }),
         fetch: Effect.gen(function* () {
           const request = yield* Cloudflare.Request;
+          if (
+            githubConfig !== null &&
+            (yield* Effect.promise(
+              async () => await doState.raw.storage.getAlarm()
+            )) === null
+          ) {
+            yield* rearm;
+          }
           const response = yield* Effect.promise(
             async () =>
               await serveRequest(

@@ -22,6 +22,7 @@ export {
   reapExpiredLeasesSync,
   reportJobOutcome,
   runScheduledLeaseReaper,
+  runDueMaintenance,
   selectModelsForJob,
   setRuntimeConfig,
 } from "@nestor/nestor/queue";

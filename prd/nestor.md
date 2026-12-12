@@ -86,7 +86,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 
 ### Why Durable Object SQLite (`ctx.storage.sql`) Over D1
 
-- **Dynamic scheduling via DO `alarm()`**: Change sweep frequency (6h during pilot, daily, weekly) at runtime via MCP with zero redeploy.
+- **Dynamic scheduling via DO `alarm()`**: During the pilot, check for expired leases hourly, sweep enabled repositories every six hours and collect metrics daily at 03:00 UTC. The laptop checks hourly. Each alarm schedules the next before calling GitHub. The Durable Object records completed sweeps and daily snapshots separately for each repository. Failed calls remain due. A partial snapshot counts for the day and logs collector failures. Change the intervals via MCP without redeploying.
 - **Atomic single-writer SQLite**: Claim leases and idempotency checks execute synchronously in-process (`ctx.storage.sql`) with zero network hop.
 - **Native `reylo` support**: `reylo` supports both Cloudflare Durable Objects SQLite and `node:sqlite` (local dev/tests).
 - **Workers Paid headroom**: 1M DO reqs, 400k GB-s, 25B SQLite rows read, 50M rows written, 5 GB stored included ($0 overage; our 5-year history is <25 MB).
@@ -260,7 +260,7 @@ Both **`Clef`** (Cloudflare's Apache 2.0 open-weight decision model on Workers A
   - Clef 2 on Workers AI costs $0.24 per million input tokens, or $0.12 for 500,000 tokens before allowances.
   - **`Jev` (`jev-1.14`)**: ~$0.042–$0.42/1M -> **$0.02–$0.21/mo** (external HTTP hop + key).
 - The Worker uses `@cf/cloudflare/clef-2` for PRs, issues and documentation. When both classifier stages use the same model, one call supplies the decision.
-- **Shadow Mode First (Pilot Phase 1)**: During the initial `gommage` pilot, `runtime_config['automerge'].mode = "shadow"`. `Clef` scores every PR and logs `shadow_decision` + probabilities in `agent_ledger` without merging, so you calibrate the real merge threshold against actual PRs before flipping `mode = "live"`.
+- **Automerge mode**: The two pilot repositories use live automerge. Shadow mode records proposed merges without sending the GitHub merge request. Both modes can queue work for laptop agents. Use briefing-only mode to read the queue without claiming work.
 
 ---
 

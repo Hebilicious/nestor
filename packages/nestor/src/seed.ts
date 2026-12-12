@@ -266,6 +266,8 @@ export const PILOT_RUNTIME_CONFIG: Readonly<
     review: DEFAULT_MODELS_CONFIG.review.map(candidateToJson),
   },
   schedules: {
+    laptopPollIntervalSeconds:
+      DEFAULT_SCHEDULES_CONFIG.laptopPollIntervalSeconds,
     leaseReaperMinutes: DEFAULT_SCHEDULES_CONFIG.leaseReaperMinutes,
     metricsCollectHourUtc: DEFAULT_SCHEDULES_CONFIG.metricsCollectHourUtc,
     sweepIntervalMinutes: DEFAULT_SCHEDULES_CONFIG.sweepIntervalMinutes,
