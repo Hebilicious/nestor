@@ -13,11 +13,11 @@ const query = `query BriefingEvidence($owner:String!,$name:String!,$ids:[ID!]!){
    latestRelease {tagName publishedAt}
  }
  nodes(ids:$ids){
-   ... on Issue { number state author {login} authorAssociation createdAt updatedAt body
+   ... on Issue { number state author {login __typename} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
    }
-   ... on PullRequest { number state author {login} authorAssociation createdAt updatedAt body
+   ... on PullRequest { number state author {login __typename} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
      files(first:20){nodes{path}}
@@ -68,7 +68,9 @@ const Commit = {
 const common = {
   number: Schema.Int,
   state: Schema.Literal("OPEN"),
-  author: Author,
+  author: Schema.NullOr(
+    Schema.Struct({ login: Schema.String, __typename: Schema.String })
+  ),
   authorAssociation: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
@@ -196,7 +198,10 @@ function pullFacts(pr: typeof PullRequest.Type) {
   };
 }
 function itemFacts(item: WorkItem, contributors: ReadonlyMap<string, number>) {
-  const author = item.author?.login ?? null;
+  const author =
+    item.author?.__typename === "Bot" && !item.author.login.endsWith("[bot]")
+      ? `${item.author.login}[bot]`
+      : (item.author?.login ?? null);
   const details = {
     author,
     association: item.authorAssociation,

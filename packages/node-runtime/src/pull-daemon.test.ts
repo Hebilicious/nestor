@@ -537,7 +537,7 @@ testEffect(
           ) {
             const common = {
               state: "OPEN",
-              author: { login: "dev" },
+              author: { login: "dev", __typename: "User" },
               authorAssociation: "NONE",
               createdAt: "2025-02-02T00:00:00Z",
               updatedAt: "2025-06-01T00:00:00Z",
@@ -621,7 +621,12 @@ testEffect(
                 number: 108,
                 timelineItems: { nodes: [{ source: linked }] },
               },
-              { ...pr, number: 10, commits: { nodes: [{ commit }] } },
+              {
+                ...pr,
+                author: { login: "renovate", __typename: "Bot" },
+                number: 10,
+                commits: { nodes: [{ commit }] },
+              },
             ];
             return Effect.succeed({
               exitCode: 0,
@@ -649,7 +654,12 @@ testEffect(
             return Effect.succeed({
               exitCode: 0,
               stderr: "",
-              stdout: JSON.stringify([[{ login: "dev", contributions: 3 }]]),
+              stdout: JSON.stringify([
+                [
+                  { login: "dev", contributions: 3 },
+                  { login: "renovate[bot]", contributions: 1 },
+                ],
+              ]),
             });
           }
           if (args.includes("graphql")) {
@@ -745,7 +755,10 @@ testEffect(
         /Lost hydration errors.*dev.*2025-02-02.*2025-06-01.*Restore error.*MERGED/u
       );
       assert.match(lines, /Respect srcDir.*NO_CHECKS.*APPROVED/u);
-      assert.match(lines, /Upgrade dependencies.*SUCCESS/u);
+      assert.match(
+        lines,
+        /Upgrade dependencies.*renovate\[bot\].*"contributions":1.*SUCCESS/u
+      );
       assert.match(lines, /"contributions":3/u);
       const prompt = decisionPrompt(repo, decisions);
       assert.match(prompt, /Do not use tools/u);
