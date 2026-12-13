@@ -543,6 +543,7 @@ testEffect(
           summary: "Quota exhausted",
         });
         assert.equal(reported.status, "queued");
+        assert.equal(reported.nextJobId, "job-cp-1");
 
         const reclaimed = yield* cp.jobsClaim({ orchestrator: "t3" });
         assert.ok(reclaimed.job !== null);

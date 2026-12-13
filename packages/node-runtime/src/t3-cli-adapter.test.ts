@@ -2907,6 +2907,7 @@ testEffect(
               error: "Claude gave up after repeated API errors.",
               messages: [
                 { role: "assistant", text: "Credit balance is too low" },
+                { role: "assistant", text: "" },
               ],
               thread: { threadId: "t", title: "skills", status: "failed" },
             }),

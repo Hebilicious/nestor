@@ -273,7 +273,11 @@ export const jobLeaseMachine = setupEffect({
     failed: {
       on: {
         RETRY_SKILLS: ({ context }) => ({
-          target: context.attempts < context.maxAttempts ? "queued" : "failed",
+          target:
+            context.attempts < context.maxAttempts &&
+            context.round <= context.maxRounds
+              ? "queued"
+              : "failed",
         }),
       },
     },

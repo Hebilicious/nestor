@@ -536,6 +536,7 @@ testEffect(
               ...maintenance,
               status: "failed",
               summary: "Provider failed",
+              orchestratorRef: "failed-session",
             });
           });
           assert.equal((yield* runMaintenanceSweep({})).jobsEnqueued, 0);
@@ -550,6 +551,8 @@ testEffect(
             tx.getLedgerJob(maintenance.id)
           );
           assert.equal(retried?.status, "queued");
+          assert.equal(retried?.orchestratorRef, null);
+          assert.equal(retried?.claimToken, null);
           assert.equal(retried?.summary, maintenance.summary);
         }).pipe(Effect.provide(layer));
       } finally {

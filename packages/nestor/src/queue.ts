@@ -666,7 +666,10 @@ function applyJobReportSync(params: {
 
   return Result.succeed({
     id: updated.id,
-    nextJobId: nextJobResult.success,
+    nextJobId:
+      params.input.outcome === "quota_limit" && updated.status === "queued"
+        ? updated.id
+        : nextJobResult.success,
     round: updated.round,
     status: updated.status,
   });

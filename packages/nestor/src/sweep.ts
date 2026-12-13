@@ -1128,6 +1128,7 @@ function enqueueTemplateSyncJobs(params: {
         if (previous !== null) {
           tx.upsertLedgerObservation({
             ...previous,
+            orchestratorRef: null,
             status: "queued",
             summary: candidate.summary,
             updatedAt: params.nowIso,

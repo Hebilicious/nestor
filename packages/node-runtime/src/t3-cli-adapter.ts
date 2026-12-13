@@ -386,6 +386,23 @@ function resolveCompletedOutcome(
   };
 }
 
+function failedProviderQuota(
+  shown: typeof T3ThreadShowJsonSchema.Type
+): string | null {
+  if (mapThreadStatus(shown.thread) !== "failed") {
+    return null;
+  }
+  for (const message of shown.messages.toReversed()) {
+    if (message.role === "user") {
+      break;
+    }
+    if (message.role === "assistant" && isQuotaErrorText(message.text)) {
+      return message.text;
+    }
+  }
+  return null;
+}
+
 function toShowOutcome(
   sessionRef: string,
   model: ModelCandidate,
@@ -394,15 +411,10 @@ function toShowOutcome(
 ): Effect.Effect<ThreadExecutionOutcome, QuotaLimitError> {
   const { thread } = shown;
   const errorText = shown.error ?? thread.error ?? null;
-  const lastMessage = shown.messages.at(-1);
-  const providerError =
-    mapThreadStatus(thread) === "failed" && lastMessage?.role === "assistant"
-      ? lastMessage.text
-      : null;
-  const quotaError = [errorText, providerError].find(
-    (text) => text !== null && isQuotaErrorText(text)
-  );
-  if (quotaError !== undefined && quotaError !== null) {
+  const quotaError = isQuotaErrorText(errorText ?? "")
+    ? errorText
+    : failedProviderQuota(shown);
+  if (quotaError !== null) {
     return Effect.fail(
       QuotaLimitErrorSchema.make({
         message: quotaError,
