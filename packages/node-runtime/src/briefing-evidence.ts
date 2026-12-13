@@ -13,11 +13,11 @@ const query = `query BriefingEvidence($owner:String!,$name:String!,$ids:[ID!]!){
    latestRelease {tagName publishedAt}
  }
  nodes(ids:$ids){
-   ... on Issue { number state author {login __typename} authorAssociation createdAt updatedAt body
+   ... on Issue { number state author {login __typename ... on User {databaseId}} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
    }
-   ... on PullRequest { number state author {login __typename} authorAssociation createdAt updatedAt body
+   ... on PullRequest { number state author {login __typename ... on User {databaseId}} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
      files(first:20){nodes{path}}
@@ -69,7 +69,11 @@ const common = {
   number: Schema.Int,
   state: Schema.Literal("OPEN"),
   author: Schema.NullOr(
-    Schema.Struct({ login: Schema.String, __typename: Schema.String })
+    Schema.Struct({
+      login: Schema.String,
+      __typename: Schema.String,
+      databaseId: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    })
   ),
   authorAssociation: Schema.String,
   createdAt: Schema.String,
@@ -204,6 +208,7 @@ function itemFacts(item: WorkItem, contributors: ReadonlyMap<string, number>) {
       : (item.author?.login ?? null);
   const details = {
     author,
+    authorId: item.author?.databaseId,
     association: item.authorAssociation,
     contributions:
       author === null ? null : (contributors.get(author.toLowerCase()) ?? 0),

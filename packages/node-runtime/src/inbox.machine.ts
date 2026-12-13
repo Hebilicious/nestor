@@ -3,6 +3,7 @@ import { Schema } from "effect";
 import { initialTransition, transition } from "xstate";
 
 export const InboxThread = Schema.Struct({
+  runtimeMode: Schema.String,
   projectId: Schema.String,
   worktreePath: Schema.NullOr(Schema.String),
   providerInstanceId: Schema.String,
@@ -19,6 +20,7 @@ const Poll = Schema.Struct({
   thread: Schema.NullOr(InboxThread),
   pending: Schema.Boolean,
   added: Schema.Boolean,
+  migratingRun: Schema.NullOr(Schema.String),
 });
 const machine = setupEffect({
   schemas: {
@@ -33,7 +35,7 @@ const machine = setupEffect({
   states: {
     inspect: {
       on: {
-        POLL: ({ event: { thread, added, pending } }) => {
+        POLL: ({ event: { thread, added, pending, migratingRun } }) => {
           if (thread === null) {
             return { target: added ? "create" : "quiet" };
           }
@@ -41,7 +43,13 @@ const machine = setupEffect({
             thread.archived ||
             thread.snoozed ||
             thread.activeRunId !== null ||
-            thread.pendingRequestCount > 0 ||
+            (thread.pendingRequestCount > 0 &&
+              !(
+                thread.runtimeMode === "approval-required" &&
+                thread.status === "interrupted" &&
+                migratingRun !== null &&
+                migratingRun === thread.latestRunId
+              )) ||
             ![
               "completed",
               "idle",
@@ -72,11 +80,13 @@ const machine = setupEffect({
 export function inboxAction(
   thread: typeof InboxThread.Type | null,
   previous: readonly string[],
-  current: readonly string[]
+  current: readonly string[],
+  migratingRun: string | null = null
 ) {
   const [start] = initialTransition(machine, {});
   const [result] = transition(machine, start, {
     type: "POLL",
+    migratingRun,
     thread,
     pending: current.length > 0,
     added: current.some((key) => !previous.includes(key)),

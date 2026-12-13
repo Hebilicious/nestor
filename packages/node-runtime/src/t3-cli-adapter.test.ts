@@ -2478,6 +2478,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   };
   let settled = false;
   const actions: string[] = [];
+  const idle = () => (state.interrupted ? "interrupted" : idleStatus);
   const readThread = (projectId: string) => ({
     content: [],
     structuredContent: {
@@ -2493,11 +2494,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         archived: false,
         pendingRequestCount: state.requests,
         activeRunId: state.busy ? "run" : null,
-        status: state.busy
-          ? "running"
-          : state.interrupted
-            ? "interrupted"
-            : idleStatus,
+        status: state.busy ? "running" : idle(),
       },
     },
   });
@@ -2824,6 +2821,6 @@ testEffect(
       state.busy = false;
       assert.equal(yield* poll("a"), "sent");
       assert.equal(yield* poll("a"), "unchanged");
-      assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
+      assert.deepEqual(actions, ["create", "send", "create", "send"]);
     }).pipe(Effect.scoped)
 );
