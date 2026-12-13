@@ -783,8 +783,16 @@ testEffect(
       assert.match(lines, /"contributions":3/u);
       const prompt = decisionPrompt(repo, decisions);
       assert.match(prompt, /Do not use tools/u);
-      assert.match(prompt, /one line/u);
-      assert.doesNotMatch(prompt, /Markdown table|executable example reply/u);
+      assert.match(
+        prompt,
+        /Open PRs .*Open issues .*Downloads .*Repo age[\s\S]*Kazix .*Proto .*Skills .*README .*Website[\s\S]*## Open Issues[\s\S]*## Actionable[\s\S]*Modernize the library FIRST/u
+      );
+      assert.match(lines, /contextOnly.*Old.*PENDING/u);
+      assert.match(lines, /"openPrs":4,"openIssues":1,"downloads30d":null/u);
+      assert.match(
+        lines,
+        /Checks commit authors.*"moon":"2.6.9".*"websiteSource":true/u
+      );
       assert.match(
         lines,
         /Respect srcDir.*reimplement.*Co-authored-by: dev <123\+dev@users.noreply.github.com>/u
@@ -816,6 +824,37 @@ testEffect(
 );
 
 const configuredRepo = {
+  pullRequests: {
+    nodes: [
+      {
+        number: 9,
+        author: { login: "owner" },
+        authorAssociation: "OWNER",
+        createdAt: "2025-01-01",
+        updatedAt: "2025-02-01",
+        isCrossRepository: false,
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: "b".repeat(40),
+                statusCheckRollup: { state: "PENDING" },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  },
+  description: "Checks commit authors",
+  createdAt: "2025-02-01T00:00:00Z",
+  stargazerCount: 7,
+  homepageUrl: null,
+  proto: { text: 'moon = "2.6.9"\n[settings]\nauto-install = true' },
+  moon: { __typename: "Blob" },
+  moonYaml: null,
+  website: { __typename: "Tree" },
+  readme: { text: "# Project" },
   agents: { text: "# Instructions" },
   skills: {
     entries: [{ object: { entries: [{ name: "SKILL.md", type: "blob" }] } }],

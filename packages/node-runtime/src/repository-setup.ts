@@ -6,6 +6,17 @@ import { OrchestratorAdapterErrorSchema } from "./orchestrator-adapter.ts";
 
 const query = `query RepositorySetup($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
+    description createdAt stargazerCount homepageUrl
+    pullRequests(first:100,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}) {
+      nodes {number author {login} authorAssociation createdAt updatedAt isCrossRepository
+        commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}
+      }
+    }
+    readme: object(expression: "HEAD:README.md") { ... on Blob { text } }
+    proto: object(expression: "HEAD:.prototools") { ... on Blob { text } }
+    moon: object(expression: "HEAD:.moon/workspace.yml") { __typename }
+    moonYaml: object(expression: "HEAD:.moon/workspace.yaml") { __typename }
+    website: object(expression: "HEAD:website") { __typename }
     agents: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
     skills: object(expression: "HEAD:.agents/skills") {
       ... on Tree { entries { object { ... on Tree { entries { name type } } } } }
@@ -26,6 +37,39 @@ const SkillTree = Schema.Struct({
   ),
 });
 const Repository = Schema.Struct({
+  pullRequests: Schema.Struct({
+    nodes: Schema.Array(
+      Schema.Struct({
+        number: Schema.Int,
+        author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+        authorAssociation: Schema.String,
+        createdAt: Schema.String,
+        updatedAt: Schema.String,
+        isCrossRepository: Schema.Boolean,
+        commits: Schema.Struct({
+          nodes: Schema.Array(
+            Schema.Struct({
+              commit: Schema.Struct({
+                oid: Schema.String,
+                statusCheckRollup: Schema.NullOr(
+                  Schema.Struct({ state: Schema.String })
+                ),
+              }),
+            })
+          ),
+        }),
+      })
+    ),
+  }),
+  description: Schema.NullOr(Schema.String),
+  createdAt: Schema.String,
+  stargazerCount: Schema.Int,
+  homepageUrl: Schema.NullOr(Schema.String),
+  readme: BlobText,
+  proto: BlobText,
+  moon: Schema.NullOr(Schema.Struct({ __typename: Schema.String })),
+  moonYaml: Schema.NullOr(Schema.Struct({ __typename: Schema.String })),
+  website: Schema.NullOr(Schema.Struct({ __typename: Schema.String })),
   agents: BlobText,
   skills: Schema.NullOr(
     Schema.Struct({
@@ -82,6 +126,46 @@ function missingSetup(files: typeof Repository.Type) {
   return gaps;
 }
 
+function projectProfile(files: typeof Repository.Type) {
+  const gaps = missingSetup(files);
+  const pins: Record<string, string> = {};
+  for (const line of (files.proto?.text ?? "").split("\n")) {
+    if (line.trimStart().startsWith("[")) {
+      break;
+    }
+    const match =
+      /^\s*(?<tool>[\w-]+)\s*=\s*["'](?<version>[\w.+-]+)["']/u.exec(
+        line
+      )?.groups;
+    if (match?.tool !== undefined && match.version !== undefined) {
+      pins[match.tool] = match.version;
+    }
+  }
+  const readme = files.readme?.text.trim() ?? "";
+  return {
+    gaps,
+    pulls: new Map(files.pullRequests.nodes.map((pr) => [pr.number, pr])),
+    overview: {
+      purpose: files.description ?? readme.slice(0, 650),
+      stars: files.stargazerCount,
+      created: files.createdAt,
+      setup: {
+        kazix: !gaps.some((g) => g.key === "setup:kazix"),
+        skills: !gaps.some((g) => g.key === "setup:skills"),
+        agents: !gaps.some((g) => g.key === "setup:agents"),
+        proto: files.proto !== null,
+        pins,
+        moon:
+          files.moon?.__typename === "Blob" ||
+          files.moonYaml?.__typename === "Blob",
+        readme: readme.length > 0,
+        websiteSource: files.website?.__typename === "Tree",
+        homepage: files.homepageUrl,
+      },
+    },
+  };
+}
+
 export const readRepositorySetup = Effect.fn("Nestor.readRepositorySetup")(
   function* (repo: string) {
     const runner = yield* CommandRunner;
@@ -111,6 +195,6 @@ export const readRepositorySetup = Effect.fn("Nestor.readRepositorySetup")(
     const { data } = yield* Schema.decodeUnknownEffect(ResponseSchema)(
       result.stdout
     ).pipe(Effect.mapError(() => failure));
-    return missingSetup(data.repository);
+    return projectProfile(data.repository);
   }
 );
