@@ -643,6 +643,42 @@ testEffect(
           assert.equal(review?.kind, "review");
           assert.equal(review?.refNumber, 42);
           assert.equal(review?.headSha, "abc123");
+          const existing = yield* store.withSyncTx((tx) =>
+            tx.getLedgerJob(job.id)
+          );
+          assert.ok(existing);
+          yield* store.withSyncTx((tx) =>
+            tx.enqueueLedgerJob({
+              ...existing,
+              id: "next-skills",
+              idempotencyKey: "new-version",
+              refNumber: null,
+              headSha: "main",
+              status: "queued",
+              attempts: 0,
+            })
+          );
+          const reuse = (yield* claimNextJob({
+            repo,
+            orchestrator: "t3",
+            jobId: "next-skills",
+          })).job;
+          assert.ok(reuse);
+          const report = yield* reportJobOutcome({
+            id: reuse.id,
+            claimToken: reuse.claimToken,
+            outcome: "pr_opened",
+            refNumber: 42,
+            headSha: "abc123",
+          });
+          assert.equal(report.status, "done");
+          assert.equal(report.nextJobId, null);
+          const jobs = yield* store.withSyncTx((tx) => tx.listLedgerJobs());
+          assert.equal(jobs.filter((row) => row.kind === "review").length, 1);
+          assert.equal(
+            jobs.find((row) => row.id === job.id)?.status,
+            "needs_review"
+          );
           assert.notEqual(
             review?.assignedModel?.family,
             job.assignedModel?.family
