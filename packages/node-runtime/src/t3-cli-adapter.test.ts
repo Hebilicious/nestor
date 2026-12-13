@@ -16,8 +16,10 @@ import type {
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
 import { Effect, Layer, Predicate, Result, Schema } from "effect";
+import { vi } from "vite-plus/test";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import * as briefing from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
@@ -2466,6 +2468,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   let failure: string | null = null;
   const errors: string[] = [];
   const state = {
+    evidence: "",
     missing: false,
     registered: true,
     wrongOrigin: false,
@@ -2648,7 +2651,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         reposRoot: "/fixture",
         repo,
         threadId,
-        decisions: keys.map((key) => ({ key, line: key })),
+        decisions: keys.map((key) => ({ key, line: key + state.evidence })),
       }
     );
   const poll = (...keys: string[]) =>
@@ -2684,6 +2687,26 @@ testEffect(
         2
       );
     }).pipe(Effect.scoped)
+);
+testEffect("A template change refreshes outstanding decisions once idle", () =>
+  Effect.gen(function* () {
+    const { poll, actions, state } = yield* inboxFixture();
+    const previous = vi
+      .spyOn(briefing, "decisionPrompt")
+      .mockReturnValue("Old brief");
+    try {
+      assert.equal(yield* poll("setup:skills"), "sent");
+    } finally {
+      previous.mockRestore();
+    }
+    state.busy = true;
+    assert.equal(yield* poll("setup:skills"), "deferred");
+    state.busy = false;
+    assert.equal(yield* poll("setup:skills"), "sent");
+    state.evidence = "updated download count";
+    assert.equal(yield* poll("setup:skills"), "unchanged");
+    assert.deepEqual(actions, ["create", "send", "send"]);
+  }).pipe(Effect.scoped)
 );
 testEffect("Inbox leaves discussions and approvals untouched", () =>
   Effect.gen(function* () {
