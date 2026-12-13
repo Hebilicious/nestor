@@ -845,7 +845,26 @@ testEffect(
         ) {
           implPrListCalls += 1;
           if (implPrListCalls === 1) {
-            return { exitCode: 0, stderr: "", stdout: "[]" };
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify([
+                {
+                  author_association: "OWNER",
+                  base: { repo: { full_name: "Hebilicious/gommage" } },
+                  body: "ClientRequestId: req-backfill-55",
+                  head: {
+                    repo: { full_name: "Hebilicious/gommage" },
+                    sha: "closed-head",
+                  },
+                  number: 54,
+                  state: "closed",
+                  merged_at: null,
+                  title: "Closed without merge",
+                  user: { login: "Hebilicious" },
+                },
+              ]),
+            };
           }
           return {
             exitCode: 0,
