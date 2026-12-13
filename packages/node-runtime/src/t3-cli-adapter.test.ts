@@ -2470,6 +2470,8 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     registered: true,
     wrongOrigin: false,
     misplaced: false,
+    legacy: false,
+    interrupted: false,
     timedOut: false,
     requests: 0,
     busy: false,
@@ -2481,6 +2483,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     structuredContent: {
       items: [{ runId: "briefing", type: "assistant_message", text: failure }],
       thread: {
+        runtimeMode: state.legacy ? "approval-required" : "full-access",
         projectId: state.misplaced ? "nestor" : projectId,
         worktreePath: null,
         providerInstanceId: provider,
@@ -2490,7 +2493,11 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         archived: false,
         pendingRequestCount: state.requests,
         activeRunId: state.busy ? "run" : null,
-        status: state.busy ? "running" : idleStatus,
+        status: state.busy
+          ? "running"
+          : state.interrupted
+            ? "interrupted"
+            : idleStatus,
       },
     },
   });
@@ -2522,6 +2529,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
       };
     }
     assert.equal(name, "t3_thread_launch");
+    assert.equal(args?.runtimeMode, "full-access");
     assert.equal(args?.projectId, "project");
     assert.deepEqual(args?.workspaceStrategy, { type: "root" });
     actions.push("create");
@@ -2574,6 +2582,9 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   });
   const runner = CommandRunner.of({
     run: ({ command, args }) => {
+      if (args.includes("--access")) {
+        assert.ok(args.includes("full-access"));
+      }
       if (command === "gh") {
         assert.deepEqual(args, [
           "repo",
@@ -2794,4 +2805,25 @@ testEffect("Move a legacy inbox only after the old conversation is idle", () =>
     assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
     assert.equal(yield* poll("new"), "unchanged");
   }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "Only an interrupted legacy delivery can move past stale approval cards",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state } = yield* inboxFixture();
+      state.timedOut = true;
+      yield* poll("a");
+      state.legacy = true;
+      state.requests = 3;
+      state.timedOut = false;
+      assert.equal(yield* poll("a"), "deferred");
+      state.interrupted = true;
+      state.busy = true;
+      assert.equal(yield* poll("a"), "deferred");
+      state.busy = false;
+      assert.equal(yield* poll("a"), "sent");
+      assert.equal(yield* poll("a"), "unchanged");
+      assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
+    }).pipe(Effect.scoped)
 );

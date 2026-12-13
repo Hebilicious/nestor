@@ -537,7 +537,7 @@ testEffect(
           ) {
             const common = {
               state: "OPEN",
-              author: { login: "dev", __typename: "User" },
+              author: { login: "dev", __typename: "User", databaseId: 123 },
               authorAssociation: "NONE",
               createdAt: "2025-02-02T00:00:00Z",
               updatedAt: "2025-06-01T00:00:00Z",
@@ -762,6 +762,13 @@ testEffect(
       assert.match(lines, /"contributions":3/u);
       const prompt = decisionPrompt(repo, decisions);
       assert.match(prompt, /Do not use tools/u);
+      assert.match(prompt, /one line/u);
+      assert.doesNotMatch(prompt, /Markdown table|executable example reply/u);
+      assert.match(
+        lines,
+        /Respect srcDir.*reimplement.*Co-authored-by: dev <123\+dev@users.noreply.github.com>/u
+      );
+      assert.doesNotMatch(lines, /Upgrade dependencies.*Co-authored-by/u);
       assert.match(prompt, /Fix types .*118.*lookup\(rootDir\)/u);
       changedHead = true;
       const stale = yield* readDecisions(repo).pipe(
