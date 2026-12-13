@@ -14,6 +14,8 @@ On the first decision, Nestor opens a conversation in the target repository’s 
 
 Older inboxes opened in Nestor move to new conversations in the target projects when idle. The previous conversations retain their history. A pinned thread must already belong to the target project. To reuse an existing conversation, set `NESTOR_BRIEFING_THREAD` and pass `--repo` on the first run. This also works with `--briefing-only`. The thread must accept an approval-required MCP session. Unset the variable before polling multiple repositories. The laptop stores thread IDs and decision keys under `$XDG_STATE_HOME/nestor/inboxes` (default `~/.local/state/nestor/inboxes`).
 
+The printed briefing and the T3 inbox flag missing project skills, a missing or empty `AGENTS.md`, and missing Kazix release setup on GitHub’s default branch. Each missing component can open the inbox on its own. Fixing one clears that finding on the next poll. Repeated checks stay quiet. The check does not edit the project.
+
 Reply in the conversation to investigate or dismiss a decision. Once the last decision is acknowledged, closed or superseded, Nestor settles the thread on the next poll. New decisions wake it. Nestor waits while a run or approval is pending or the thread is archived or snoozed.
 
 When a provider runs out of credit or quota, Nestor retries the briefing in the same thread. It uses the configured implementation models followed by review models, skipping exhausted providers. If every provider is unavailable, the next poll tries again. The last working model stays selected for replies.

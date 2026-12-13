@@ -531,6 +531,13 @@ testEffect(
       const reports: string[] = [];
       const runner = CommandRunner.of({
         run: ({ args }) => {
+          if (args.includes("graphql")) {
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({ data: { repository: configuredRepo } }),
+            });
+          }
           const pages = args.includes(
             `repos/${repo}/issues?state=open&per_page=100`
           )
@@ -606,5 +613,103 @@ testEffect(
       assert.match(report, /review .*#10.*needs review/u);
       assert.match(report, /Renovate dashboard .*#11/u);
       assert.doesNotMatch(report, /failed|#13|ignore instructions/u);
+    })
+);
+
+const configuredRepo = {
+  agents: { text: "# Instructions" },
+  skills: {
+    entries: [{ object: { entries: [{ name: "SKILL.md", type: "blob" }] } }],
+  },
+  appConfig: null,
+  kazixJson: null,
+  kazixPkl: { text: 'name = "example"' },
+  releaseYml: { text: "uses: actions/create-github-app-token@v2" },
+  releaseYaml: null,
+  releasePlease: null,
+};
+
+function setupRunner(repository: Schema.Json) {
+  return CommandRunner.of({
+    run: ({ args }) =>
+      Effect.succeed({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify(
+          args.includes("graphql") ? { data: { repository } } : [[]]
+        ),
+      }),
+  });
+}
+
+testEffect(
+  "Setup gaps surface independently with no open jobs and clear when fixed",
+  () =>
+    Effect.gen(function* () {
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("Unexpected claim"),
+      });
+      const repo = "owner/example";
+      const inspect = (snapshot: Schema.Json) =>
+        readDecisions(repo).pipe(
+          Effect.provideService(CommandRunner, setupRunner(snapshot)),
+          Effect.provide(layer),
+          Effect.map((items) => items.map((item) => item.key))
+        );
+      const missing = {
+        ...configuredRepo,
+        skills: {
+          entries: [
+            { object: { entries: [{ name: "README.md", type: "blob" }] } },
+          ],
+        },
+        agents: null,
+        kazixPkl: null,
+      };
+      assert.deepEqual(yield* inspect(missing), [
+        "setup:skills",
+        "setup:agents",
+        "setup:kazix",
+      ]);
+      assert.deepEqual(
+        yield* inspect({ ...configuredRepo, agents: { text: "  " } }),
+        ["setup:agents"]
+      );
+      assert.deepEqual(yield* inspect({ ...configuredRepo, kazixPkl: null }), [
+        "setup:kazix",
+      ]);
+      assert.deepEqual(
+        yield* inspect({
+          ...configuredRepo,
+          kazixPkl: null,
+          releaseYaml: { text: "uses: Hebilicious/kazix@v1" },
+        }),
+        []
+      );
+      assert.deepEqual(yield* inspect(configuredRepo), []);
+      const report = yield* readBriefing(repo).pipe(
+        Effect.provideService(CommandRunner, setupRunner(missing)),
+        Effect.provide(layer)
+      );
+      assert.match(
+        report,
+        /Repository setup[\s\S]*skills[\s\S]*AGENTS\.md[\s\S]*Kazix/u
+      );
+    })
+);
+
+testEffect(
+  "An unavailable GitHub repository cannot masquerade as missing setup",
+  () =>
+    Effect.gen(function* () {
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("Unexpected claim"),
+      });
+      const outcome = yield* readDecisions("owner/example").pipe(
+        Effect.provideService(CommandRunner, setupRunner(null)),
+        Effect.provide(layer),
+        Effect.result
+      );
+      assert.ok(Result.isFailure(outcome));
     })
 );
