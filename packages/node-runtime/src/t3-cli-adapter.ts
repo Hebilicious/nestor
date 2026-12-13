@@ -545,6 +545,12 @@ export function t3CliHarnessLayer(
           const expectedRunId = (yield* Ref.get(expectedRunIds)).get(
             sessionRef
           );
+          if (
+            expectedRunId !== undefined &&
+            expectedRunId === shown.thread.latestRunId
+          ) {
+            yield* deleteMapValue(expectedRunIds, sessionRef);
+          }
           const awaitingNewRun =
             expectedRunId !== undefined &&
             shown.thread.latestRunId !== expectedRunId;

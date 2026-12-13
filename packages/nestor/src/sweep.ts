@@ -81,6 +81,7 @@ import {
   DEFAULT_MAX_ATTEMPTS,
   DEFAULT_MAX_ROUNDS,
   reapExpiredLeasesSync,
+  reportJobOutcome,
 } from "./queue.ts";
 import {
   PackageVersionChecker,
@@ -992,6 +993,55 @@ function handleSinglePullRequest(params: {
   });
 }
 
+const reconcileSkillsDelivery = Effect.fn("Nestor.reconcileSkillsDelivery")(
+  function* (
+    snapshot: GitHubRepoSnapshot,
+    ledger: readonly AgentLedgerRecord[],
+    stats: SweepStats
+  ) {
+    const job = ledger.find(
+      (row) =>
+        row.repo === snapshot.repo &&
+        row.kind === "skills" &&
+        row.status === "running"
+    );
+    if (job === undefined || job.claimToken === null) {
+      return;
+    }
+    const marker = `ClientRequestId: ${job.id}:r${String(job.round)}`;
+    const matches = snapshot.pullRequests.filter(
+      (pr) =>
+        !pr.isCrossRepository &&
+        !pr.isDraft &&
+        pr.authorAssociation === "OWNER" &&
+        pr.baseRefName === snapshot.defaultBranch &&
+        pr.body.split(/\r?\n/u).some((line) => line.trim() === marker) &&
+        pr.files.some(
+          (file) => file === "AGENTS.md" || file.startsWith(".agents/skills/")
+        )
+    );
+    const [pr] = matches;
+    if (matches.length !== 1 || pr === undefined) {
+      return;
+    }
+    const result = yield* reportJobOutcome({
+      claimToken: job.claimToken,
+      headSha: pr.headRefOid,
+      id: job.id,
+      outcome: "pr_opened",
+      refNumber: pr.number,
+      summary: `Reconciled skills PR #${String(pr.number)} at ${pr.headRefOid}`,
+    }).pipe(
+      Effect.catchTag(["NestorValidationError", "NestorNotFoundError"], () =>
+        Effect.succeed(null)
+      )
+    );
+    if (result?.nextJobId !== undefined && result.nextJobId !== null) {
+      stats.jobsEnqueued += 1;
+    }
+  }
+);
+
 const ACTIVE_TEMPLATE_LEDGER_STATUSES = new Set<AgentLedgerRecord["status"]>([
   "queued",
   "claimed",
@@ -1738,6 +1788,9 @@ export function runMaintenanceSweep(
         tier: effectiveTier,
       });
       if (input.skillsOnly === true) {
+        if (!dryRun) {
+          yield* reconcileSkillsDelivery(remote, initial.ledgerRows, stats);
+        }
         continue;
       }
 

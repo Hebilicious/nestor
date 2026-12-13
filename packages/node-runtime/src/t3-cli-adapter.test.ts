@@ -1308,11 +1308,11 @@ testEffect(
                 },
               ],
               thread: {
-                latestRunId: "run:2",
+                latestRunId: showAttempt === 2 ? "run:2" : "run:3",
                 link: "https://app.t3.codes/threads/env/failed-codex-thread-21",
                 pendingRequestCount: 0,
                 pullRequests: [],
-                status: "completed",
+                status: showAttempt === 2 ? "waiting" : "completed",
                 threadId: "failed-codex-thread-21",
                 title: `Hebilicious/gommage review #21 [${switchTag}]`,
               },
@@ -1339,7 +1339,7 @@ testEffect(
         assert.equal(cycle.outcome, "approved");
         assert.equal(cycle.threadRef, "failed-codex-thread-21");
       }
-      assert.equal(showAttempt, 2);
+      assert.equal(showAttempt, 3);
       assert.equal(
         runner.calls.filter((call) => call.args[2] === "start").length,
         0

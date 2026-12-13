@@ -12,6 +12,8 @@ import { GitHubClient } from "./github.ts";
 import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
 import {
   deterministicTokenGeneratorLayer,
+  claimNextJob,
+  reportJobOutcome,
   noopAlarmSchedulerLayer,
 } from "./queue.ts";
 import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
@@ -555,6 +557,91 @@ testEffect(
           assert.equal(retried?.claimToken, null);
           assert.equal(retried?.summary, maintenance.summary);
         }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
+    })
+);
+
+testEffect(
+  "Only a unique owner skills PR for the running round recovers a lost report and queues review of its head",
+  () =>
+    Effect.gen(function* () {
+      const repo = "Hebilicious/maintenance";
+      const db = new DatabaseSync(":memory:");
+      const snapshot = makeSnapshot({ repo });
+      const snapshots = new Map([[repo, snapshot]]);
+      const sweep = { repo, skillsOnly: true };
+      try {
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          yield* store.withSyncTx((tx) =>
+            tx.upsertRepoPolicy({
+              blueprint: "nuxt-module",
+              docsRepo: null,
+              enabled: true,
+              overrides: {},
+              readmeTemplate: null,
+              repo,
+              tier: "maintenance",
+              updatedAt: "2026-12-09T00:00:00Z",
+            })
+          );
+          yield* runMaintenanceSweep(sweep);
+          const { job } = yield* claimNextJob({ repo, orchestrator: "t3" });
+          assert.ok(job);
+          yield* reportJobOutcome({
+            id: job.id,
+            claimToken: job.claimToken,
+            outcome: "running",
+          });
+          const pr = {
+            additions: 2,
+            authorAssociation: "OWNER",
+            authorLogin: "Hebilicious",
+            autoMergeEnabled: false,
+            baseRefName: "main",
+            body: `ClientRequestId: ${job.clientRequestId}`,
+            changedFiles: 1,
+            checkContexts: [],
+            checksState: null,
+            createdAt: "2026-12-09T00:00:00Z",
+            deletions: 0,
+            files: [".agents/skills/nestor/SKILL.md"],
+            hasUnresolvedReviewThreads: false,
+            headRefName: "sync",
+            headRefOid: "abc123",
+            id: "p",
+            isCrossRepository: false,
+            isDraft: false,
+            labels: [],
+            mergeStateStatus: "CLEAN",
+            mergeable: "MERGEABLE",
+            number: 42,
+            title: "Install skill",
+            updatedAt: "2026-12-09T00:00:00Z",
+          };
+          for (const pullRequests of [
+            [{ ...pr, isCrossRepository: true }],
+            [{ ...pr, body: `${pr.body}0` }],
+            [pr, { ...pr, number: 43 }],
+          ]) {
+            snapshots.set(repo, { ...snapshot, pullRequests });
+            assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          }
+          snapshots.set(repo, { ...snapshot, pullRequests: [pr] });
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 1);
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          const review = (yield* claimNextJob({ repo, orchestrator: "t3" }))
+            .job;
+          assert.equal(review?.kind, "review");
+          assert.equal(review?.refNumber, 42);
+          assert.equal(review?.headSha, "abc123");
+          assert.notEqual(
+            review?.assignedModel?.family,
+            job.assignedModel?.family
+          );
+        }).pipe(Effect.provide(makeSweepLayer(db, snapshots)));
       } finally {
         db.close();
       }
