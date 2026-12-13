@@ -1,0 +1,49 @@
+import type { RepoInventoryEntry } from "@nestor/acidcat/nestor";
+import {
+  expectedSkillsForBlueprint,
+  getBlueprintProfile,
+} from "@nestor/acidcat/nestor-control-plane";
+
+export type ProjectPolicy = Pick<
+  RepoInventoryEntry,
+  "repo" | "effectiveTier" | "blueprint"
+>;
+
+const priorities = {
+  active:
+    "Aim for zero open issues. Keep the stack, skills, README and published docs current. Guard merges and verify automatic releases.",
+  maintenance:
+    "Prioritize bug fixes and security updates. Upgrade templates on demand when the owner approves modernization. Preserve compatibility, avoid unsolicited features and idle docs churn. Guard merges and verify automatic releases.",
+  wip: "Keep the stack and skills current. Issue work is opt-in, only safe dependencies qualify for automatic merge, no automatic releases.",
+  unmaintained: null,
+  archived: null,
+};
+
+export function acceptsWork(project: ProjectPolicy) {
+  return priorities[project.effectiveTier] !== null;
+}
+
+export function projectInstructions(project: ProjectPolicy) {
+  const profile = getBlueprintProfile(project.blueprint);
+  return [
+    `Nestor tier: ${project.effectiveTier}. ${priorities[project.effectiveTier] ?? "Stats only. No repository changes."}`,
+    profile === null
+      ? "No assigned blueprint. Follow the project's conventions."
+      : `Blueprint: ${profile.blueprint}. ${profile.description} ${profile.templateRepo === null ? "" : `Source: ${profile.templateRepo}.`}`,
+  ].join("\n");
+}
+
+export function agentSetupInstructions(project: ProjectPolicy) {
+  const skills = expectedSkillsForBlueprint(project.blueprint);
+  return `Create or update root AGENTS.md with real development, verification and release commands. Install and adapt project-local .agents/skills/<name>/SKILL.md files for ${skills.join(", ")} and applicable skills from the template.${project.blueprint === "nuxt-module" ? " Include the nuxt-module skill and adapt the generated module guide." : ""} Link .claude/skills to ../.agents/skills.`;
+}
+
+export function modernizationInstructions(project: ProjectPolicy) {
+  return [
+    "Execution instructions for later owner replies only. After approval, execute the agreed scope without waiting for a separate request for each missing item. Recheck the current default branch, existing PRs and tier via nestor_inventory_list before editing. If disabled, archived or unmaintained, stop. If the tier changed, apply the current policy. Respect narrower owner instructions.",
+    "The following checklist applies to modernization only. For an approved upgrade, compare the project with its current blueprint and template, including hidden files. Adapt the template to this library. Preserve existing project guidance and user-facing behavior.",
+    agentSetupInstructions(project),
+    "Verify Proto pins, build, CI, Renovate and Kazix against the blueprint and tier. Check supported dependency ranges against the published package, exercise compatibility in integration tests, and align README and docs with verified behavior.",
+    "Reassess open issues against the modernized code. Before reporting completion, inspect the proposed Git tree for every required file and the skills link, run the documented checks and account for each setup gap with evidence or an explicit blocker. Distinguish PR changes from merged and released fixes.",
+  ].join("\n");
+}

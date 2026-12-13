@@ -8,6 +8,7 @@ import { parseModelsConfig } from "@nestor/acidcat/nestor-queue";
 import {
   OrchestratorAdapterErrorSchema,
   CommandRunner,
+  acceptsWork,
   deliverBriefing,
   readBriefing,
   readDecisions,
@@ -275,12 +276,19 @@ function createPullProgram(): Effect.Effect<
         return yield* Console.log(yield* readBriefing(repo));
       }
       const plane = yield* NestorControlPlane;
-      const repos =
-        repo === undefined
-          ? (yield* plane.inventoryList({ enabledOnly: true })).items
-              .filter((item) => item.enabled)
-              .map((item) => item.repo)
-          : [repo];
+      const inventory = yield* plane.inventoryList({ enabledOnly: true });
+      const repos = inventory.items.filter(
+        (item) =>
+          item.enabled &&
+          (repo === undefined || item.repo.toLowerCase() === repo.toLowerCase())
+      );
+      if (repo !== undefined && repos.length === 0) {
+        return yield* Effect.fail(
+          OrchestratorAdapterErrorSchema.make({
+            message: `No enabled Nestor policy for ${repo}.`,
+          })
+        );
+      }
       const runner = yield* CommandRunner;
       const models = yield* plane.configGet({ key: "models" });
       // BOUNDARY: Worker model configuration controls the available T3 providers.
@@ -295,9 +303,12 @@ function createPullProgram(): Effect.Effect<
             message: "Invalid inbox model configuration.",
           }),
       });
-      const deliver = (slug: string) =>
+      const deliver = (project: (typeof repos)[number]) =>
         Effect.gen(function* () {
-          const decisions = yield* readDecisions(slug);
+          const { repo: slug, effectiveTier, blueprint } = project;
+          const decisions = acceptsWork(project)
+            ? yield* readDecisions(slug)
+            : [];
           const delivery = yield* deliverBriefing(runner, t3Config, {
             directory: path.join(
               process.env.XDG_STATE_HOME ??
@@ -307,6 +318,8 @@ function createPullProgram(): Effect.Effect<
             ),
             reposRoot,
             repo: slug,
+            effectiveTier,
+            blueprint,
             candidates: [...routing.impl, ...routing.review],
             decisions,
             threadId,

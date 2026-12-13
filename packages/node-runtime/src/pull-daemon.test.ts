@@ -18,6 +18,7 @@ import type {
 import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
+import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { decisionPrompt, readBriefing, readDecisions } from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
@@ -124,7 +125,7 @@ function makeControlPlaneLayer(options: {
       digestGet: (): Effect.Effect<DigestGetOutput> =>
         Effect.succeed(options.digest ?? { projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [] }),
+        Effect.succeed({ items: [activeProject] }),
       inventorySync: unusedMethod,
       jobsApprove: unusedMethod,
       jobsClaim: options.claimHandler,
@@ -784,7 +785,7 @@ testEffect(
         /Upgrade dependencies.*renovate\[bot\].*"contributions":1.*SUCCESS/u
       );
       assert.match(lines, /"contributions":3/u);
-      const prompt = decisionPrompt(repo, decisions);
+      const prompt = decisionPrompt(activeProject, decisions);
       assert.match(prompt, /Do not use tools/u);
       assert.match(
         prompt,

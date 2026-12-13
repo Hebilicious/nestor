@@ -25,6 +25,7 @@ import type {
   OrchestratorAdapterError,
   QuotaLimitError,
 } from "./orchestrator-adapter.ts";
+import type { ProjectPolicy } from "./project-policy.ts";
 
 export interface T3CliCommandOptions {
   readonly baseDir: string;
@@ -834,11 +835,10 @@ const WaitResult = Schema.Struct({
   timedOut: Schema.Boolean,
   runId: Schema.String,
 });
-interface ProjectInbox {
+interface ProjectInbox extends ProjectPolicy {
   readonly candidates: readonly ModelCandidate[];
   readonly directory: string;
   readonly reposRoot: string;
-  readonly repo: string;
   readonly threadId?: string | undefined;
   readonly decisions: readonly {
     readonly key: string;
@@ -925,7 +925,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   provider: string,
   exhausted: Set<string>
 ) {
-  const message = decisionPrompt(inbox.repo, inbox.decisions);
+  const message = decisionPrompt(inbox, inbox.decisions);
   for (const candidate of [undefined, ...inbox.candidates]) {
     const current = candidate?.provider ?? provider;
     if (exhausted.has(current)) {
@@ -1340,7 +1340,7 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
       adapterError("This repository already has another inbox.")
     );
   }
-  const template = inboxId([decisionPrompt(inbox.repo, [])]);
+  const template = inboxId([decisionPrompt(inbox, [])]);
   const keys = inbox.decisions
     .map(({ key }) => `${template}:${key}`)
     .toSorted();

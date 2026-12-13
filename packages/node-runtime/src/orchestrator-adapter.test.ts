@@ -18,6 +18,7 @@ import { edgeMcpResponse, workerAuthConfigFromEnv } from "@nestor/edge-runtime";
 import { authorizeWorkerRequest } from "@nestor/edge-runtime/auth";
 import { Effect, Layer, Predicate, Result } from "effect";
 
+import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import {
   isAllowedMcpEndpoint,
@@ -84,6 +85,7 @@ function toRequestUrl(input: RequestInfo | URL): string {
 
 function createMockMcpControlPlane(params: {
   readonly job: ClaimedJob | null;
+  readonly inventory?: InventoryListOutput;
   readonly onReport?: (input: JobsReportInput) => void;
 }) {
   const reports: JobsReportInput[] = [];
@@ -101,7 +103,7 @@ function createMockMcpControlPlane(params: {
       digestGet: (): Effect.Effect<DigestGetOutput> =>
         Effect.succeed({ projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [] }),
+        Effect.succeed(params.inventory ?? { items: [activeProject] }),
       inventorySync: unsupportedAdapterMethod,
       jobsApprove: unsupportedAdapterMethod,
       jobsClaim: () =>
@@ -533,6 +535,33 @@ testEffect(
     })
 );
 
+const noLaunchAdapter = Layer.succeed(
+  LaptopOrchestratorPort,
+  LaptopOrchestratorPort.of({
+    findExistingPrByClientRequestId: () => Effect.succeed(null),
+    findExistingThreadByClientRequestId: () => Effect.succeed(null),
+    launchWorktreeThread: () => Effect.die("unexpected launch"),
+    readThreadOutcome: () => Effect.die("unexpected read"),
+    verifyIssueIsTrustedOwner: () => Effect.succeed(true),
+    verifyPullRequestIsInternal: () => Effect.succeed(true),
+  })
+);
+testEffect("A queued job cannot launch on a passive project", () =>
+  Effect.gen(function* () {
+    for (const effectiveTier of ["archived", "unmaintained"] as const) {
+      const passive = createMockMcpControlPlane({
+        job: makeClaimedJob({ kind: "tooling" }),
+        inventory: { items: [{ ...activeProject, effectiveTier }] },
+      });
+      const blocked = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(Layer.mergeAll(passive.layer, noLaunchAdapter))
+      );
+      assert.equal(blocked.action, "blocked_policy");
+      assert.equal(passive.reports[0]?.outcome, "blocked");
+    }
+  })
+);
+
 testEffect(
   "enforces structural external-PR block (without relying on summary text), distinguishes blocked_no_model, and reports quota_limit",
   () =>
@@ -589,21 +618,10 @@ testEffect(
         id: "job-no-model",
       });
       const mockNoModel = createMockMcpControlPlane({ job: noModelJob });
-      const noModelAdapter = Layer.succeed(
-        LaptopOrchestratorPort,
-        LaptopOrchestratorPort.of({
-          findExistingPrByClientRequestId: () => Effect.succeed(null),
-          findExistingThreadByClientRequestId: () => Effect.succeed(null),
-          launchWorktreeThread: () => Effect.die("unexpected launch"),
-          readThreadOutcome: () => Effect.die("unexpected read"),
-          verifyIssueIsTrustedOwner: () => Effect.succeed(true),
-          verifyPullRequestIsInternal: () => Effect.succeed(true),
-        })
-      );
       const noModelCycle = yield* runPullCycle({
         orchestratorName: "t3",
       }).pipe(
-        Effect.provide(Layer.mergeAll(mockNoModel.layer, noModelAdapter))
+        Effect.provide(Layer.mergeAll(mockNoModel.layer, noLaunchAdapter))
       );
       assert.equal(noModelCycle.action, "blocked_no_model");
 
@@ -690,6 +708,8 @@ testEffect(
       }
       assert.equal(capturedPrompts.length, 2);
       for (const prompt of capturedPrompts) {
+        assert.match(prompt, /active.*zero open issues/u);
+        assert.match(prompt, /Hebilicious\/heb-stack/u);
         assert.ok(prompt.includes("t3_thread_organize"));
         assert.ok(prompt.includes('action: "settle"'));
       }

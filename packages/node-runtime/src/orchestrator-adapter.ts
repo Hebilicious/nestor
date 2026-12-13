@@ -9,6 +9,12 @@ import type {
 } from "@nestor/acidcat/nestor";
 import { Context, Effect, Predicate, Result, Schema } from "effect";
 
+import {
+  acceptsWork,
+  projectInstructions,
+  agentSetupInstructions,
+} from "./project-policy.ts";
+
 export const OrchestratorAdapterErrorSchema = Schema.TaggedStruct(
   "OrchestratorAdapterError",
   {
@@ -112,6 +118,7 @@ export type PullCycleResult =
   | { readonly action: "idle" }
   | { readonly action: "blocked_external_pr"; readonly jobId: string }
   | { readonly action: "blocked_untrusted_issue"; readonly jobId: string }
+  | { readonly action: "blocked_policy"; readonly jobId: string }
   | { readonly action: "blocked_no_model"; readonly jobId: string }
   | {
       readonly action: "reconciled_existing_pr";
@@ -569,12 +576,30 @@ function dispatchAndReport(
   model: ModelCandidate
 ): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
   return Effect.gen(function* () {
+    const inventory = yield* cp.inventoryList({ enabledOnly: true });
+    const project = inventory.items.find(
+      (item) => item.enabled && item.repo === job.repo
+    );
+    if (!project || !acceptsWork(project)) {
+      yield* cp.jobsReport(
+        buildBlockedJobReportInput(
+          job,
+          "Blocked: no enabled working tier for this project."
+        )
+      );
+      return { action: "blocked_policy", jobId: job.id };
+    }
     const launchedResult = yield* adapter
       .launchWorktreeThread({
         clientRequestId: job.clientRequestId,
         job,
         model,
-        prompt: buildJobPrompt(job),
+        prompt: [
+          projectInstructions(project),
+          "Stay within the assigned job. The tier describes priorities, not permission to expand scope.",
+          ...(job.kind === "skills" ? [agentSetupInstructions(project)] : []),
+          buildJobPrompt(job),
+        ].join("\n"),
         runtimeMode: resolveJobRuntimeMode(job),
       })
       .pipe(Effect.result);

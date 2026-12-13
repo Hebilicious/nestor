@@ -99,3 +99,4 @@ export function nodeServices(): AcidCatServices {
 }
 export { readBriefing, readDecisions } from "./briefing.ts";
 export { deliverBriefing } from "./t3-mcp-client.ts";
+export { acceptsWork } from "./project-policy.ts";

@@ -12,12 +12,14 @@ import type {
   ConfigGetOutput,
   DigestGetOutput,
   InventoryListOutput,
+  DerivedTier,
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
 import { Effect, Layer, Predicate, Result, Schema } from "effect";
 import { vi } from "vite-plus/test";
 
+import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import * as briefing from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
@@ -120,7 +122,7 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
       digestGet: (): Effect.Effect<DigestGetOutput> =>
         Effect.succeed({ projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [] }),
+        Effect.succeed({ items: [activeProject] }),
       inventorySync: unusedMethod,
       jobsApprove: unusedMethod,
       jobsClaim: () =>
@@ -2467,8 +2469,15 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   let provider = "claudeAgent";
   let failure: string | null = null;
   const errors: string[] = [];
+  interface FixturePolicy {
+    effectiveTier: DerivedTier;
+  }
+  const policy: FixturePolicy = {
+    effectiveTier: "maintenance",
+  };
   const state = {
     evidence: "",
+    policy,
     missing: false,
     registered: true,
     wrongOrigin: false,
@@ -2649,6 +2658,8 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         })),
         directory,
         reposRoot: "/fixture",
+        effectiveTier: state.policy.effectiveTier,
+        blueprint: "nuxt-module",
         repo,
         threadId,
         decisions: keys.map((key) => ({ key, line: key + state.evidence })),
@@ -2707,6 +2718,32 @@ testEffect("A template change refreshes outstanding decisions once idle", () =>
     assert.equal(yield* poll("setup:skills"), "unchanged");
     assert.deepEqual(actions, ["create", "send", "send"]);
   }).pipe(Effect.scoped)
+);
+testEffect(
+  "The project policy travels with the brief and changes its scope",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, server } = yield* inboxFixture();
+      const message = () => {
+        const content = server.calls.findLast(
+          (c) => c.name === "t3_thread_send"
+        )?.args?.message;
+        assert.ok(Predicate.isString(content));
+        return content;
+      };
+      yield* poll("setup:skills", "setup:agents");
+      assert.match(message(), /maintenance.*bug fixes.*on demand/u);
+      assert.match(message(), /Hebilicious\/nuxt-module-template/u);
+      assert.match(
+        message(),
+        /AGENTS\.md[\s\S]*\.agents\/skills\/[\s\S]*SKILL\.md/u
+      );
+      state.policy.effectiveTier = "wip";
+      assert.equal(yield* poll("setup:skills", "setup:agents"), "sent");
+      assert.match(message(), /wip.*opt-in.*no automatic releases/u);
+      assert.doesNotMatch(message(), /bug fixes.*on demand/u);
+      assert.equal(yield* poll("setup:skills", "setup:agents"), "unchanged");
+    }).pipe(Effect.scoped)
 );
 testEffect("Inbox leaves discussions and approvals untouched", () =>
   Effect.gen(function* () {

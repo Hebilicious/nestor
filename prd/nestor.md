@@ -44,6 +44,12 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 | **`unmaintained`** | Policy | Monthly stats | None (stop PR churn) | No | No | No | Stats only + optional archive suggestion |
 | **`archived`** | Derived (`isArchived`) | Monthly stats | None | No | No | No | Read-only historical download tracking; zero GitHub writes |
 
+### Agent assignments
+
+The laptop passes the effective tier, blueprint and template source from inventory to inboxes and newly dispatched jobs. Archived and unmaintained projects receive no work. Tier or blueprint changes refresh outstanding briefs through the same delivery rule as template changes. The first line of the brief identifies the tier and blueprint. Job assignments stay within their original scope.
+
+An approved modernization includes adapting the template’s hidden files, writing the project’s root `AGENTS.md`, installing canonical and template-specific project skills and linking `.claude/skills`. Verify these in the proposed Git tree alongside build, CI, release setup, integration tests for supported versions and matching user docs. Reassess open reports and account for every setup gap before reporting completion. Maintenance projects receive this upgrade on demand.
+
 ### Initial Portfolio Classification
 
 | Repo | Tier | Moon / Multi-Pkg? | Registries & Latest | 30d Downloads | ★ | Open Issues | Open PRs | Renovate? | Local T3? |

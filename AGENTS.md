@@ -6,6 +6,11 @@
 - `context/` is an archive. Add files there; never rewrite them. Record decisions as dated ADRs in `context/decisions/NNNN-title.md`. Each number names one ADR in the whole repository; `moon run app:check-decisions` fails on a second one.
 - **ADR standard:** Record **why** a non-obvious decision was made and what alternatives were rejected, only for an owner's decision that is hard to reverse, surprising without context, and resolves a real trade-off. Never duplicate what the code or spec already states. Never use ADRs as commit logs, benchmark scoreboards, WIP branch status diaries, or incident post-mortems.
 
+## Project maintenance
+
+- Before changing sweeps, agent jobs or inboxes, read the maintenance tier table in `prd/nestor.md` and the live inventory for the affected projects. Use `effectiveTier` and the configured blueprint. Check what reaches the target session, which loads the target repository’s instructions.
+- When planning or verifying an approved modernization, compare the proposed Git tree with the blueprint, including hidden files. Check root `AGENTS.md`, installed project skills and the Claude skills link alongside tooling, CI, release setup, compatibility tests and user docs. Carry these deliverables into the agent’s assignment and verify any remaining gaps before calling it complete.
+
 ## Effect & AcidCat architecture
 
 - Before writing any Effect code, read `node_modules/effect/AGENTS.md` completely and follow its links when required. For anything it does not cover, read the source in `node_modules/effect/src` rather than external documentation.
