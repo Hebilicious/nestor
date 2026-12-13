@@ -1170,7 +1170,12 @@ function enqueueTemplateSyncJobs(params: {
             (row) =>
               row.repo === params.snapshot.repo &&
               row.kind === candidate.kind &&
-              ACTIVE_TEMPLATE_LEDGER_STATUSES.has(row.status)
+              (ACTIVE_TEMPLATE_LEDGER_STATUSES.has(row.status) ||
+                (row.kind === "skills" &&
+                  row.status === "needs_review" &&
+                  params.snapshot.pullRequests.some(
+                    (pr) => pr.number === row.refNumber
+                  )))
           );
         if (activeSameKind) {
           return false;

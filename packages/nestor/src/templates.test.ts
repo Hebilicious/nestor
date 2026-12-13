@@ -583,7 +583,7 @@ testEffect(
               overrides: {},
               readmeTemplate: null,
               repo,
-              tier: "maintenance",
+              tier: "active",
               updatedAt: "2026-12-09T00:00:00Z",
             })
           );
@@ -631,6 +631,12 @@ testEffect(
           }
           snapshots.set(repo, { ...snapshot, pullRequests: [pr] });
           assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 1);
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          snapshots.set(repo, {
+            ...snapshot,
+            files: { ...snapshot.files, skillNames: [...CANONICAL_SKILLS] },
+            pullRequests: [pr],
+          });
           assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
           const review = (yield* claimNextJob({ repo, orchestrator: "t3" }))
             .job;
