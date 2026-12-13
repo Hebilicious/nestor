@@ -486,8 +486,13 @@ testEffect(
             }
           });
 
+          const targeted = yield* runMaintenanceSweep({
+            repo: "Hebilicious/active-repo",
+            skillsOnly: true,
+          });
+          assert.equal(targeted.jobsEnqueued, 1);
           const firstSweep = yield* runMaintenanceSweep({});
-          assert.equal(firstSweep.jobsEnqueued, 5);
+          assert.equal(firstSweep.jobsEnqueued, 4);
 
           const jobsAfterFirst = yield* store.withSyncTx((tx) =>
             tx.listLedgerJobs()

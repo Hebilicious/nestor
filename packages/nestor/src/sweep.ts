@@ -1001,6 +1001,7 @@ interface PendingTemplateSyncJob {
 }
 
 function enqueueTemplateSyncJobs(params: {
+  readonly skillsOnly: boolean;
   readonly blueprint: BlueprintKind | null;
   readonly dryRun: boolean;
   readonly nowIso: string;
@@ -1059,7 +1060,7 @@ function enqueueTemplateSyncJobs(params: {
       });
     }
 
-    if (drift.needsReadmeSync) {
+    if (!params.skillsOnly && drift.needsReadmeSync) {
       const sortedMarkers = [...drift.missingReadmeMarkers].toSorted(
         (left, right) => left.localeCompare(right)
       );
@@ -1646,7 +1647,7 @@ export function runMaintenanceSweep(
     const remoteSnapshots = yield* github
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
-        { includeDiffs: true }
+        { includeDiffs: input.skillsOnly !== true }
       )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
@@ -1693,6 +1694,20 @@ export function runMaintenanceSweep(
           ? ("maintenance" as const)
           : deriveEffectiveTier(policy.tier, remote.isArchived);
       if (effectiveTier === "unmaintained" || effectiveTier === "archived") {
+        continue;
+      }
+
+      yield* enqueueTemplateSyncJobs({
+        blueprint: policy?.blueprint ?? null,
+        dryRun,
+        nowIso,
+        overrides: policy?.overrides ?? null,
+        skillsOnly: input.skillsOnly === true,
+        snapshot: remote,
+        stats,
+        tier: effectiveTier,
+      });
+      if (input.skillsOnly === true) {
         continue;
       }
 
@@ -1744,16 +1759,6 @@ export function runMaintenanceSweep(
           stats,
         });
       }
-
-      yield* enqueueTemplateSyncJobs({
-        blueprint: policy?.blueprint ?? null,
-        dryRun,
-        nowIso,
-        overrides: policy?.overrides ?? null,
-        snapshot: remote,
-        stats,
-        tier: effectiveTier,
-      });
 
       yield* enqueueDocsSyncJobs({
         docsRepo: policy?.docsRepo ?? null,

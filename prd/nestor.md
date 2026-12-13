@@ -46,7 +46,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 
 ### Project skill
 
-Every enabled active, WIP or maintenance repository carries the Nestor skill in `.agents/skills/nestor/SKILL.md` and a relative link from its root `AGENTS.md`. The sweep checks the file and link separately from general template compliance. Missing setup and older or unversioned skills join the existing skills job. Include the target skill revision in the job key so prior installations do not suppress upgrades. On maintenance projects this installs only Nestor and its discovery links. The installer preserves project instructions and shares local skills with Claude through `.claude/skills`. The reporting turn stays read-only.
+Every enabled active, WIP or maintenance repository carries the Nestor skill in `.agents/skills/nestor/SKILL.md` and a relative link from its root `AGENTS.md`. The optional `skillsOnly` sweep skips PR, issue, release, README and docs processing. The sweep checks the file and link separately from general template compliance. Missing setup and older or unversioned skills join the existing skills job. Include the target skill revision in the job key so prior installations do not suppress upgrades. On maintenance projects this installs only Nestor and its discovery links. The installer preserves project instructions and shares local skills with Claude through `.claude/skills`. The reporting turn stays read-only.
 
 ### Agent assignments
 
@@ -174,7 +174,7 @@ The digest accepts `includePending` to include queued, claimed and running jobs.
 
 Durable Object requests can interleave across `await` boundaries on external I/O (GitHub API, Workers AI). Therefore:
 
-1. **Atomic synchronous claims**: `nestor.jobs.claim` checks and updates `status = 'claimed'`, `claim_token`, `claimed_until = now + 45m`, and `attempts = attempts + 1` in a **single synchronous SQLite transaction** before any `await`.
+1. **Atomic synchronous claims**: `nestor.jobs.claim` checks and updates `status = 'claimed'`, `claim_token`, `claimed_until = now + 45m`, and `attempts = attempts + 1` in a **single synchronous SQLite transaction** before any `await`. An optional `jobId` selects only that queued job, respecting the repository filter and never falling back to another job.
 2. **Lease expiry & `failed` state**: On every sweep or claim call, expired claims (`status = 'claimed'` and `claimed_until < now`) automatically revert to `queued` (or `failed` once `attempts >= max_attempts`). Laptop sleep never strands a job.
 3. **Deduplication & lost-response reconciliation**:
    - Unique index on `(repo, kind, ref_number, head_sha)` prevents duplicate queue entries.

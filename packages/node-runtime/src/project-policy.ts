@@ -35,7 +35,7 @@ export function projectInstructions(project: ProjectPolicy) {
 }
 
 export const installNestorSkill =
-  "Reuse an existing Nestor skill PR if present. From the trusted Hebilicious/nestor checkout, run moon run app:install-nestor-skill -- <absolute target worktree root>. Verify .agents/skills/nestor/SKILL.md and its relative Markdown link in root AGENTS.md are tracked. Preserve project guidance and check the Claude skills link.";
+  "Reuse an existing Nestor skill PR if present. Use the trusted Hebilicious/nestor checkout containing the requested skill version. If main lacks it, locate the matching reviewed worktree with git worktree list and verify its Git origin and skill revision. From there run moon run app:install-nestor-skill -- <absolute target worktree root>. Verify .agents/skills/nestor/SKILL.md and its relative Markdown link in root AGENTS.md are tracked. Preserve project guidance and check the Claude skills link.";
 
 export function agentSetupInstructions(project: ProjectPolicy) {
   const skills = expectedSkillsForBlueprint(project.blueprint);

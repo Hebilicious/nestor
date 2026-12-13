@@ -328,6 +328,7 @@ export const ComplianceAuditOutputSchema = Schema.Struct({
 export type ComplianceAuditOutput = typeof ComplianceAuditOutputSchema.Type;
 
 export const SweepRunInputSchema = Schema.Struct({
+  skillsOnly: Schema.optionalKey(Schema.Boolean),
   dryRun: Schema.optionalKey(Schema.Boolean),
   repo: Schema.optionalKey(Schema.String),
 });
@@ -422,6 +423,7 @@ export const ClaimedJobSchema = Schema.Struct({
 export type ClaimedJob = typeof ClaimedJobSchema.Type;
 
 export const JobsClaimInputSchema = Schema.Struct({
+  jobId: Schema.optionalKey(Schema.String),
   exhaustedProviders: Schema.optionalKey(Schema.Array(Schema.String)),
   orchestrator: Schema.String,
   repo: Schema.optionalKey(Schema.String),

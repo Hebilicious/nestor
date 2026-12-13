@@ -268,8 +268,15 @@ export function claimNextJob(
       > => {
         reapExpiredLeasesSync(tx, nowMs, maxAttempts);
 
-        const nextJob = tx.findNextQueuedJob(input.repo);
-        if (nextJob === null) {
+        const nextJob =
+          input.jobId === undefined
+            ? tx.findNextQueuedJob(input.repo)
+            : tx.getLedgerJob(input.jobId);
+        if (
+          nextJob === null ||
+          nextJob.status !== "queued" ||
+          (input.repo !== undefined && nextJob.repo !== input.repo)
+        ) {
           return Result.succeed({ job: null });
         }
 

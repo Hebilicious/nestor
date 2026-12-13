@@ -4,6 +4,8 @@
 
 Run `moon run cli:build` to bundle `.artifacts/cli/main.js` and `.artifacts/cli/pull.js` (`moon run cli:daemon` runs the self-contained external polling service, and `moon run cli:pull` runs a single `--once` pull cycle).
 
+To dispatch a specific queued job without claiming earlier work, run `moon run cli:pull -- --repo owner/name --job <id>` against a Worker supporting targeted claims. A missing, mismatched or already claimed job returns idle.
+
 ## Project inboxes
 
 With the Worker credentials loaded and GitHub CLI signed in, run `moon run cli:pull -- --briefing-only --repo Hebilicious/gommage` to print the full report, including queued work and unclassified PRs.

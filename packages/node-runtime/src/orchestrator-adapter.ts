@@ -112,6 +112,7 @@ export interface PullCycleOptions {
     job: ClaimedJob
   ) => Effect.Effect<boolean, OrchestratorAdapterError>;
   readonly orchestratorName: string;
+  readonly jobId?: string;
   readonly repo?: string;
 }
 
@@ -677,26 +678,17 @@ function dispatchAndReport(
 }
 
 function buildClaimInput(options: PullCycleOptions): JobsClaimInput {
-  if (options.exhaustedProviders !== undefined && options.repo !== undefined) {
-    return {
-      exhaustedProviders: options.exhaustedProviders,
-      orchestrator: options.orchestratorName,
-      repo: options.repo,
-    };
+  let input: JobsClaimInput = { orchestrator: options.orchestratorName };
+  if (options.repo !== undefined) {
+    input = { ...input, repo: options.repo };
+  }
+  if (options.jobId !== undefined) {
+    input = { ...input, jobId: options.jobId };
   }
   if (options.exhaustedProviders !== undefined) {
-    return {
-      exhaustedProviders: options.exhaustedProviders,
-      orchestrator: options.orchestratorName,
-    };
+    input = { ...input, exhaustedProviders: options.exhaustedProviders };
   }
-  if (options.repo !== undefined) {
-    return {
-      orchestrator: options.orchestratorName,
-      repo: options.repo,
-    };
-  }
-  return { orchestrator: options.orchestratorName };
+  return input;
 }
 
 /** Execute one Claim -> Safety Guard -> Reconcile -> Dispatch -> Report cycle. */
@@ -717,6 +709,13 @@ export function runPullCycle(
       return { action: "idle" };
     }
 
+    if (options.jobId !== undefined && job.id !== options.jobId) {
+      return yield* Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: "Worker returned a different job. Refusing to dispatch it.",
+        })
+      );
+    }
     const isExternalPr = yield* checkIsExternalPrJob(
       job,
       adapter,

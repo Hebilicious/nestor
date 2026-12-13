@@ -83,9 +83,25 @@ testEffect(
           });
         });
 
+        assert.equal(
+          (yield* claimNextJob({ orchestrator: "t3", jobId: "missing" })).job,
+          null
+        );
+        assert.equal(
+          (yield* claimNextJob({
+            orchestrator: "t3",
+            jobId: "job-single",
+            repo: "Hebilicious/other",
+          })).job,
+          null
+        );
         const [first, second] = yield* Effect.all(
           [
-            claimNextJob({ orchestrator: "t3" }),
+            claimNextJob({
+              orchestrator: "t3",
+              jobId: "job-single",
+              repo: "Hebilicious/gommage",
+            }),
             claimNextJob({ orchestrator: "t3" }),
           ],
           { concurrency: "unbounded" }

@@ -1751,6 +1751,9 @@
             },
             "type": "array"
           },
+          "jobId": {
+            "type": "string"
+          },
           "orchestrator": {
             "type": "string"
           },
@@ -2998,6 +3001,9 @@
           },
           "repo": {
             "type": "string"
+          },
+          "skillsOnly": {
+            "type": "boolean"
           }
         },
         "type": "object"
