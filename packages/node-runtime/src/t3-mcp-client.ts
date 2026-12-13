@@ -1340,7 +1340,10 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
       adapterError("This repository already has another inbox.")
     );
   }
-  const keys = inbox.decisions.map((d) => d.key).toSorted();
+  const template = inboxId([decisionPrompt(inbox.repo, [])]);
+  const keys = inbox.decisions
+    .map(({ key }) => `${template}:${key}`)
+    .toSorted();
   if (!previous && inbox.threadId === undefined && keys.length === 0) {
     return "unchanged";
   }
