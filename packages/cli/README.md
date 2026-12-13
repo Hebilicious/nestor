@@ -16,6 +16,8 @@ Older inboxes opened in Nestor move to new conversations in the target projects 
 
 The printed briefing and the T3 inbox flag missing project skills, a missing or empty `AGENTS.md`, and missing Kazix release setup on GitHub’s default branch. Each missing component can open the inbox on its own. Fixing one clears that finding on the next poll. Repeated checks stay quiet. The check does not edit the project.
 
+The inbox groups related issues and PRs into decisions. Each entry identifies the author and contribution history, dates, related work, current relevance and a recommended action. The report separates PR checks from default branch CI. “No checks” means GitHub reported none on that commit. Nestor compares the reports with recent commits and the latest GitHub release. For public projects it also samples package manifests and default branch source files touched by open PRs. These excerpts can explain why an upgrade might help. They cannot prove a fix shipped or passed tests.
+
 Reply in the conversation to investigate or dismiss a decision. Once the last decision is acknowledged, closed or superseded, Nestor settles the thread on the next poll. New decisions wake it. Nestor waits while a run or approval is pending or the thread is archived or snoozed.
 
 When a provider runs out of credit or quota, Nestor retries the briefing in the same thread. It uses the configured implementation models followed by review models, skipping exhausted providers. If every provider is unavailable, the next poll tries again. The last working model stays selected for replies.
