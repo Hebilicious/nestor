@@ -46,7 +46,7 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 
 ### Project skill
 
-Every enabled active, WIP or maintenance repository carries the Nestor skill in `.agents/skills/nestor/SKILL.md` and a relative link from its root `AGENTS.md`. The sweep checks the file and link separately from general template compliance. Missing setup joins the existing skills job. On maintenance projects this installs only Nestor and its discovery links. The installer preserves project instructions and shares local skills with Claude through `.claude/skills`. The reporting turn stays read-only.
+Every enabled active, WIP or maintenance repository carries the Nestor skill in `.agents/skills/nestor/SKILL.md` and a relative link from its root `AGENTS.md`. The sweep checks the file and link separately from general template compliance. Missing setup and older or unversioned skills join the existing skills job. Include the target skill revision in the job key so prior installations do not suppress upgrades. On maintenance projects this installs only Nestor and its discovery links. The installer preserves project instructions and shares local skills with Claude through `.claude/skills`. The reporting turn stays read-only.
 
 ### Agent assignments
 

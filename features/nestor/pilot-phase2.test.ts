@@ -36,6 +36,7 @@ import {
   step,
   stringStepArgument,
 } from "../support/manifest.ts";
+import { nestorSkillText } from "../support/nestor-skill.ts";
 import { registerFeature } from "../support/vitest-adapter.ts";
 
 interface PilotPhase2World {
@@ -232,8 +233,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           world.snapshots.push({
             defaultBranch: "main",
             files: {
-              nestorSkillText:
-                "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+              nestorSkillText,
               agentsMdText:
                 "# Project\n[Nestor](.agents/skills/nestor/SKILL.md)",
               cargoTomlText: null,

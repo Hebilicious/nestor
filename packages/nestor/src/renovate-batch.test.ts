@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import { NestorUpstreamErrorSchema } from "./contracts.ts";
@@ -61,8 +62,7 @@ function makeSnapshot(
   return {
     defaultBranch: "main",
     files: {
-      nestorSkillText:
-        "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+      nestorSkillText,
       agentsMdText:
         "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
       cargoTomlText: null,

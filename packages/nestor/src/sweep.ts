@@ -92,6 +92,7 @@ import {
   AGENTS_CORE_MARKER,
   detectTemplateSyncDrift,
   needsNestorSkill,
+  NESTOR_SKILL_VERSION,
   README_SECTION_MARKERS,
 } from "./templates.ts";
 
@@ -1024,14 +1025,16 @@ function enqueueTemplateSyncJobs(params: {
     const installNestor = needsNestorSkill(params.snapshot.files);
     if (drift.needsSkillsSync || installNestor) {
       const sigParts = [
-        ...(installNestor ? ["nestor"] : []),
+        ...(installNestor ? [`nestor-v${NESTOR_SKILL_VERSION}`] : []),
         ...drift.missingSkills,
         ...(drift.missingAgentsCore ? [AGENTS_CORE_MARKER] : []),
       ].toSorted((left, right) => left.localeCompare(right));
       const fingerprint = sigParts.join(",");
       const summaryParts: string[] = [];
       if (installNestor) {
-        summaryParts.push("nestor skill and AGENTS.md link");
+        summaryParts.push(
+          `nestor skill v${NESTOR_SKILL_VERSION} and AGENTS.md link`
+        );
       }
       if (drift.missingSkills.length > 0) {
         summaryParts.push(

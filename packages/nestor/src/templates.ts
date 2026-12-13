@@ -46,12 +46,18 @@ export function expectedSkillsForBlueprint(
   return CANONICAL_SKILLS;
 }
 
+export const NESTOR_SKILL_VERSION = 2;
+
 export function needsNestorSkill(
   files: Pick<GitHubRepoFilesSummary, "nestorSkillText" | "agentsMdText">
 ) {
   const skill = files.nestorSkillText?.replaceAll("\r\n", "\n") ?? "";
+  const version =
+    /^---\nname: nestor\ndescription: [^\n]+\nmetadata:\n {2}version: "(?<revision>\d+)"\n---\n\s*\S/u.exec(
+      skill
+    )?.groups?.revision;
   return !(
-    /^---\nname: nestor\ndescription: [^\n]+\n---\n\s*\S/u.test(skill) &&
+    Number(version) >= NESTOR_SKILL_VERSION &&
     (files.agentsMdText ?? "").includes("](.agents/skills/nestor/SKILL.md)")
   );
 }

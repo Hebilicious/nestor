@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import type { BlueprintKind, DerivedTier } from "./contracts.ts";
@@ -24,6 +25,7 @@ import {
   detectTemplateSyncDrift,
   endMarkerTag,
   needsNestorSkill,
+  NESTOR_SKILL_VERSION,
   startMarkerTag,
   updateAgentsCoreSection,
   updateMarkedSection,
@@ -373,12 +375,33 @@ testEffect(
     })
 );
 
+const legacySkill =
+  "---\nname: nestor\ndescription: Maintenance\n---\nRead the inventory.";
+
 testEffect("Nestor setup requires both a usable skill and a guide link", () =>
   Effect.sync(() => {
     const agentsMdText = "Read [Nestor](.agents/skills/nestor/SKILL.md).";
-    const nestorSkillText =
-      "---\nname: nestor\ndescription: Maintenance\n---\nRead the inventory.";
+    assert.equal(
+      needsNestorSkill({ agentsMdText, nestorSkillText: legacySkill }),
+      true
+    );
     assert.equal(needsNestorSkill({ agentsMdText, nestorSkillText }), false);
+    assert.ok(nestorSkillText.includes(`  version: "${NESTOR_SKILL_VERSION}"`));
+    for (const [version, expected] of [
+      [1, true],
+      [NESTOR_SKILL_VERSION + 1, false],
+    ] as const) {
+      assert.equal(
+        needsNestorSkill({
+          agentsMdText,
+          nestorSkillText: nestorSkillText.replace(
+            `version: "${NESTOR_SKILL_VERSION}"`,
+            `version: "${version}"`
+          ),
+        }),
+        expected
+      );
+    }
     assert.equal(
       needsNestorSkill({ agentsMdText: "# Guide", nestorSkillText }),
       true
@@ -403,7 +426,13 @@ testEffect(
         ],
         [
           "Hebilicious/maint-repo",
-          makeSnapshot({ repo: "Hebilicious/maint-repo" }),
+          makeSnapshot({
+            repo: "Hebilicious/maint-repo",
+            files: {
+              agentsMdText: "[Nestor](.agents/skills/nestor/SKILL.md)",
+              nestorSkillText: legacySkill,
+            },
+          }),
         ],
         [
           "Hebilicious/unmaint-repo",
@@ -484,6 +513,11 @@ testEffect(
 
           const maintenance = jobsAfterFirst.find(
             (job) => job.repo === "Hebilicious/maint-repo"
+          );
+          assert.ok(maintenance);
+          assert.notEqual(
+            maintenance.idempotencyKey,
+            "Hebilicious/maint-repo:skills:main:nestor"
           );
           assert.match(maintenance?.summary ?? "", /nestor.*AGENTS\.md/u);
           assert.doesNotMatch(

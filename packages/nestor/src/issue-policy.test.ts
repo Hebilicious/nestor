@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer, Schema } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import {
@@ -52,8 +53,7 @@ function makeIssue(
 
 function emptyRepoFiles() {
   return {
-    nestorSkillText:
-      "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+    nestorSkillText,
     agentsMdText: "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)",
     cargoTomlText: null,
     ciWorkflowText: null,

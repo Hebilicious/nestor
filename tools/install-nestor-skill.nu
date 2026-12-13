@@ -1,3 +1,7 @@
+def skill-version [text: string] {
+  $text | parse --regex '^---\r?\nname: nestor\r?\ndescription: [^\n]+\nmetadata:\r?\n  version: "(?<version>[0-9]+)"\r?\n---' | get -o 0.version | default 0 | into int
+}
+
 def main [checkout: path] {
   let root = ($checkout | path expand)
   if (^git -C $root rev-parse --show-toplevel | str trim) != $root {
@@ -28,7 +32,7 @@ def main [checkout: path] {
     error make {msg: "The target skill is not a Nestor skill."}
   }
   mkdir ($target | path dirname) ($link | path dirname)
-  if $current != $source {
+  if ($current != $source) and ((skill-version $current) <= (skill-version $source)) {
     $source | save --force $target
   }
   if not ($before | str contains "](.agents/skills/nestor/SKILL.md)") {

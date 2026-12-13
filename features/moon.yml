@@ -37,3 +37,4 @@ tasks:
       - "/packages/*/src/**/*.ts"
       - "/packages/*/src/**/*.sql"
       - "/packages/*/package.json"
+      - "/skills/nestor/SKILL.md"
