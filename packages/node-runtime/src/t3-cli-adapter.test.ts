@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import path from "node:path";
 
 import {
   NestorControlPlane,
@@ -2458,53 +2460,338 @@ testEffect(
     })
 );
 
+const inboxFixture = Effect.fn("inboxFixture")(function* () {
+  let idleStatus = "completed";
+  let provider = "claudeAgent";
+  let failure: string | null = null;
+  const errors: string[] = [];
+  const state = {
+    missing: false,
+    registered: true,
+    wrongOrigin: false,
+    misplaced: false,
+    timedOut: false,
+    requests: 0,
+    busy: false,
+  };
+  let settled = false;
+  const actions: string[] = [];
+  const readThread = (projectId: string) => ({
+    content: [],
+    structuredContent: {
+      items: [{ runId: "briefing", type: "assistant_message", text: failure }],
+      thread: {
+        projectId: state.misplaced ? "nestor" : projectId,
+        worktreePath: null,
+        providerInstanceId: provider,
+        latestRunId: "briefing",
+        settled,
+        snoozed: false,
+        archived: false,
+        pendingRequestCount: state.requests,
+        activeRunId: state.busy ? "run" : null,
+        status: state.busy ? "running" : idleStatus,
+      },
+    },
+  });
+  const projectCall = (
+    name: string,
+    args: Schema.JsonObject | undefined
+  ): Schema.JsonObject => {
+    if (name === "t3_project_list") {
+      return {
+        content: [],
+        structuredContent: {
+          projects: state.registered
+            ? [
+                { id: "project", workspaceRoot: "/fixture/project" },
+                { id: "second", workspaceRoot: "/fixture/second" },
+              ]
+            : [],
+          nextCursor: null,
+        },
+      };
+    }
+    if (name === "t3_project_create") {
+      assert.equal(args?.workspaceRoot, "/fixture/project");
+      state.registered = true;
+      actions.push("register");
+      return {
+        content: [],
+        structuredContent: { id: "project", workspaceRoot: "/fixture/project" },
+      };
+    }
+    assert.equal(name, "t3_thread_launch");
+    assert.equal(args?.projectId, "project");
+    assert.deepEqual(args?.workspaceStrategy, { type: "root" });
+    actions.push("create");
+    return { content: [], structuredContent: { threadId: "pilot" } };
+  };
+  const server = makeFakeT3McpFetch((name, args) => {
+    if (name.startsWith("t3_project_") || name === "t3_thread_launch") {
+      return projectCall(name, args);
+    }
+    if (name === "t3_thread_wait") {
+      failure = errors.shift() ?? null;
+      idleStatus = failure === null ? "completed" : "failed";
+      return {
+        content: [],
+        structuredContent: {
+          status: idleStatus,
+          runId: "briefing",
+          timedOut: state.timedOut,
+        },
+      };
+    }
+    if (name === "t3_thread_configure") {
+      const selection = args?.modelSelection;
+      assert.ok(
+        Predicate.hasProperty(selection, "instanceId") &&
+          Predicate.isString(selection.instanceId)
+      );
+      provider = selection.instanceId;
+      actions.push(provider);
+      return { content: [] };
+    }
+    if (args?.threadId === "adopted") {
+      if (name === "t3_thread_send") {
+        actions.push("send adopted");
+      }
+    } else {
+      assert.equal(args?.threadId, "pilot");
+    }
+    if (name === "t3_thread_read") {
+      return readThread(args?.threadId === "adopted" ? "second" : "project");
+    }
+    if (name === "t3_thread_organize") {
+      settled = args?.action === "settle";
+      actions.push(settled ? "settle" : "unsettle");
+    } else {
+      assert.equal(name, "t3_thread_send");
+      actions.push("send");
+    }
+    return { content: [], structuredContent: { runId: "briefing" } };
+  });
+  const runner = CommandRunner.of({
+    run: ({ command, args }) => {
+      if (command === "gh") {
+        assert.deepEqual(args, [
+          "repo",
+          "clone",
+          "owner/project",
+          "/fixture/project",
+        ]);
+        actions.push("clone");
+        state.missing = false;
+        return Effect.succeed({ exitCode: 0, stderr: "", stdout: "" });
+      }
+      if (command === "git") {
+        const root = args[1] ?? "";
+        const slug = state.wrongOrigin
+          ? "someone/else"
+          : `owner/${path.basename(root)}`;
+        return Effect.succeed({
+          exitCode: state.missing ? 1 : 0,
+          stderr: "",
+          stdout: args.includes("rev-parse")
+            ? root
+            : `git@github.com:${slug}.git`,
+        });
+      }
+      return Effect.succeed({
+        exitCode: 0,
+        stderr: "",
+        stdout: "Issued MCP client session test local\nToken: fixture\n",
+      });
+    },
+  });
+  const directory = yield* Effect.acquireRelease(
+    Effect.promise(async () => {
+      const dir = path.join(import.meta.dirname, "../../../.tmp");
+      await mkdir(dir, { recursive: true });
+      return await mkdtemp(path.join(dir, "inbox-"));
+    }),
+    (dir) =>
+      Effect.promise(async () => {
+        await rm(dir, { recursive: true, force: true });
+      })
+  );
+  const deliver = (
+    repo: string,
+    threadId: string | undefined,
+    ...keys: string[]
+  ) =>
+    deliverBriefing(
+      runner,
+      {
+        baseDir: "/fixture",
+        t3BinPath: "t3",
+        mcpUrl: "http://localhost:9000/mcp",
+        fetch: server.fetchFn,
+      },
+      {
+        candidates: ["claudeAgent", "antigravity", "codex"].map((id) => ({
+          provider: id,
+          model: id,
+          family: id,
+          options: {},
+        })),
+        directory,
+        reposRoot: "/fixture",
+        repo,
+        threadId,
+        decisions: keys.map((key) => ({ key, line: key })),
+      }
+    );
+  const poll = (...keys: string[]) =>
+    deliver("owner/project", undefined, ...keys);
+  return { poll, actions, server, deliver, state, errors };
+});
 testEffect(
-  "A briefing sends only changes, including a return to an earlier report",
+  "Inbox settles on the last removal and wakes once for a returning decision",
   () =>
     Effect.gen(function* () {
-      const history: { itemId: string; text: string }[] = [];
-      const server = makeFakeT3McpFetch((name, args) => {
-        if (name === "t3_thread_read") {
-          return { content: [], structuredContent: { items: history } };
-        }
-        assert.equal(name, "t3_thread_send");
-        const message = args?.message;
-        assert.ok(Predicate.isString(message));
-        history.push({ itemId: String(history.length), text: message });
-        return { content: [], structuredContent: { runId: "briefing" } };
-      });
-      const runner = CommandRunner.of({
-        run: () =>
-          Effect.succeed({
-            exitCode: 0,
-            stderr: "",
-            stdout: "Issued MCP client session test local\nToken: fixture\n",
-          }),
-      });
-      for (const report of ["queued", "queued", "running", "queued"]) {
-        yield* deliverBriefing(
-          runner,
-          {
-            baseDir: "/fixture",
-            t3BinPath: "t3",
-            mcpUrl: "http://localhost:9000/mcp",
-            fetch: server.fetchFn,
-          },
-          "pilot",
-          report
-        );
-      }
-      assert.deepEqual(
-        history.map((item) => item.text.split("\n").at(-1)),
-        ["queued", "running", "queued"]
-      );
+      const { poll, actions, server } = yield* inboxFixture();
+      yield* poll();
+      assert.equal(server.calls.length, 0);
+      yield* poll("a", "b");
+      yield* poll("b", "a");
+      yield* poll("a");
+      yield* poll();
+      yield* poll();
+      yield* poll("a");
+      assert.deepEqual(actions, [
+        "create",
+        "send",
+        "settle",
+        "unsettle",
+        "send",
+      ]);
       assert.equal(
         new Set(
           server.calls
-            .filter((call) => call.name === "t3_thread_send")
-            .map((call) => call.args?.clientRequestId)
+            .filter((c) => c.name === "t3_thread_send")
+            .map((c) => c.args?.clientRequestId)
         ).size,
-        3
+        2
       );
-    })
+    }).pipe(Effect.scoped)
+);
+testEffect("Inbox leaves discussions and approvals untouched", () =>
+  Effect.gen(function* () {
+    const { poll, actions, state } = yield* inboxFixture();
+    yield* poll("a");
+    state.busy = true;
+    yield* poll();
+    assert.deepEqual(actions, ["create", "send"]);
+    state.busy = false;
+    state.requests = 1;
+    assert.equal(yield* poll(), "deferred");
+    state.requests = 0;
+    assert.equal(yield* poll(), "settled");
+  }).pipe(Effect.scoped)
+);
+testEffect("A pinned second repository reuses its own conversation", () =>
+  Effect.gen(function* () {
+    const { poll, actions, deliver } = yield* inboxFixture();
+    yield* poll("a");
+    assert.equal(yield* deliver("owner/second", "adopted", "a"), "sent");
+    assert.deepEqual(actions.slice(-2), ["send adopted", "send"]);
+    assert.equal(yield* deliver("owner/second", undefined, "a"), "unchanged");
+    assert.equal(yield* poll("a"), "unchanged");
+  }).pipe(Effect.scoped)
+);
+testEffect(
+  "Delayed and immediate credit failures switch providers in the same thread",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      errors.push("Credit balance is too low", "Individual quota reached.");
+      state.timedOut = true;
+      assert.equal(yield* poll("c"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("c"), "sent");
+      assert.deepEqual(actions.slice(-5), [
+        "send",
+        "antigravity",
+        "send",
+        "codex",
+        "send",
+      ]);
+      assert.equal(yield* poll("c"), "unchanged");
+    }).pipe(Effect.scoped)
+);
+testEffect("Exhaustion leaves a decision due on the next poll", () =>
+  Effect.gen(function* () {
+    const { poll, errors } = yield* inboxFixture();
+    errors.push("quota reached", "Credit balance is too low", "usage limit");
+    assert.ok(Result.isFailure(yield* Effect.result(poll("d"))));
+    assert.equal(yield* poll("d"), "sent");
+    assert.equal(yield* poll("d"), "unchanged");
+  }).pipe(Effect.scoped)
+);
+testEffect(
+  "Delayed non-quota failures leave the decision due without changing providers",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      errors.push("Service unavailable");
+      state.timedOut = true;
+      assert.equal(yield* poll("d"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("d"), "sent");
+      assert.deepEqual(actions, ["create", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "First decision clones and registers the target before the root thread starts",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, actions } = yield* inboxFixture();
+      state.missing = true;
+      state.registered = false;
+      yield* poll();
+      assert.deepEqual(actions, []);
+      yield* poll("a");
+      assert.deepEqual(actions, ["clone", "register", "create", "send"]);
+    }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "A conflicting origin stops delivery before T3 sees the decision",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, actions } = yield* inboxFixture();
+      state.wrongOrigin = true;
+      assert.ok(Result.isFailure(yield* Effect.result(poll("a"))));
+      assert.deepEqual(actions, []);
+    }).pipe(Effect.scoped)
+);
+
+testEffect("A pin in another project cannot receive an inbox", () =>
+  Effect.gen(function* () {
+    const { deliver, state, actions } = yield* inboxFixture();
+    state.misplaced = true;
+    assert.ok(
+      Result.isFailure(
+        yield* Effect.result(deliver("owner/project", "adopted", "a"))
+      )
+    );
+    assert.deepEqual(actions, []);
+  }).pipe(Effect.scoped)
+);
+
+testEffect("Move a legacy inbox only after the old conversation is idle", () =>
+  Effect.gen(function* () {
+    const { poll, actions, state } = yield* inboxFixture();
+    yield* poll("old");
+    state.misplaced = true;
+    state.busy = true;
+    assert.equal(yield* poll("new"), "deferred");
+    state.busy = false;
+    assert.equal(yield* poll("new"), "sent");
+    assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
+    assert.equal(yield* poll("new"), "unchanged");
+  }).pipe(Effect.scoped)
 );

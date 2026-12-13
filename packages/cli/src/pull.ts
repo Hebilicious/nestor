@@ -2,12 +2,15 @@ import { homedir } from "node:os";
 import path from "node:path";
 
 import { NodeRuntime } from "@effect/platform-node";
+import { NestorControlPlane } from "@nestor/acidcat/nestor";
 import type { NestorError } from "@nestor/acidcat/nestor";
+import { parseModelsConfig } from "@nestor/acidcat/nestor-queue";
 import {
   OrchestratorAdapterErrorSchema,
   CommandRunner,
   deliverBriefing,
   readBriefing,
+  readDecisions,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
   nestorControlPlaneMcpLayer,
@@ -24,9 +27,10 @@ import type {
   PullDaemonOptions,
   PullDaemonTelemetryEvent,
 } from "@nestor/node-runtime";
-import { Console, Effect, Layer, Predicate } from "effect";
+import { Console, Effect, Layer, Predicate, Result } from "effect";
 
 interface PullCliOptions {
+  readonly inbox: boolean;
   readonly briefingOnly: boolean;
   readonly error: string | undefined;
   readonly help: boolean;
@@ -41,7 +45,8 @@ const HELP_TEXT = `Usage: pull.js [options]
 Self-contained external Nestor pull service.
 
 Options:
-  --briefing-only           Report one --repo without claiming jobs. Set NESTOR_BRIEFING_THREAD for T3 delivery.
+  --briefing-only           Print one --repo report, or deliver decisions to NESTOR_BRIEFING_THREAD.
+  --inbox                   Route decisions to T3 for --repo or all enabled projects. Never claims work.
   --once                    Run one claim/dispatch cycle and exit (prints cycle JSON)
   --interval <duration>     Override poll interval (e.g. 500ms, 30s, 15m, 1h);
                             defaults to NESTOR_POLL_INTERVAL or nestor.config.get("schedules")
@@ -91,6 +96,7 @@ function splitFlagAndInlineValue(arg: string): ParsedFlagToken {
 function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
   const parsed = new Map<"intervalRaw" | "orchestrator" | "repo", string>();
   let help = false;
+  let inbox = false;
   let briefingOnly = false;
   let once = false;
   let error: string | undefined;
@@ -102,6 +108,11 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
     }
     if (arg === "--help" || arg === "-h") {
       help = true;
+      continue;
+    }
+    if (arg === "--inbox") {
+      inbox = true;
+      briefingOnly = true;
       continue;
     }
     if (arg === "--briefing-only") {
@@ -137,6 +148,7 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
 
   return {
     briefingOnly,
+    inbox,
     error,
     help,
     intervalRaw: parsed.get("intervalRaw"),
@@ -249,26 +261,65 @@ function createPullProgram(): Effect.Effect<
 
   if (cliOptions.briefingOnly) {
     const { repo } = cliOptions;
-    if (repo === undefined) {
+    const threadId = readOptionalEnv(process.env, "NESTOR_BRIEFING_THREAD");
+    if (repo === undefined && (!cliOptions.inbox || threadId !== undefined)) {
       return Effect.fail(
         OrchestratorAdapterErrorSchema.make({
-          message: "--briefing-only requires --repo owner/name.",
+          message:
+            "A printed report or pinned thread requires --repo owner/name.",
         })
       );
     }
-    const threadId = readOptionalEnv(process.env, "NESTOR_BRIEFING_THREAD");
     const briefingOnly = Effect.gen(function* () {
-      const report = yield* readBriefing(repo);
-      if (threadId === undefined) {
-        return yield* Console.log(report);
+      if (!cliOptions.inbox && threadId === undefined && repo !== undefined) {
+        return yield* Console.log(yield* readBriefing(repo));
       }
-      const delivery = yield* deliverBriefing(
-        yield* CommandRunner,
-        t3Config,
-        threadId,
-        report
-      );
-      return yield* Console.log(delivery);
+      const plane = yield* NestorControlPlane;
+      const repos =
+        repo === undefined
+          ? (yield* plane.inventoryList({ enabledOnly: true })).items
+              .filter((item) => item.enabled)
+              .map((item) => item.repo)
+          : [repo];
+      const runner = yield* CommandRunner;
+      const models = yield* plane.configGet({ key: "models" });
+      // BOUNDARY: Worker model configuration controls the available T3 providers.
+      const routing = yield* Effect.try({
+        try: () =>
+          parseModelsConfig(
+            models.entries.find((entry) => entry.key === "models")?.value ??
+              null
+          ),
+        catch: () =>
+          OrchestratorAdapterErrorSchema.make({
+            message: "Invalid inbox model configuration.",
+          }),
+      });
+      const deliver = (slug: string) =>
+        Effect.gen(function* () {
+          const decisions = yield* readDecisions(slug);
+          const delivery = yield* deliverBriefing(runner, t3Config, {
+            directory: path.join(
+              process.env.XDG_STATE_HOME ??
+                path.join(homedir(), ".local/state"),
+              "nestor",
+              "inboxes"
+            ),
+            reposRoot,
+            repo: slug,
+            candidates: [...routing.impl, ...routing.review],
+            decisions,
+            threadId,
+          });
+          yield* Console.log(`${slug} ${delivery}`);
+        }).pipe(Effect.result);
+      const results = yield* Effect.all(repos.map(deliver));
+      for (const result of results) {
+        if (Result.isFailure(result)) {
+          return yield* Effect.fail(result.failure);
+        }
+      }
+      return yield* Effect.void;
     }).pipe(Effect.provide(nodeCommandRunnerLayer));
     daemonOptions = { ...daemonOptions, briefingOnly };
   }

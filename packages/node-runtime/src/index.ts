@@ -97,5 +97,5 @@ export function nodeServices(): AcidCatServices {
   }
   return unconfiguredControlPlaneLayer;
 }
-export { readBriefing } from "./briefing.ts";
+export { readBriefing, readDecisions } from "./briefing.ts";
 export { deliverBriefing } from "./t3-mcp-client.ts";

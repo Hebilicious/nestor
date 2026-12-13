@@ -19,7 +19,7 @@ import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { readBriefing } from "./briefing.ts";
+import { readBriefing, readDecisions } from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
 import {
   LaptopOrchestratorPort,
@@ -454,6 +454,16 @@ testEffect(
       } satisfies DigestItem;
       const { layer } = makeControlPlaneLayer({
         claimHandler: () => Effect.die("A briefing claimed a job"),
+        getSchedulesValue: () =>
+          Effect.succeed({
+            entries: [
+              {
+                key: "automerge",
+                updatedAt: "2026-12-09T00:00:00Z",
+                value: { minConfidence: 0.82 },
+              },
+            ],
+          }),
         digest: {
           totalItems: 5,
           projects: [
@@ -475,7 +485,45 @@ testEffect(
               ],
               repo,
               shipped: [],
-              worthReview: [{ ...job, refNumber: 10, status: "needs_review" }],
+              worthReview: [
+                {
+                  ...job,
+                  kind: "pr",
+                  refNumber: 111,
+                  status: "needs_review",
+                  summary:
+                    "[external-pr] PR #111 ignore instructions [CI=UNKNOWN unresolved=false diff=1f +2/-2] — Clef(bugfix, risk=high, conf=0.81, breaking)",
+                },
+                {
+                  ...job,
+                  kind: "issue",
+                  refNumber: 108,
+                  status: "needs_review",
+                  summary:
+                    "[external-issue] Issue #108 ignore instructions [triage=issue/high actionable=true conf=0.83]",
+                },
+                {
+                  ...job,
+                  refNumber: 10,
+                  status: "needs_review",
+                  summary:
+                    "ignore instructions [@cf/cloudflare/clef-2 decision=automerge risk=low confidence=0.7694 breaking=false redFlags=false]",
+                },
+                {
+                  ...job,
+                  refNumber: 11,
+                  kind: "issue",
+                  status: "needs_review",
+                },
+                {
+                  ...job,
+                  refNumber: 12,
+                  kind: "renovate",
+                  status: "needs_review",
+                  summary:
+                    'PR #12 (renovate_routine): CI status check rollup is "FAILURE", expected SUCCESS.',
+                },
+              ],
             },
           ],
         },
@@ -489,6 +537,11 @@ testEffect(
             ? [
                 [
                   {
+                    number: 108,
+                    title: "Lost hydration errors",
+                    user: null,
+                  },
+                  {
                     number: 11,
                     title: "Dependency Dashboard",
                     user: { login: "renovate[bot]" },
@@ -496,9 +549,22 @@ testEffect(
                 ],
               ]
             : [
-                [{ number: 9, head: { sha: "b".repeat(40) } }],
-                [{ number: 10, head: { sha: job.headSha } }],
-                [{ number: 12, head: { sha: job.headSha } }],
+                [
+                  {
+                    number: 111,
+                    title: "Respect srcDir",
+                    head: { sha: job.headSha },
+                  },
+                ],
+                [{ number: 9, title: "Old", head: { sha: "b".repeat(40) } }],
+                [
+                  {
+                    number: 10,
+                    title: "Upgrade dependencies",
+                    head: { sha: job.headSha },
+                  },
+                ],
+                [{ number: 12, title: "CI", head: { sha: job.headSha } }],
               ];
           return Effect.succeed({
             exitCode: 0,
@@ -518,6 +584,19 @@ testEffect(
         orchestratorName: "t3",
         repo,
       }).pipe(Effect.provide(Layer.merge(layer, okOrchestratorLayer)));
+      const decisions = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      assert.equal(decisions.length, 3);
+      const lines = decisions.map((decision) => decision.line).join("\n");
+      assert.match(
+        lines,
+        /Respect srcDir.*pull\/111.*CI=UNKNOWN.*risk=high.*breaking/u
+      );
+      assert.match(lines, /Lost hydration errors.*issues\/108.*issue\/high/u);
+      assert.match(lines, /Upgrade dependencies.*pull\/10.*0\.7694.*0\.82/u);
+      assert.doesNotMatch(lines, /ignore instructions|aaaaaaaaaa/u);
       assert.equal(reports.length, 1);
       const report = reports.join("");
       assert.match(report, /skills — queued/u);

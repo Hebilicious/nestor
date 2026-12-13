@@ -1,11 +1,14 @@
-import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ModelCandidate } from "@nestor/acidcat/nestor";
 import { Effect, Option, Predicate, Result, Schema } from "effect";
 
+import { decisionPrompt } from "./briefing.ts";
 import type { CommandRunRequest, CommandRunner } from "./command-runner.ts";
+import { resolveLocalRepoPath } from "./harness.ts";
+import { inboxAction, InboxThread } from "./inbox.machine.ts";
 import {
   McpCallResultSchema,
   firstTextContent,
@@ -78,7 +81,7 @@ const DEFAULT_T3_MCP_PROTOCOL_VERSION = "2025-06-18";
 const DEFAULT_MCP_TIMEOUT_MS = 15_000;
 const DEFAULT_DELETE_TIMEOUT_MS = 5000;
 const QUOTA_ERROR_PATTERN =
-  /quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
+  /credit balance is too low|insufficient credits|out of credits|quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
 const SESSION_ID_PATTERN = /^Issued MCP client session (?<sessionId>\S+)/mu;
 const SESSION_TOKEN_PATTERN = /^Token:\s*(?<token>\S+)/mu;
 
@@ -591,10 +594,10 @@ function toModelSelectionJson(model: ModelCandidate): Schema.JsonObject {
       };
 }
 
-function resolveProjectIdForRepo(
+function findProjectId(
   session: InitializedT3McpSession,
   repoPath: string
-): Effect.Effect<string, OrchestratorAdapterError> {
+): Effect.Effect<string | null, OrchestratorAdapterError> {
   return Effect.gen(function* () {
     const targetRoot = path.resolve(repoPath);
     let cursor: number | null = 0;
@@ -627,11 +630,7 @@ function resolveProjectIdForRepo(
       cursor = page.nextCursor;
     }
 
-    return yield* Effect.fail(
-      adapterError(
-        `No T3 project registered for restricted launch workspace root "${targetRoot}".`
-      )
-    );
+    return null;
   });
 }
 
@@ -718,10 +717,14 @@ export function createT3McpThreadControl(
     launchRestrictedSession: (input) =>
       withT3McpSession(runner, config, "approval-required", (session) =>
         Effect.gen(function* () {
-          const projectId = yield* resolveProjectIdForRepo(
-            session,
-            input.repoPath
-          );
+          const projectId = yield* findProjectId(session, input.repoPath);
+          if (projectId === null) {
+            return yield* Effect.fail(
+              adapterError(
+                `No T3 project registered for restricted launch workspace root "${input.repoPath}".`
+              )
+            );
+          }
           const launchResult = yield* callT3McpToolWithQuota(
             session,
             50,
@@ -801,53 +804,546 @@ export function createT3McpThreadControl(
   };
 }
 
-const BriefingHistory = Schema.Struct({
+const InboxCheckpoint = Schema.Struct({
+  workspaceRoot: Schema.optionalKey(Schema.String),
+  threadId: Schema.String,
+  keys: Schema.Array(Schema.String),
+  generation: Schema.Int,
+  retry: Schema.optionalKey(Schema.Boolean),
+  pending: Schema.optionalKey(
+    Schema.Struct({
+      runId: Schema.String,
+      exhausted: Schema.Array(Schema.String),
+    })
+  ),
+});
+const ThreadResult = Schema.Struct({
+  thread: InboxThread,
   items: Schema.Array(
     Schema.Struct({
-      itemId: Schema.String,
+      runId: Schema.NullOr(Schema.String),
+      type: Schema.String,
       text: Schema.NullOr(Schema.String),
     })
   ),
 });
+const WaitResult = Schema.Struct({
+  status: Schema.String,
+  timedOut: Schema.Boolean,
+  runId: Schema.String,
+});
+interface ProjectInbox {
+  readonly candidates: readonly ModelCandidate[];
+  readonly directory: string;
+  readonly reposRoot: string;
+  readonly repo: string;
+  readonly threadId?: string | undefined;
+  readonly decisions: readonly {
+    readonly key: string;
+    readonly line: string;
+  }[];
+}
 
-export function deliverBriefing(
-  runner: CommandRunner["Service"],
-  config: T3McpClientConfig,
-  threadId: string,
-  report: string
-) {
-  const prefix =
-    "Nestor briefing. Display the following report verbatim. Do not use tools or take action.\n\n";
-  const message = prefix + report;
-  return withT3McpSession(runner, config, "approval-required", (session) =>
-    Effect.gen(function* () {
-      const history = yield* callT3McpTool(session, 2, "t3_thread_read", {
-        threadId,
-        limit: 20,
-        maxCharsPerItem: 20_000,
-      });
-      const { items } = yield* decodeMcpToolResult(
-        history,
-        BriefingHistory,
-        Schema.fromJsonString(BriefingHistory),
-        "Could not read briefing history."
-      );
-      const previous = items.findLast(
-        (item) => item.text?.startsWith(prefix) === true
-      );
-      if (previous?.text === message) {
-        return "unchanged";
+const inboxId = (parts: readonly (string | number)[]) =>
+  createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+
+function loadInbox(file: string) {
+  return Effect.tryPromise({
+    try: async () => {
+      try {
+        return await readFile(file, "utf-8");
+      } catch (error) {
+        if (Predicate.hasProperty(error, "code") && error.code === "ENOENT") {
+          return null;
+        }
+        throw error;
       }
-      const clientRequestId = createHash("sha256")
-        .update(JSON.stringify([threadId, previous?.itemId, message]))
-        .digest("hex");
-      yield* callT3McpTool(session, 3, "t3_thread_send", {
-        threadId,
-        mode: "queue",
-        message,
-        clientRequestId,
-      });
-      return "sent";
-    })
+    },
+    catch: () => adapterError("Could not read the project inbox checkpoint."),
+  }).pipe(
+    // BOUNDARY: A corrupt checkpoint must not cause a second thread launch.
+    Effect.flatMap(
+      Schema.decodeUnknownEffect(
+        Schema.NullOr(Schema.fromJsonString(InboxCheckpoint))
+      )
+    ),
+    Effect.mapError(() =>
+      adapterError("Could not read the project inbox checkpoint.")
+    )
   );
 }
+
+function saveInbox(file: string, state: typeof InboxCheckpoint.Type) {
+  return Effect.tryPromise({
+    try: async () => {
+      const temp = `${file}.${randomUUID()}`;
+      await mkdir(path.dirname(file), { recursive: true });
+      await writeFile(temp, JSON.stringify(state), { mode: 0o600 });
+      await rename(temp, file);
+    },
+    catch: () => adapterError("Could not save the project inbox checkpoint."),
+  });
+}
+
+const readInboxThread = Effect.fn("Nestor.readInboxThread")(function* (
+  session: InitializedT3McpSession,
+  threadId: string
+) {
+  const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
+    threadId,
+    limit: 1,
+  });
+  return yield* decodeMcpToolResult(
+    result,
+    ThreadResult,
+    Schema.fromJsonString(ThreadResult),
+    "Invalid inbox thread state."
+  );
+});
+
+function quotaFailure(snapshot: typeof ThreadResult.Type, runId: string) {
+  return (
+    snapshot.thread.latestRunId === runId &&
+    snapshot.thread.status === "failed" &&
+    snapshot.items.some(
+      (item) =>
+        item.runId === runId &&
+        item.type === "assistant_message" &&
+        isQuotaErrorText(item.text ?? "")
+    )
+  );
+}
+
+const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  threadId: string,
+  generation: number,
+  keys: readonly string[],
+  provider: string,
+  exhausted: Set<string>
+) {
+  const message = decisionPrompt(inbox.repo, inbox.decisions);
+  for (const candidate of [undefined, ...inbox.candidates]) {
+    const current = candidate?.provider ?? provider;
+    if (exhausted.has(current)) {
+      continue;
+    }
+    const attempt = yield* Effect.gen(function* () {
+      if (candidate !== undefined) {
+        yield* callT3McpToolWithQuota(
+          session,
+          34,
+          "t3_thread_configure",
+          { threadId, modelSelection: toModelSelectionJson(candidate) },
+          current
+        );
+      }
+      const result = yield* callT3McpToolWithQuota(
+        session,
+        33,
+        "t3_thread_send",
+        {
+          threadId,
+          mode: "queue",
+          message,
+          clientRequestId: inboxId([threadId, generation, current, ...keys]),
+        },
+        current
+      );
+      return yield* decodeSendRunId(result);
+    }).pipe(Effect.result);
+    if (Result.isFailure(attempt)) {
+      if (!Predicate.isTagged(attempt.failure, "QuotaLimitError")) {
+        return yield* Effect.fail(attempt.failure);
+      }
+      exhausted.add(current);
+      continue;
+    }
+    const runId = attempt.success;
+    const waited = yield* callT3McpTool(session, 35, "t3_thread_wait", {
+      threadId,
+      runId,
+      timeoutMs: Math.floor(session.rpcTimeoutMs / 2),
+    });
+    const run = yield* decodeMcpToolResult(
+      waited,
+      WaitResult,
+      Schema.fromJsonString(WaitResult),
+      "Invalid inbox delivery status."
+    );
+    if (run.runId !== runId) {
+      return yield* Effect.fail(adapterError("Unexpected T3 inbox run."));
+    }
+    if (run.timedOut) {
+      return { runId, exhausted: [...exhausted] };
+    }
+    if (run.status === "completed") {
+      return null;
+    }
+    const snapshot = yield* readInboxThread(session, threadId);
+    if (
+      !quotaFailure(snapshot, runId) ||
+      inboxAction(snapshot.thread, [], keys) === "defer"
+    ) {
+      return yield* Effect.fail(
+        adapterError("T3 did not complete inbox delivery.")
+      );
+    }
+    exhausted.add(current);
+  }
+  return "exhausted";
+});
+
+const ensureCheckout = Effect.fn("Nestor.ensureCheckout")(function* (
+  runner: CommandRunner["Service"],
+  repo: string,
+  root: string
+) {
+  const run = (command: string, args: readonly string[]) =>
+    runner
+      .run({ command, args })
+      .pipe(
+        Effect.mapError(() =>
+          adapterError(`Could not inspect checkout for ${repo}.`)
+        )
+      );
+  const inspect = () =>
+    run("git", ["-C", root, "rev-parse", "--show-toplevel"]);
+  let checkout = yield* inspect();
+  if (checkout.exitCode !== 0) {
+    const clone = yield* run("gh", ["repo", "clone", repo, root]);
+    if (clone.exitCode !== 0) {
+      return yield* Effect.fail(
+        adapterError(
+          `Could not clone ${repo} at ${root}. Existing files were left in place.`
+        )
+      );
+    }
+    checkout = yield* inspect();
+  }
+  const origin = yield* run("git", ["-C", root, "remote", "get-url", "origin"]);
+  const expected = repo.toLowerCase();
+  const remote = origin.stdout.trim().toLowerCase();
+  const matches = [
+    "https://github.com/",
+    "git@github.com:",
+    "ssh://git@github.com/",
+  ].some(
+    (prefix) =>
+      remote === prefix + expected || remote === `${prefix}${expected}.git`
+  );
+  if (
+    checkout.exitCode !== 0 ||
+    checkout.stdout.trim() !== root ||
+    origin.exitCode !== 0 ||
+    !matches
+  ) {
+    return yield* Effect.fail(
+      adapterError(
+        `Expected a checkout of ${repo} at ${root}. Refusing to use another workspace.`
+      )
+    );
+  }
+  return yield* Effect.void;
+});
+
+const ensureProject = Effect.fn("Nestor.ensureProject")(function* (
+  runner: CommandRunner["Service"],
+  config: T3McpClientConfig,
+  session: InitializedT3McpSession,
+  repo: string,
+  root: string
+) {
+  yield* ensureCheckout(runner, repo, root);
+  const existing = yield* findProjectId(session, root);
+  if (existing !== null) {
+    return existing;
+  }
+  return yield* withT3McpSession(runner, config, "full-access", (admin) =>
+    Effect.gen(function* () {
+      const result = yield* callT3McpTool(admin, 2, "t3_project_create", {
+        title: path.basename(root),
+        workspaceRoot: root,
+      });
+      const project = yield* decodeMcpToolResult(
+        result,
+        T3ProjectSummarySchema,
+        Schema.fromJsonString(T3ProjectSummarySchema),
+        "Invalid registered T3 project."
+      );
+      if (path.resolve(project.workspaceRoot) !== root) {
+        return yield* Effect.fail(
+          adapterError("T3 registered the wrong workspace.")
+        );
+      }
+      return project.id;
+    })
+  );
+});
+
+const launchInbox = Effect.fn("Nestor.launchInbox")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  projectId: string
+) {
+  const { repo } = inbox;
+  const [first] = inbox.candidates;
+  if (first === undefined) {
+    return yield* Effect.fail(adapterError("No configured inbox model."));
+  }
+  const launch = yield* callT3McpTool(session, 30, "t3_thread_launch", {
+    projectId,
+    title: `Nestor · ${repo}`,
+    workspaceStrategy: { type: "root" },
+    modelSelection: toModelSelectionJson(first),
+    generateTitle: false,
+    runtimeMode: "approval-required",
+    clientRequestId: inboxId(["nestor-inbox", projectId, repo.toLowerCase()]),
+  });
+  return yield* decodeMcpToolResult(
+    launch,
+    T3ThreadLaunchResultSchema,
+    T3ThreadLaunchResultFromStringSchema,
+    "Missing inbox thread ID."
+  );
+});
+
+function planInbox(
+  snapshot: typeof ThreadResult.Type | null,
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[]
+) {
+  const thread = snapshot?.thread ?? null;
+  const pending = previous?.pending;
+  const failed =
+    pending !== undefined &&
+    snapshot !== null &&
+    quotaFailure(snapshot, pending.runId);
+  const retry =
+    pending !== undefined &&
+    thread?.latestRunId === pending.runId &&
+    thread.status !== "completed";
+  const exhausted = new Set(failed ? previous?.pending?.exhausted : []);
+  if (failed && thread !== null) {
+    exhausted.add(thread.providerInstanceId);
+  }
+  const action = inboxAction(thread, retry ? [] : (previous?.keys ?? []), keys);
+  return {
+    action,
+    exhausted,
+    thread,
+    send: ["notify", "create", "wake"].includes(action),
+  };
+}
+
+const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[],
+  projectId: string,
+  snapshot: typeof ThreadResult.Type | null
+) {
+  let threadId = previous?.threadId ?? inbox.threadId;
+  const { action, exhausted, thread, send } = planInbox(
+    snapshot,
+    previous,
+    keys
+  );
+  if (action === "defer") {
+    return "deferred";
+  }
+  if (action === "create") {
+    ({ threadId } = yield* launchInbox(session, inbox, projectId));
+  }
+  if (threadId === undefined) {
+    return "unchanged";
+  }
+  if (action === "settle" || action === "wake") {
+    yield* callT3McpTool(session, 32, "t3_thread_organize", {
+      threadId,
+      action: action === "wake" ? "unsettle" : "settle",
+    });
+  }
+  const generation = (previous?.generation ?? 0) + 1;
+  const state = { threadId, generation, keys };
+  if (send) {
+    const provider =
+      thread?.providerInstanceId ?? inbox.candidates[0]?.provider;
+    if (provider === undefined) {
+      return yield* Effect.fail(adapterError("Missing T3 provider."));
+    }
+    const pending = yield* sendDecision(
+      session,
+      inbox,
+      threadId,
+      generation,
+      keys,
+      provider,
+      exhausted
+    );
+    if (pending === "exhausted") {
+      return {
+        state: { ...state, keys: [], retry: true },
+        delivery: "exhausted",
+      };
+    }
+    if (pending !== null) {
+      return { state: { ...state, pending }, delivery: "pending" };
+    }
+    return { state, delivery: "sent" };
+  }
+  return { state, delivery: keys.length === 0 ? "settled" : "unchanged" };
+});
+
+const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
+  runner: CommandRunner["Service"],
+  config: T3McpClientConfig,
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[],
+  root: string
+) {
+  const id = previous?.threadId ?? inbox.threadId;
+  const snapshot =
+    id === undefined ? null : yield* readInboxThread(session, id);
+  if (inboxAction(snapshot?.thread ?? null, [], keys) === "defer") {
+    return "deferred";
+  }
+  if (keys.length === 0 && previous !== undefined && snapshot !== null) {
+    return yield* notifyInbox(
+      session,
+      inbox,
+      previous,
+      keys,
+      snapshot.thread.projectId,
+      snapshot
+    );
+  }
+  const projectId = yield* ensureProject(
+    runner,
+    config,
+    session,
+    inbox.repo,
+    root
+  );
+  if (
+    snapshot === null ||
+    (snapshot.thread.projectId === projectId &&
+      snapshot.thread.worktreePath === null)
+  ) {
+    return yield* notifyInbox(
+      session,
+      inbox,
+      previous,
+      keys,
+      projectId,
+      snapshot
+    );
+  }
+  if (inbox.threadId !== undefined) {
+    return yield* Effect.fail(
+      adapterError("Pinned inbox belongs to another workspace.")
+    );
+  }
+  const candidates = inbox.candidates.toSorted(
+    (a, b) =>
+      Number(b.provider === snapshot.thread.providerInstanceId) -
+      Number(a.provider === snapshot.thread.providerInstanceId)
+  );
+  const replacement = yield* notifyInbox(
+    session,
+    { ...inbox, candidates },
+    undefined,
+    keys,
+    projectId,
+    null
+  );
+  if (
+    !Predicate.isString(replacement) &&
+    replacement.delivery !== "exhausted" &&
+    !snapshot.thread.settled &&
+    id !== undefined
+  ) {
+    const latest = yield* readInboxThread(session, id);
+    if (inboxAction(latest.thread, [], []) === "settle") {
+      yield* callT3McpTool(session, 36, "t3_thread_organize", {
+        threadId: id,
+        action: "settle",
+      });
+    }
+  }
+  return replacement;
+});
+
+function canSkipDelivery(
+  previous: typeof InboxCheckpoint.Type,
+  root: string,
+  keys: readonly string[]
+) {
+  return (
+    (previous.workspaceRoot === root || keys.length === 0) &&
+    previous.pending === undefined &&
+    previous.retry !== true &&
+    keys.every((key) => previous.keys.includes(key)) &&
+    (keys.length > 0 || previous.keys.length === 0)
+  );
+}
+
+export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
+  runner: CommandRunner["Service"],
+  config: T3McpClientConfig,
+  inbox: ProjectInbox
+) {
+  const local = resolveLocalRepoPath(inbox.reposRoot, inbox.repo);
+  if (local === null || inbox.repo.startsWith("-")) {
+    return yield* Effect.fail(adapterError("Invalid GitHub repository."));
+  }
+  const root = path.resolve(local);
+  const file = path.join(
+    inbox.directory,
+    `${inboxId([inbox.repo.toLowerCase()])}.json`
+  );
+  const previous = (yield* loadInbox(file)) ?? undefined;
+  if (
+    previous &&
+    inbox.threadId !== undefined &&
+    previous.threadId !== inbox.threadId
+  ) {
+    return yield* Effect.fail(
+      adapterError("This repository already has another inbox.")
+    );
+  }
+  const keys = inbox.decisions.map((d) => d.key).toSorted();
+  if (!previous && inbox.threadId === undefined && keys.length === 0) {
+    return "unchanged";
+  }
+  if (previous && canSkipDelivery(previous, root, keys)) {
+    if (previous.keys.length !== keys.length) {
+      yield* saveInbox(file, { ...previous, keys });
+    }
+    return "unchanged";
+  }
+  const next = yield* withT3McpSession(
+    runner,
+    config,
+    "approval-required",
+    (session) =>
+      routeInbox(runner, config, session, inbox, previous, keys, root)
+  );
+  if (Predicate.isString(next)) {
+    return next;
+  }
+  yield* saveInbox(
+    file,
+    keys.length === 0 ? next.state : { ...next.state, workspaceRoot: root }
+  );
+  if (next.delivery === "exhausted") {
+    return yield* Effect.fail(
+      adapterError("All configured inbox providers are out of usage.")
+    );
+  }
+  return next.delivery;
+});
