@@ -2884,3 +2884,40 @@ testEffect(
       assert.deepEqual(actions, ["create", "send", "create", "send"]);
     }).pipe(Effect.scoped)
 );
+
+testEffect(
+  "A provider credit error behind a generic T3 failure triggers failover",
+  () =>
+    Effect.gen(function* () {
+      const cp = makeControlPlaneMock(makeClaimedJob());
+      const runner = makeFakeCommandRunner((request) => {
+        const command = request.args.at(2);
+        if (command === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ threadId: "t", runId: "r" }),
+          };
+        }
+        if (command === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: "Claude gave up after repeated API errors.",
+              messages: [
+                { role: "assistant", text: "Credit balance is too low" },
+              ],
+              thread: { threadId: "t", title: "skills", status: "failed" },
+            }),
+          };
+        }
+        return { exitCode: 0, stderr: "", stdout: "[]" };
+      });
+      const cycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(makeLiveStackLayer(runner.layer, cp.layer))
+      );
+      assert.equal(cycle.action, "quota_limit");
+      assert.equal(cycle.exhaustedProvider, "claudeAgent");
+    })
+);

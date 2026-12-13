@@ -531,6 +531,26 @@ testEffect(
           );
           const secondSweep = yield* runMaintenanceSweep({});
           assert.equal(secondSweep.jobsEnqueued, 0);
+          yield* store.withSyncTx((tx) => {
+            tx.upsertLedgerObservation({
+              ...maintenance,
+              status: "failed",
+              summary: "Provider failed",
+            });
+          });
+          assert.equal((yield* runMaintenanceSweep({})).jobsEnqueued, 0);
+          assert.equal(
+            (yield* runMaintenanceSweep({
+              skillsOnly: true,
+              repo: maintenance.repo,
+            })).jobsEnqueued,
+            1
+          );
+          const retried = yield* store.withSyncTx((tx) =>
+            tx.getLedgerJob(maintenance.id)
+          );
+          assert.equal(retried?.status, "queued");
+          assert.equal(retried?.summary, maintenance.summary);
         }).pipe(Effect.provide(layer));
       } finally {
         db.close();

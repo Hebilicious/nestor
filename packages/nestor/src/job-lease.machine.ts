@@ -239,6 +239,7 @@ export const jobLeaseMachine = setupEffect({
       EXPIRE_LEASE: ExpireLeaseEventSchema,
       HYDRATE_STATUS: HydrateStatusEventSchema,
       REPORT: ReportEventSchema,
+      RETRY_SKILLS: Schema.Struct({ type: Schema.Literal("RETRY_SKILLS") }),
       START: StartEventSchema,
     },
     input: JobLeaseInputSchema,
@@ -269,7 +270,13 @@ export const jobLeaseMachine = setupEffect({
       },
     },
     done: { type: "final" },
-    failed: { type: "final" },
+    failed: {
+      on: {
+        RETRY_SKILLS: ({ context }) => ({
+          target: context.attempts < context.maxAttempts ? "queued" : "failed",
+        }),
+      },
+    },
     needs_review: {
       on: {
         APPROVE: ({ context, guards, reject }) => {
@@ -466,4 +473,20 @@ export function evaluateJobApproveTransition(
     accepted: status === "queued" && input.currentStatus === "needs_review",
     status,
   };
+}
+
+export function canRetrySkillsJob(input: EvaluateApproveInput): boolean {
+  const [initial] = initialTransition(jobLeaseMachine, {
+    ...input,
+    claimToken: null,
+    implFamily: null,
+    reviewFamily: null,
+    status: input.currentStatus,
+  });
+  const [current] = transition(jobLeaseMachine, initial, {
+    type: "HYDRATE_STATUS",
+    target: input.currentStatus,
+  });
+  const [next] = transition(jobLeaseMachine, current, { type: "RETRY_SKILLS" });
+  return input.currentStatus === "failed" && next.value === "queued";
 }

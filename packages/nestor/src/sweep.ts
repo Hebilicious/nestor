@@ -75,7 +75,13 @@ import {
   buildOwnerIssueClassifierJson,
   evaluateIssueAuthorPolicy,
 } from "./issue-policy.ts";
-import { ClaimTokenGenerator, reapExpiredLeasesSync } from "./queue.ts";
+import { canRetrySkillsJob } from "./job-lease.machine.ts";
+import {
+  ClaimTokenGenerator,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_ROUNDS,
+  reapExpiredLeasesSync,
+} from "./queue.ts";
 import {
   PackageVersionChecker,
   selectReleaseTargets,
@@ -1091,7 +1097,21 @@ function enqueueTemplateSyncJobs(params: {
     for (const candidate of candidates) {
       const generated = yield* tokenGen.nextToken();
       const enqueued = yield* store.withSyncTx((tx) => {
-        if (tx.getLedgerJobByKey(candidate.idempotencyKey) !== null) {
+        const previous = tx.getLedgerJobByKey(candidate.idempotencyKey);
+        if (
+          previous !== null &&
+          !(
+            params.skillsOnly &&
+            previous.kind === "skills" &&
+            canRetrySkillsJob({
+              attempts: previous.attempts,
+              currentStatus: previous.status,
+              maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              maxRounds: DEFAULT_MAX_ROUNDS,
+              round: previous.round,
+            })
+          )
+        ) {
           return false;
         }
         const activeSameKind = tx
@@ -1104,6 +1124,15 @@ function enqueueTemplateSyncJobs(params: {
           );
         if (activeSameKind) {
           return false;
+        }
+        if (previous !== null) {
+          tx.upsertLedgerObservation({
+            ...previous,
+            status: "queued",
+            summary: candidate.summary,
+            updatedAt: params.nowIso,
+          });
+          return true;
         }
         tx.enqueueLedgerJob({
           attempts: 0,

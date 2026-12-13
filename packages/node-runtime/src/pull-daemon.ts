@@ -221,10 +221,13 @@ function emitTelemetry(
   return handler === undefined ? Effect.void : handler(event);
 }
 
-/**
- * Self-contained single-flight pull service loop backed by `pullDaemonMachine`.
- * Sleeps between ticks using Effect's interruptible fiber clock (stops cleanly on `SIGINT`/`SIGTERM`).
- */
+function failOnCycleError(options: PullDaemonOptions) {
+  return (
+    options.jobId !== undefined ||
+    (options.failOnSingleCycleError === true && options.maxCycles === 1)
+  );
+}
+
 export function runPullDaemon(
   options: PullDaemonOptions
 ): Effect.Effect<
@@ -315,10 +318,7 @@ export function runPullDaemon(
           state,
           type: "error",
         });
-        if (
-          options.failOnSingleCycleError === true &&
-          options.maxCycles === 1
-        ) {
+        if (failOnCycleError(options)) {
           return yield* Effect.fail(outcome.failure);
         }
       }

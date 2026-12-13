@@ -560,7 +560,11 @@ function buildReportUpdatePayload(params: {
     shadowDecision:
       params.input.shadowDecision ?? params.existing.shadowDecision,
     status: params.finalStatus,
-    summary: params.input.summary ?? params.existing.summary,
+    summary:
+      params.existing.kind === "skills" &&
+      (params.finalStatus === "running" || params.finalStatus === "queued")
+        ? params.existing.summary
+        : (params.input.summary ?? params.existing.summary),
     updatedAt: params.nowIso,
   };
 }

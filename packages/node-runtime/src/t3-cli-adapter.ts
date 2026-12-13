@@ -394,10 +394,18 @@ function toShowOutcome(
 ): Effect.Effect<ThreadExecutionOutcome, QuotaLimitError> {
   const { thread } = shown;
   const errorText = shown.error ?? thread.error ?? null;
-  if (errorText !== null && isQuotaErrorText(errorText)) {
+  const lastMessage = shown.messages.at(-1);
+  const providerError =
+    mapThreadStatus(thread) === "failed" && lastMessage?.role === "assistant"
+      ? lastMessage.text
+      : null;
+  const quotaError = [errorText, providerError].find(
+    (text) => text !== null && isQuotaErrorText(text)
+  );
+  if (quotaError !== undefined && quotaError !== null) {
     return Effect.fail(
       QuotaLimitErrorSchema.make({
-        message: errorText,
+        message: quotaError,
         provider: model.provider,
       })
     );
