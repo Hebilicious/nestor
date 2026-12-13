@@ -529,6 +529,7 @@ testEffect(
         },
       });
       let changedHead = false;
+      let viewerDidAuthor = false;
       const reports: string[] = [];
       const runner = CommandRunner.of({
         run: ({ args }) => {
@@ -554,6 +555,7 @@ testEffect(
             const pr = {
               ...common,
               files: { nodes: [{ path: "src/module.ts" }] },
+              viewerDidAuthor,
               baseRefName: "main",
               baseRefOid: "d".repeat(40),
               isCrossRepository: false,
@@ -564,7 +566,8 @@ testEffect(
               latestReviews: {
                 nodes: [
                   {
-                    author: { login: "owner" },
+                    author: { login: "owner", __typename: "User" },
+                    viewerDidAuthor: false,
                     state: "APPROVED",
                     submittedAt: common.updatedAt,
                     commit: { oid: job.headSha },
@@ -804,6 +807,18 @@ testEffect(
       assert.match(lines, /Upgrade dependencies.*tool\/setup@v2/u);
       assert.doesNotMatch(lines, /Respect srcDir.*tool\/setup/u);
       assert.match(prompt, /Fix types .*118.*lookup\(rootDir\)/u);
+      viewerDidAuthor = true;
+      const own = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      const ownLines = own.map((decision) => decision.line).join("\n");
+      assert.match(ownLines, /Respect srcDir.*"ownPR":true/u);
+      assert.match(ownLines, /contextOnly.*Old.*"ownPR":true/u);
+      assert.doesNotMatch(
+        ownLines,
+        /reimplement independently|Co-authored-by|External contribution requires review/u
+      );
       changedHead = true;
       const stale = yield* readDecisions(repo).pipe(
         Effect.provideService(CommandRunner, runner),
@@ -828,7 +843,8 @@ const configuredRepo = {
     nodes: [
       {
         number: 9,
-        author: { login: "owner" },
+        author: { login: "owner", __typename: "User" },
+        viewerDidAuthor: false,
         authorAssociation: "OWNER",
         createdAt: "2025-01-01",
         updatedAt: "2025-02-01",

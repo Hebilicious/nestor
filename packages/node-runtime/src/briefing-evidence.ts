@@ -21,7 +21,7 @@ const query = `query BriefingEvidence($owner:String!,$name:String!,$ids:[ID!]!){
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
      files(first:20){nodes{path}}
-     baseRefName baseRefOid isCrossRepository headRefOid isDraft mergeable reviewDecision
+     baseRefName baseRefOid viewerDidAuthor isCrossRepository headRefOid isDraft mergeable reviewDecision
      latestReviews(last:5){nodes{author{login} state submittedAt commit{oid}}}
      closingIssuesReferences(first:10){nodes{number title state url}}
      commits(last:1){nodes{commit{oid statusCheckRollup{...Checks}}}}
@@ -110,6 +110,7 @@ const PullRequest = Schema.Struct({
   }),
   baseRefName: Schema.String,
   baseRefOid: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
+  viewerDidAuthor: Schema.Boolean,
   isCrossRepository: Schema.Boolean,
   headRefOid: Schema.String,
   isDraft: Schema.Boolean,
@@ -194,10 +195,22 @@ function checkSummary(
   };
 }
 
+export function authorship(
+  pr: Pick<typeof PullRequest.Type, "viewerDidAuthor" | "authorAssociation"> & {
+    readonly author: { readonly __typename: string } | null;
+  }
+) {
+  return {
+    ownPR: pr.viewerDidAuthor || pr.authorAssociation === "OWNER",
+    bot: pr.author?.__typename === "Bot",
+  };
+}
+
 function pullFacts(pr: typeof PullRequest.Type) {
   return {
     changedPaths: pr.files.nodes.map(({ path }) => path),
     base: pr.baseRefName,
+    ...authorship(pr),
     crossRepository: pr.isCrossRepository,
     draft: pr.isDraft,
     mergeable: pr.mergeable,
