@@ -13,6 +13,7 @@ import {
   acceptsWork,
   projectInstructions,
   agentSetupInstructions,
+  installNestorSkill,
 } from "./project-policy.ts";
 
 export const OrchestratorAdapterErrorSchema = Schema.TaggedStruct(
@@ -268,7 +269,7 @@ function buildKindSpecificInstructions(
 ): readonly string[] {
   if (kind === "skills") {
     return [
-      "- Propagate canonical `.agents/skills` files cleanly for this repository (keeping `.claude/skills` symlinked to `../.agents/skills` where appropriate) and update ONLY the `<!-- nestor:agents-core:start -->...<!-- nestor:agents-core:end -->` section of `AGENTS.md` without modifying prose outside those markers.",
+      installNestorSkill,
       "- Never add third-party PR review bot configuration files.",
     ];
   }
@@ -597,7 +598,13 @@ function dispatchAndReport(
         prompt: [
           projectInstructions(project),
           "Stay within the assigned job. The tier describes priorities, not permission to expand scope.",
-          ...(job.kind === "skills" ? [agentSetupInstructions(project)] : []),
+          ...(job.kind === "skills" && project.effectiveTier !== "maintenance"
+            ? [
+                "Only when the job also lists general template drift, apply the following setup instructions to the requested gaps:",
+                agentSetupInstructions(project),
+                "Keep project-specific prose intact. Limit other AGENTS.md updates to <!-- nestor:agents-core:start -->...<!-- nestor:agents-core:end -->.",
+              ]
+            : []),
           buildJobPrompt(job),
         ].join("\n"),
         runtimeMode: resolveJobRuntimeMode(job),

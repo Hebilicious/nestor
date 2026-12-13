@@ -91,6 +91,7 @@ import { NestorStore } from "./store.ts";
 import {
   AGENTS_CORE_MARKER,
   detectTemplateSyncDrift,
+  needsNestorSkill,
   README_SECTION_MARKERS,
 } from "./templates.ts";
 
@@ -1020,13 +1021,18 @@ function enqueueTemplateSyncJobs(params: {
     });
 
     const candidates: PendingTemplateSyncJob[] = [];
-    if (drift.needsSkillsSync) {
+    const installNestor = needsNestorSkill(params.snapshot.files);
+    if (drift.needsSkillsSync || installNestor) {
       const sigParts = [
+        ...(installNestor ? ["nestor"] : []),
         ...drift.missingSkills,
         ...(drift.missingAgentsCore ? [AGENTS_CORE_MARKER] : []),
       ].toSorted((left, right) => left.localeCompare(right));
-      const fingerprint = sigParts.length === 0 ? "skills" : sigParts.join(",");
+      const fingerprint = sigParts.join(",");
       const summaryParts: string[] = [];
+      if (installNestor) {
+        summaryParts.push("nestor skill and AGENTS.md link");
+      }
       if (drift.missingSkills.length > 0) {
         summaryParts.push(
           `canonical skills (${drift.missingSkills.join(", ")})`
@@ -1038,6 +1044,7 @@ function enqueueTemplateSyncJobs(params: {
       candidates.push({
         classifierJson: {
           templateSync: {
+            installNestor,
             missingAgentsCore: drift.missingAgentsCore,
             missingSkills: [...drift.missingSkills],
           },

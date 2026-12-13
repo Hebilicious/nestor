@@ -340,6 +340,7 @@ testEffect(
                         oxlintConfig: { text: "export default {};" },
                         renovateHiddenJson: null,
                         renovateJson: { text: '{"extends":[]}' },
+                        nestorSkill: { text: "project instructions" },
                         skillsDir: { entries: [{ name: "release" }] },
                         stargazerCount: 19,
                       },
@@ -369,6 +370,7 @@ testEffect(
                           text: '{"extends":["github>Hebilicious/renovate-config"]}',
                         },
                         renovateJson: { text: '{"extends":[]}' },
+                        nestorSkill: null,
                         skillsDir: null,
                         stargazerCount: 105,
                       },
@@ -445,6 +447,7 @@ testEffect(
           false
         );
         assert.equal(activeRepo.files.hasSkillsDir, true);
+        assert.equal(activeRepo.files.nestorSkillText, "project instructions");
         assert.deepEqual(activeRepo.files.skillNames, ["release"]);
         assert.deepEqual(activeRepo.pullRequests[0]?.checkContexts, [
           {

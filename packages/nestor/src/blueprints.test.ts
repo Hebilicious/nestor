@@ -27,6 +27,7 @@ function makeFilesSummary(
   overrides: Partial<GitHubRepoFilesSummary> = {}
 ): GitHubRepoFilesSummary {
   return {
+    nestorSkillText: null,
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
     ciWorkflowText:

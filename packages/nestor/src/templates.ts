@@ -46,6 +46,16 @@ export function expectedSkillsForBlueprint(
   return CANONICAL_SKILLS;
 }
 
+export function needsNestorSkill(
+  files: Pick<GitHubRepoFilesSummary, "nestorSkillText" | "agentsMdText">
+) {
+  const skill = files.nestorSkillText?.replaceAll("\r\n", "\n") ?? "";
+  return !(
+    /^---\nname: nestor\ndescription: [^\n]+\n---\n\s*\S/u.test(skill) &&
+    (files.agentsMdText ?? "").includes("](.agents/skills/nestor/SKILL.md)")
+  );
+}
+
 export function startMarkerTag(sectionId: string): string {
   return `<!-- nestor:${sectionId}:start -->`;
 }

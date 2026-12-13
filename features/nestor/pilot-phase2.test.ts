@@ -232,10 +232,13 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           world.snapshots.push({
             defaultBranch: "main",
             files: {
-              agentsMdText: null,
+              nestorSkillText:
+                "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+              agentsMdText:
+                "# Project\n[Nestor](.agents/skills/nestor/SKILL.md)",
               cargoTomlText: null,
               ciWorkflowText: null,
-              hasSkillsDir: false,
+              hasSkillsDir: true,
               jsrJsonText: null,
               kazixConfigText: null,
               kazixPklText: null,
@@ -251,7 +254,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
               readmeText: "# vue-query-nuxt",
               releaseWorkflowText: null,
               renovateConfigText: null,
-              skillNames: [],
+              skillNames: ["nestor"],
             },
             isArchived: false,
             issues: [

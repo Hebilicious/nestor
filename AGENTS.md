@@ -8,6 +8,7 @@
 
 ## Project maintenance
 
+- For the policy distributed to managed repositories, read the [Nestor project skill](skills/nestor/SKILL.md). Keep the installer, sweep checks and project assignments consistent with it.
 - Before changing sweeps, agent jobs or inboxes, read the maintenance tier table in `prd/nestor.md` and the live inventory for the affected projects. Use `effectiveTier` and the configured blueprint. Check what reaches the target session, which loads the target repository’s instructions.
 - When planning or verifying an approved modernization, compare the proposed Git tree with the blueprint, including hidden files. Check root `AGENTS.md`, installed project skills and the Claude skills link alongside tooling, CI, release setup, compatibility tests and user docs. Carry these deliverables into the agent’s assignment and verify any remaining gaps before calling it complete.
 

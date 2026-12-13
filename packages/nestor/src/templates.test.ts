@@ -23,6 +23,7 @@ import {
   RUST_CANONICAL_SKILLS,
   detectTemplateSyncDrift,
   endMarkerTag,
+  needsNestorSkill,
   startMarkerTag,
   updateAgentsCoreSection,
   updateMarkedSection,
@@ -75,6 +76,7 @@ function makeSnapshot(overrides: {
   return {
     defaultBranch: "main",
     files: {
+      nestorSkillText: null,
       agentsMdText: "# Custom Agents Header\n\nCustom instructions.\n",
       cargoTomlText: null,
       ciWorkflowText:
@@ -371,8 +373,22 @@ testEffect(
     })
 );
 
+testEffect("Nestor setup requires both a usable skill and a guide link", () =>
+  Effect.sync(() => {
+    const agentsMdText = "Read [Nestor](.agents/skills/nestor/SKILL.md).";
+    const nestorSkillText =
+      "---\nname: nestor\ndescription: Maintenance\n---\nRead the inventory.";
+    assert.equal(needsNestorSkill({ agentsMdText, nestorSkillText }), false);
+    assert.equal(
+      needsNestorSkill({ agentsMdText: "# Guide", nestorSkillText }),
+      true
+    );
+    assert.equal(needsNestorSkill({ agentsMdText, nestorSkillText: "" }), true);
+  })
+);
+
 testEffect(
-  "sweep enqueues deduplicated skills and readme sync jobs only for drifted active/wip repos",
+  "sweep installs Nestor on maintenance repos without full template or README sync",
   () =>
     Effect.gen(function* () {
       const db = new DatabaseSync(":memory:");
@@ -442,7 +458,7 @@ testEffect(
           });
 
           const firstSweep = yield* runMaintenanceSweep({});
-          assert.equal(firstSweep.jobsEnqueued, 4);
+          assert.equal(firstSweep.jobsEnqueued, 5);
 
           const jobsAfterFirst = yield* store.withSyncTx((tx) =>
             tx.listLedgerJobs()
@@ -458,6 +474,7 @@ testEffect(
 
           assert.deepEqual(skillsRepos, [
             "Hebilicious/active-repo",
+            "Hebilicious/maint-repo",
             "Hebilicious/wip-repo",
           ]);
           assert.deepEqual(readmeRepos, [
@@ -465,6 +482,14 @@ testEffect(
             "Hebilicious/wip-repo",
           ]);
 
+          const maintenance = jobsAfterFirst.find(
+            (job) => job.repo === "Hebilicious/maint-repo"
+          );
+          assert.match(maintenance?.summary ?? "", /nestor.*AGENTS\.md/u);
+          assert.doesNotMatch(
+            maintenance?.summary ?? "",
+            /typescript-best-practices|testing/u
+          );
           const secondSweep = yield* runMaintenanceSweep({});
           assert.equal(secondSweep.jobsEnqueued, 0);
         }).pipe(Effect.provide(layer));

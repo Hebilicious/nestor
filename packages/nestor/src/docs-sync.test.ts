@@ -43,7 +43,9 @@ function makeDocsTestSnapshot(
   return {
     defaultBranch: "main",
     files: {
-      agentsMdText: `# AGENTS\n\n${startMarkerTag(AGENTS_CORE_MARKER)}\ncore\n${endMarkerTag(AGENTS_CORE_MARKER)}\n`,
+      nestorSkillText:
+        "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+      agentsMdText: `# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n${startMarkerTag(AGENTS_CORE_MARKER)}\ncore\n${endMarkerTag(AGENTS_CORE_MARKER)}\n`,
       cargoTomlText: null,
       ciWorkflowText:
         "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
@@ -69,7 +71,7 @@ function makeDocsTestSnapshot(
       ),
       releaseWorkflowText: "uses: Hebilicious/kazix@v1",
       renovateConfigText: '{"extends": ["github>Hebilicious/renovate-config"]}',
-      skillNames: [...CANONICAL_SKILLS],
+      skillNames: ["nestor", ...CANONICAL_SKILLS],
     },
     isArchived: overrides.isArchived ?? false,
     issues: [],

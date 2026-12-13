@@ -44,6 +44,10 @@ Audited across GitHub (`Hebilicious`: **98** public non-fork repos — 94 non-ar
 | **`unmaintained`** | Policy | Monthly stats | None (stop PR churn) | No | No | No | Stats only + optional archive suggestion |
 | **`archived`** | Derived (`isArchived`) | Monthly stats | None | No | No | No | Read-only historical download tracking; zero GitHub writes |
 
+### Project skill
+
+Every enabled active, WIP or maintenance repository carries the Nestor skill in `.agents/skills/nestor/SKILL.md` and a relative link from its root `AGENTS.md`. The sweep checks the file and link separately from general template compliance. Missing setup joins the existing skills job. On maintenance projects this installs only Nestor and its discovery links. The installer preserves project instructions and shares local skills with Claude through `.claude/skills`. The reporting turn stays read-only.
+
 ### Agent assignments
 
 The laptop passes the effective tier, blueprint and template source from inventory to inboxes and newly dispatched jobs. Archived and unmaintained projects receive no work. Tier or blueprint changes refresh outstanding briefs through the same delivery rule as template changes. The first line of the brief identifies the tier and blueprint. Job assignments stay within their original scope.

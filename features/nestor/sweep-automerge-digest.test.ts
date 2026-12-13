@@ -73,8 +73,10 @@ function toChecksState(raw: string): GitHubChecksState {
 
 function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
+    nestorSkillText:
+      "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
     agentsMdText:
-      "# AGENTS\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
+      "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
     cargoTomlText: null,
     ciWorkflowText: null,
     hasSkillsDir: true,
@@ -96,7 +98,13 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
       ? "uses: actions/create-github-app-token"
       : null,
     renovateConfigText: hasRenovate ? '{"extends": []}' : null,
-    skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
+    skillNames: [
+      "nestor",
+      "implement",
+      "pr",
+      "testing",
+      "typescript-best-practices",
+    ],
   };
 }
 

@@ -52,7 +52,9 @@ function makeIssue(
 
 function emptyRepoFiles() {
   return {
-    agentsMdText: "# AGENTS",
+    nestorSkillText:
+      "---\nname: nestor\ndescription: Project maintenance\n---\nRead the inventory.",
+    agentsMdText: "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)",
     cargoTomlText: null,
     ciWorkflowText: null,
     hasSkillsDir: true,
@@ -71,7 +73,7 @@ function emptyRepoFiles() {
     readmeText: "# vue-query-nuxt",
     releaseWorkflowText: "uses: actions/create-github-app-token",
     renovateConfigText: "{}",
-    skillNames: [],
+    skillNames: ["nestor"],
   };
 }
 

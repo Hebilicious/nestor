@@ -925,6 +925,8 @@ testEffect(
         );
         if (templateKind === "skills") {
           assert.equal(templatePrompt.includes(".agents/skills"), true);
+          assert.match(templatePrompt, /moon run app:install-nestor-skill/u);
+          assert.match(templatePrompt, /\.agents\/skills\/nestor\/SKILL\.md/u);
           assert.equal(
             templatePrompt.includes("<!-- nestor:agents-core:start -->"),
             true

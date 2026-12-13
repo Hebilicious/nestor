@@ -18,3 +18,9 @@ Tasks are tracked locally in [Quadratique](http://quadratique.localhost) under p
 ## License
 
 [MIT](LICENSE)
+
+## Project maintenance skill
+
+From this checkout, run `moon run app:install-nestor-skill -- /absolute/path/to/project-worktree` to install the [project skill](skills/nestor/SKILL.md), link it from the root agent guide and expose it to Claude. Review the resulting Git diff in the target checkout. Repeating the command on an aligned checkout leaves it unchanged.
+
+Nestor sweeps queue this setup for enabled active, WIP and maintenance repositories. Maintenance repositories keep their existing stack unless the owner requests modernization.
