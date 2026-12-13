@@ -555,6 +555,8 @@ testEffect(
               ...common,
               files: { nodes: [{ path: "src/module.ts" }] },
               baseRefName: "main",
+              baseRefOid: "d".repeat(40),
+              isCrossRepository: false,
               headRefOid: job.headSha,
               isDraft: false,
               mergeable: "MERGEABLE",
@@ -647,6 +649,25 @@ testEffect(
                 data: {
                   repository: { f0: null, f1: { text: "lookup(rootDir)" } },
                 },
+              }),
+            });
+          }
+          if (
+            args.some((arg) =>
+              arg.endsWith(`/compare/${"d".repeat(40)}...${job.headSha}`)
+            )
+          ) {
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                files: [
+                  {
+                    filename: ".github/workflows/release.yml",
+                    patch: "+ uses: tool/setup@v2",
+                  },
+                  { filename: "pnpm-lock.yaml", patch: "lock noise" },
+                ],
               }),
             });
           }
@@ -768,7 +789,12 @@ testEffect(
         lines,
         /Respect srcDir.*reimplement.*Co-authored-by: dev <123\+dev@users.noreply.github.com>/u
       );
-      assert.doesNotMatch(lines, /Upgrade dependencies.*Co-authored-by/u);
+      assert.doesNotMatch(
+        lines,
+        /Upgrade dependencies.*Co-authored-by|lock noise/u
+      );
+      assert.match(lines, /Upgrade dependencies.*tool\/setup@v2/u);
+      assert.doesNotMatch(lines, /Respect srcDir.*tool\/setup/u);
       assert.match(prompt, /Fix types .*118.*lookup\(rootDir\)/u);
       changedHead = true;
       const stale = yield* readDecisions(repo).pipe(

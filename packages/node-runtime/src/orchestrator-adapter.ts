@@ -139,7 +139,9 @@ export type PullCycleResult =
       readonly threadRef: string;
     };
 
-function isExternalMarkerPresent(job: ClaimedJob): boolean {
+export function isExternalMarkerPresent(
+  job: Pick<ClaimedJob, "summary">
+): boolean {
   const summary = job.summary ?? "";
   return summary.includes("[external-pr]") || summary.includes("cross-repo");
 }
