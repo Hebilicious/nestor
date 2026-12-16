@@ -2485,7 +2485,6 @@ testEffect(
 
 const inboxFixture = Effect.fn("inboxFixture")(function* () {
   let idleStatus = "completed";
-  let provider = "claudeAgent";
   let failure: string | null = null;
   const errors: string[] = [];
   interface FixturePolicy {
@@ -2495,6 +2494,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     effectiveTier: "maintenance",
   };
   const state = {
+    provider: "claudeAgent",
     evidence: "",
     policy,
     missing: false,
@@ -2531,7 +2531,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         runtimeMode: state.legacy ? "approval-required" : "full-access",
         projectId: state.misplaced ? "nestor" : projectId,
         worktreePath: null,
-        providerInstanceId: provider,
+        providerInstanceId: state.provider,
         latestRunId: "briefing",
         settled,
         snoozed: false,
@@ -2605,8 +2605,8 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         Predicate.hasProperty(selection, "instanceId") &&
           Predicate.isString(selection.instanceId)
       );
-      provider = selection.instanceId;
-      actions.push(provider);
+      state.provider = selection.instanceId;
+      actions.push(state.provider);
       return { content: [] };
     }
     if (args?.threadId === "adopted") {
@@ -2930,6 +2930,7 @@ testEffect(
       const { poll, actions, server, state } = yield* inboxFixture();
       state.sendError = true;
       assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
+      state.provider = "antigravity";
       assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
       assert.equal(yield* poll("h"), "unchanged");
       assert.deepEqual(actions, ["create", "send", "send"]);

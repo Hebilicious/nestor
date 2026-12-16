@@ -816,6 +816,7 @@ const InboxCheckpoint = Schema.Struct({
   retry: Schema.optionalKey(Schema.Boolean),
   failedAttempts: Schema.optionalKey(Schema.Int),
   failedKeys: Schema.optionalKey(Schema.Array(Schema.String)),
+  retryRequestId: Schema.optionalKey(Schema.String),
   pending: Schema.optionalKey(
     Schema.Struct({
       runId: Schema.String,
@@ -987,9 +988,11 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   keys: readonly string[],
   provider: string,
   exhausted: Set<string>,
-  preferOtherProviders: boolean
+  preferOtherProviders: boolean,
+  initialRequestId: string | undefined
 ) {
   const message = decisionPrompt(inbox, inbox.decisions);
+  let pendingRequestId = initialRequestId;
   for (const candidate of orderedDecisionCandidates(
     inbox.candidates,
     provider,
@@ -999,6 +1002,9 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
     if (exhausted.has(current)) {
       continue;
     }
+    const clientRequestId =
+      pendingRequestId ?? inboxId([threadId, generation, current, ...keys]);
+    pendingRequestId = undefined;
     const attempt = yield* Effect.gen(function* () {
       if (candidate !== undefined) {
         yield* callT3McpToolWithQuota(
@@ -1017,7 +1023,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
           threadId,
           mode: "queue",
           message,
-          clientRequestId: inboxId([threadId, generation, current, ...keys]),
+          clientRequestId,
         },
         current
       );
@@ -1025,7 +1031,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
     }).pipe(Effect.result);
     if (Result.isFailure(attempt)) {
       if (!Predicate.isTagged(attempt.failure, "QuotaLimitError")) {
-        return { failedError: attempt.failure };
+        return { failedError: attempt.failure, clientRequestId };
       }
       exhausted.add(current);
       continue;
@@ -1230,12 +1236,17 @@ function planInbox(
     exhausted.add(thread.providerInstanceId);
   }
   const action = inboxAction(thread, retry ? [] : (previous?.keys ?? []), keys);
+  const retryRequestId =
+    previous?.failedKeys !== undefined && sameKeys(previous.failedKeys, keys)
+      ? previous.retryRequestId
+      : undefined;
   return {
     action,
     attempts,
     exhausted,
     preferOtherProviders: latestQuotaFailed && !pendingQuotaFailed,
     retryCapped,
+    retryRequestId,
     thread,
     send: ["notify", "create", "wake"].includes(action),
   };
@@ -1250,7 +1261,10 @@ function finalizeSendResult(
   pending:
     | "exhausted"
     | "failed"
-    | { readonly failedError: OrchestratorAdapterError }
+    | {
+        readonly failedError: OrchestratorAdapterError;
+        readonly clientRequestId: string;
+      }
     | { readonly runId: string; readonly exhausted: string[] }
     | null,
   attempts: number
@@ -1267,7 +1281,11 @@ function finalizeSendResult(
     return {
       state:
         checkpoint.retry === true
-          ? { ...checkpoint, generation: Math.max(0, state.generation - 1) }
+          ? {
+              ...checkpoint,
+              generation: Math.max(0, state.generation - 1),
+              retryRequestId: pending.clientRequestId,
+            }
           : checkpoint,
       delivery: "failed" as const,
       error: pending.failedError,
@@ -1332,7 +1350,8 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
       keys,
       provider,
       plan.exhausted,
-      plan.preferOtherProviders
+      plan.preferOtherProviders,
+      plan.retryRequestId
     );
     return finalizeSendResult(state, pending, plan.attempts);
   }
