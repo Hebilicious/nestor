@@ -345,7 +345,7 @@ testEffect(
             refNumber: 1,
             repo: "Hebilicious/gommage",
             reviewFamily: "openai",
-            reviewModel: "gpt-6.2-sol",
+            reviewModel: "gpt-6.3-astra",
             round: 1,
             shadowDecision: null,
             status: "automerged",

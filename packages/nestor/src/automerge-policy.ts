@@ -1,5 +1,9 @@
 import type { JobKind } from "./contracts.ts";
-import { hasPassingVaporPressBuildCheck, isDocsOnlyPr } from "./docs-sync.ts";
+import {
+  hasPassingVaporPressBuildCheck,
+  isDocsOnlyPr,
+  isVaporPressSitePath,
+} from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 
 export type PullRequestClass =
@@ -55,6 +59,7 @@ export type DeterministicPrPolicyOutcome =
 
 export interface PolicyEvaluationOptions {
   readonly crossModelReviewApproved: boolean;
+  readonly requiresVaporPressBuildCheck?: boolean;
 }
 
 const KNOWN_INTERNAL_ACCOUNTS = new Set([
@@ -341,6 +346,19 @@ function evaluateRenovatePrPolicy(
   };
 }
 
+function shouldRequireVaporPressBuildCheck(
+  pr: GitHubPullRequestSummary,
+  options: PolicyEvaluationOptions
+): boolean {
+  if (options.requiresVaporPressBuildCheck === true) {
+    return true;
+  }
+  if (pr.files.some(isVaporPressSitePath)) {
+    return true;
+  }
+  return pr.labels.some((label) => label.toLowerCase() === "vaporpress");
+}
+
 function isDocumentationPr(pr: GitHubPullRequestSummary): boolean {
   if (isDocsOnlyPr(pr.files)) {
     return true;
@@ -393,7 +411,11 @@ export function evaluatePullRequestPolicy(
 
   const isDocsPr = isDocumentationPr(pr);
   const kind: "docs" | "pr" = isDocsPr ? "docs" : "pr";
-  if (isDocsPr && !hasPassingVaporPressBuildCheck(pr)) {
+  if (
+    isDocsPr &&
+    shouldRequireVaporPressBuildCheck(pr, options) &&
+    !hasPassingVaporPressBuildCheck(pr)
+  ) {
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,

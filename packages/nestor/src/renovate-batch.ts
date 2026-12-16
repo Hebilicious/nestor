@@ -26,6 +26,11 @@ const ACTIVE_LEDGER_STATUSES = new Set<AgentLedgerRecord["status"]>([
   "running",
 ]);
 
+const IN_FLIGHT_LEDGER_STATUSES = new Set<AgentLedgerRecord["status"]>([
+  "claimed",
+  "running",
+]);
+
 const PENDING_CHECKS_STATES = new Set(["PENDING", "EXPECTED"]);
 
 const RenovateBatchEnvelopeSchema = Schema.Struct({
@@ -149,6 +154,9 @@ export function parseRenovateBatchMetadata(
   return Option.isSome(decoded) ? decoded.value.renovateBatch : null;
 }
 
+export const SUPERSEDED_RENOVATE_BATCH_PREFIX =
+  "Superseded stale Renovate batch";
+
 /**
  * Enforce at most one active (`queued`, `claimed`, or `running`) dedicated
  * Renovate batch session per repository.
@@ -164,5 +172,35 @@ export function hasActiveRenovateBatchJob(
       row.kind === "renovate" &&
       row.idempotencyKey.startsWith(prefix) &&
       ACTIVE_LEDGER_STATUSES.has(row.status)
+  );
+}
+
+/** Return true when a Renovate batch session is already claimed or running for the repository. */
+export function hasInFlightRenovateBatchJob(
+  ledgerRows: readonly AgentLedgerRecord[],
+  repo: string
+): boolean {
+  const prefix = buildBatchKeyPrefix(repo);
+  return ledgerRows.some(
+    (row) =>
+      row.repo === repo &&
+      row.kind === "renovate" &&
+      row.idempotencyKey.startsWith(prefix) &&
+      IN_FLIGHT_LEDGER_STATUSES.has(row.status)
+  );
+}
+
+/** Return all unclaimed queued Renovate batch jobs for the repository. */
+export function findQueuedRenovateBatchJobs(
+  ledgerRows: readonly AgentLedgerRecord[],
+  repo: string
+): readonly AgentLedgerRecord[] {
+  const prefix = buildBatchKeyPrefix(repo);
+  return ledgerRows.filter(
+    (row) =>
+      row.repo === repo &&
+      row.kind === "renovate" &&
+      row.idempotencyKey.startsWith(prefix) &&
+      row.status === "queued"
   );
 }

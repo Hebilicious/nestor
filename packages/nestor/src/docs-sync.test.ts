@@ -14,6 +14,7 @@ import {
   hasPassingVaporPressBuildCheck,
   isDocsFilePath,
   isDocsOnlyPr,
+  isVaporPressSitePath,
 } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary, GitHubRepoSnapshot } from "./github.ts";
 import { GitHubClient } from "./github.ts";
@@ -131,12 +132,81 @@ testEffect(
       assert.equal(isDocsFilePath("docs/guide.md"), true);
       assert.equal(isDocsFilePath("apps/docs/pages/index.mdx"), true);
       assert.equal(isDocsFilePath("vaporpress.config.ts"), true);
+      assert.equal(isDocsFilePath("README.md"), true);
+      assert.equal(isDocsFilePath(".agents/skills/nestor/SKILL.md"), false);
+      assert.equal(isDocsFilePath("AGENTS.md"), false);
+      assert.equal(isDocsFilePath(".claude/skills"), false);
       assert.equal(isDocsFilePath("src/runtime.ts"), false);
+      assert.equal(isVaporPressSitePath("docs/guide.md"), true);
+      assert.equal(isVaporPressSitePath("vaporpress.config.ts"), true);
+      assert.equal(isVaporPressSitePath("README.md"), false);
       assert.equal(
         isDocsOnlyPr(["docs/guide.md", "README.md", "vaporpress.config.ts"]),
         true
       );
       assert.equal(isDocsOnlyPr(["docs/guide.md", "src/index.ts"]), false);
+      assert.equal(
+        isDocsOnlyPr([".agents/skills/nestor/SKILL.md", "AGENTS.md"]),
+        false
+      );
+
+      const agentSkillPr = makeDocsPr({
+        checkContexts: [
+          { conclusion: "SUCCESS", name: "verify", state: "COMPLETED" },
+        ],
+        diff: {
+          additions: 10,
+          deletions: 0,
+          files: [".agents/skills/nestor/SKILL.md", "AGENTS.md"],
+          head: "docshead123",
+          patch: "+skill",
+        },
+        files: [".agents/skills/nestor/SKILL.md", "AGENTS.md"],
+        labels: [],
+        title:
+          "docs: install the Nestor maintenance skill and link it from the agent guide",
+      });
+      const agentSkillOutcome = evaluatePullRequestPolicy(agentSkillPr, {
+        crossModelReviewApproved: true,
+        requiresVaporPressBuildCheck: false,
+      });
+      assert.equal(agentSkillOutcome.kind, "pr");
+      assert.equal(agentSkillOutcome.outcome, "classify");
+
+      const nonVaporPressReadmePr = makeDocsPr({
+        checkContexts: [
+          { conclusion: "SUCCESS", name: "verify", state: "COMPLETED" },
+        ],
+        diff: {
+          additions: 2,
+          deletions: 1,
+          files: ["README.md"],
+          head: "docshead123",
+          patch: "+readme",
+        },
+        files: ["README.md"],
+        labels: [],
+        title: "docs: clarify install instructions",
+      });
+      const nonVaporPressReadmeOutcome = evaluatePullRequestPolicy(
+        nonVaporPressReadmePr,
+        {
+          crossModelReviewApproved: true,
+          requiresVaporPressBuildCheck: false,
+        }
+      );
+      assert.equal(nonVaporPressReadmeOutcome.kind, "docs");
+      assert.equal(nonVaporPressReadmeOutcome.outcome, "classify");
+
+      const docsRepoReadmeBlocked = evaluatePullRequestPolicy(
+        nonVaporPressReadmePr,
+        {
+          crossModelReviewApproved: true,
+          requiresVaporPressBuildCheck: true,
+        }
+      );
+      assert.equal(docsRepoReadmeBlocked.kind, "docs");
+      assert.equal(docsRepoReadmeBlocked.outcome, "needs_review");
 
       const withoutCheck = makeDocsPr({ checkContexts: [] });
       assert.equal(hasPassingVaporPressBuildCheck(withoutCheck), false);

@@ -394,3 +394,108 @@ testEffect(
       }
     })
 );
+
+testEffect(
+  "sweep supersedes stale queued Renovate batches when open blocked PRs change or clear",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      const repo = "Hebilicious/vue-query-nuxt";
+      const snapshotRef = {
+        current: makeSnapshot(repo, [
+          makeRenovatePr({
+            checksState: "FAILURE",
+            headRefName: "renovate/old-60",
+            headRefOid: "sha-60",
+            number: 60,
+            title: "chore(deps): update dependency foo to v2",
+          }),
+          makeRenovatePr({
+            checksState: "FAILURE",
+            headRefName: "renovate/major-61",
+            headRefOid: "sha-61",
+            number: 61,
+            title: "chore(deps): update dependency bar to v3",
+          }),
+        ]),
+      };
+
+      const layer = makeSweepLayer(db, snapshotRef);
+      try {
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          yield* store.withSyncTx((tx) => {
+            tx.upsertRepoPolicy({
+              blueprint: "nuxt-module",
+              docsRepo: null,
+              enabled: true,
+              overrides: {},
+              readmeTemplate: null,
+              repo,
+              tier: "maintenance",
+              updatedAt: "2026-12-09T00:00:00Z",
+            });
+          });
+
+          const first = yield* runMaintenanceSweep({});
+          assert.equal(first.jobsEnqueued, 1);
+          const digestFirst = yield* getProjectDigest({
+            includePending: true,
+            includeSeen: true,
+            repo,
+          });
+          assert.deepEqual(digestFirst.projects[0]?.pending?.[0]?.batchRefs, [
+            { headRefOid: "sha-60", number: 60 },
+            { headRefOid: "sha-61", number: 61 },
+          ]);
+
+          // PR #60 closes and PR #137 opens while the batch is still queued (unclaimed).
+          snapshotRef.current = makeSnapshot(repo, [
+            makeRenovatePr({
+              checksState: "FAILURE",
+              headRefName: "renovate/major-61",
+              headRefOid: "sha-61",
+              number: 61,
+              title: "chore(deps): update dependency bar to v3",
+            }),
+            makeRenovatePr({
+              checksState: "FAILURE",
+              headRefName: "renovate/major-137",
+              headRefOid: "sha-137",
+              number: 137,
+              title: "chore(deps): update devdependency @nuxt/devtools to v4",
+            }),
+          ]);
+
+          const second = yield* runMaintenanceSweep({});
+          assert.equal(second.jobsEnqueued, 1);
+
+          const digestUpdated = yield* getProjectDigest({
+            includePending: true,
+            includeSeen: true,
+            repo,
+          });
+          assert.equal(digestUpdated.projects[0]?.pending?.length, 1);
+          assert.deepEqual(digestUpdated.projects[0]?.pending?.[0]?.batchRefs, [
+            { headRefOid: "sha-61", number: 61 },
+            { headRefOid: "sha-137", number: 137 },
+          ]);
+          assert.equal(digestUpdated.projects[0]?.shipped.length, 0);
+
+          // All blocked Renovate PRs clear while the refreshed batch is still queued.
+          snapshotRef.current = makeSnapshot(repo, []);
+          const third = yield* runMaintenanceSweep({});
+          assert.equal(third.jobsEnqueued, 0);
+
+          const digestCleared = yield* getProjectDigest({
+            includePending: true,
+            includeSeen: true,
+            repo,
+          });
+          assert.equal(digestCleared.projects.length, 0);
+        }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
+    })
+);

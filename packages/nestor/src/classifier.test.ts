@@ -441,7 +441,7 @@ testEffect(
             refNumber: 2,
             repo: "Hebilicious/gommage",
             reviewFamily: "openai",
-            reviewModel: "gpt-6.2-sol",
+            reviewModel: "gpt-6.3-astra",
             round: 2,
             shadowDecision: null,
             status: "running",

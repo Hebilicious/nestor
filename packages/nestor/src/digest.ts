@@ -10,7 +10,10 @@ import type {
   NestorStorageError,
   ProjectDigestGroup,
 } from "./contracts.ts";
-import { parseRenovateBatchMetadata } from "./renovate-batch.ts";
+import {
+  SUPERSEDED_RENOVATE_BATCH_PREFIX,
+  parseRenovateBatchMetadata,
+} from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
 
 type DigestBucket = "pending" | "shipped" | "worthReview" | "blocked";
@@ -72,6 +75,15 @@ function isInternalDocsCheckObservation(row: AgentLedgerRecord): boolean {
   );
 }
 
+function isSupersededRenovateBatch(row: AgentLedgerRecord): boolean {
+  return (
+    row.kind === "renovate" &&
+    row.status === "done" &&
+    row.idempotencyKey.startsWith(`${row.repo}:renovate-batch:`) &&
+    (row.summary ?? "").startsWith(SUPERSEDED_RENOVATE_BATCH_PREFIX)
+  );
+}
+
 export function getProjectDigest(
   input: DigestGetInput
 ): Effect.Effect<DigestGetOutput, NestorStorageError, NestorStore> {
@@ -97,7 +109,10 @@ export function getProjectDigest(
       if (input.repo !== undefined && row.repo !== input.repo) {
         continue;
       }
-      if (isInternalDocsCheckObservation(row)) {
+      if (
+        isInternalDocsCheckObservation(row) ||
+        isSupersededRenovateBatch(row)
+      ) {
         continue;
       }
       const bucket = classifyDigestBucket(row.status);

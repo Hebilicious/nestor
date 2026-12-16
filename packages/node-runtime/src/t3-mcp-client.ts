@@ -82,7 +82,7 @@ const DEFAULT_T3_MCP_PROTOCOL_VERSION = "2025-06-18";
 const DEFAULT_MCP_TIMEOUT_MS = 15_000;
 const DEFAULT_DELETE_TIMEOUT_MS = 5000;
 const QUOTA_ERROR_PATTERN =
-  /credit balance is too low|insufficient credits|out of credits|quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)\s*429/iu;
+  /credit balance is too low|insufficient credits|out of credits|quota|rate[ -]?limit|usage[ -]?limit|(?:out of|over|at|insufficient)\s+capacity|too many requests|(?:http|status)[:\s]+429/iu;
 const SESSION_ID_PATTERN = /^Issued MCP client session (?<sessionId>\S+)/mu;
 const SESSION_TOKEN_PATTERN = /^Token:\s*(?<token>\S+)/mu;
 
@@ -806,6 +806,7 @@ export function createT3McpThreadControl(
 }
 
 const inboxMode = "full-access";
+const MAX_INBOX_FAILED_ATTEMPTS = 2;
 const InboxCheckpoint = Schema.Struct({
   runtimeMode: Schema.optionalKey(Schema.Literal(inboxMode)),
   workspaceRoot: Schema.optionalKey(Schema.String),
@@ -813,6 +814,9 @@ const InboxCheckpoint = Schema.Struct({
   keys: Schema.Array(Schema.String),
   generation: Schema.Int,
   retry: Schema.optionalKey(Schema.Boolean),
+  failedAttempts: Schema.optionalKey(Schema.Int),
+  failedKeys: Schema.optionalKey(Schema.Array(Schema.String)),
+  retryRequestId: Schema.optionalKey(Schema.String),
   pending: Schema.optionalKey(
     Schema.Struct({
       runId: Schema.String,
@@ -826,6 +830,7 @@ const ThreadResult = Schema.Struct({
     Schema.Struct({
       runId: Schema.NullOr(Schema.String),
       type: Schema.String,
+      title: Schema.optionalKey(Schema.NullOr(Schema.String)),
       text: Schema.NullOr(Schema.String),
     })
   ),
@@ -893,7 +898,8 @@ const readInboxThread = Effect.fn("Nestor.readInboxThread")(function* (
 ) {
   const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
     threadId,
-    limit: 1,
+    view: "activity",
+    limit: 10,
   });
   return yield* decodeMcpToolResult(
     result,
@@ -910,10 +916,68 @@ function quotaFailure(snapshot: typeof ThreadResult.Type, runId: string) {
     snapshot.items.some(
       (item) =>
         item.runId === runId &&
-        item.type === "assistant_message" &&
-        isQuotaErrorText(item.text ?? "")
+        (item.type === "assistant_message" || item.type === "error") &&
+        (isQuotaErrorText(item.text ?? "") ||
+          isQuotaErrorText(item.title ?? ""))
     )
   );
+}
+
+function sameKeys(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((key, index) => key === b[index]);
+}
+
+function priorFailureCount(
+  previous: typeof InboxCheckpoint.Type | undefined,
+  keys: readonly string[]
+): number {
+  if (
+    previous?.failedKeys === undefined ||
+    !sameKeys(previous.failedKeys, keys)
+  ) {
+    return 0;
+  }
+  return previous.failedAttempts ?? 0;
+}
+
+function failedDeliveryState(
+  state: {
+    readonly threadId: string;
+    readonly generation: number;
+    readonly keys: readonly string[];
+  },
+  attempts: number
+): typeof InboxCheckpoint.Type {
+  const nextAttempts = attempts + 1;
+  if (nextAttempts < MAX_INBOX_FAILED_ATTEMPTS) {
+    return {
+      ...state,
+      keys: [],
+      retry: true,
+      failedAttempts: nextAttempts,
+      failedKeys: state.keys,
+    };
+  }
+  return {
+    ...state,
+    failedAttempts: nextAttempts,
+    failedKeys: state.keys,
+  };
+}
+
+function orderedDecisionCandidates(
+  candidates: readonly ModelCandidate[],
+  provider: string,
+  preferOtherProviders: boolean
+): readonly (ModelCandidate | undefined)[] {
+  if (!preferOtherProviders) {
+    return [undefined, ...candidates];
+  }
+  return [
+    ...candidates.filter((candidate) => candidate.provider !== provider),
+    ...candidates.filter((candidate) => candidate.provider === provider),
+    undefined,
+  ];
 }
 
 const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
@@ -923,14 +987,24 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   generation: number,
   keys: readonly string[],
   provider: string,
-  exhausted: Set<string>
+  exhausted: Set<string>,
+  preferOtherProviders: boolean,
+  initialRequestId: string | undefined
 ) {
   const message = decisionPrompt(inbox, inbox.decisions);
-  for (const candidate of [undefined, ...inbox.candidates]) {
+  let pendingRequestId = initialRequestId;
+  for (const candidate of orderedDecisionCandidates(
+    inbox.candidates,
+    provider,
+    preferOtherProviders
+  )) {
     const current = candidate?.provider ?? provider;
     if (exhausted.has(current)) {
       continue;
     }
+    const clientRequestId =
+      pendingRequestId ?? inboxId([threadId, generation, current, ...keys]);
+    pendingRequestId = undefined;
     const attempt = yield* Effect.gen(function* () {
       if (candidate !== undefined) {
         yield* callT3McpToolWithQuota(
@@ -949,7 +1023,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
           threadId,
           mode: "queue",
           message,
-          clientRequestId: inboxId([threadId, generation, current, ...keys]),
+          clientRequestId,
         },
         current
       );
@@ -957,7 +1031,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
     }).pipe(Effect.result);
     if (Result.isFailure(attempt)) {
       if (!Predicate.isTagged(attempt.failure, "QuotaLimitError")) {
-        return yield* Effect.fail(attempt.failure);
+        return { failedError: attempt.failure, clientRequestId };
       }
       exhausted.add(current);
       continue;
@@ -984,13 +1058,13 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
       return null;
     }
     const snapshot = yield* readInboxThread(session, threadId);
-    if (
-      !quotaFailure(snapshot, runId) ||
-      inboxAction(snapshot.thread, [], keys) === "defer"
-    ) {
+    if (inboxAction(snapshot.thread, [], keys) === "defer") {
       return yield* Effect.fail(
         adapterError("T3 did not complete inbox delivery.")
       );
+    }
+    if (!quotaFailure(snapshot, runId)) {
+      return "failed";
     }
     exhausted.add(current);
   }
@@ -1112,32 +1186,123 @@ const launchInbox = Effect.fn("Nestor.launchInbox")(function* (
   );
 });
 
+function inspectPendingRun(
+  snapshot: typeof ThreadResult.Type | null,
+  previous: typeof InboxCheckpoint.Type | undefined
+) {
+  const thread = snapshot?.thread ?? null;
+  const pending = previous?.pending;
+  const pendingIncomplete =
+    pending !== undefined &&
+    thread?.latestRunId === pending.runId &&
+    thread.status !== "completed";
+  const pendingQuotaFailed =
+    pending !== undefined &&
+    snapshot !== null &&
+    quotaFailure(snapshot, pending.runId);
+  const latestQuotaFailed =
+    snapshot !== null &&
+    thread !== null &&
+    thread.latestRunId !== null &&
+    quotaFailure(snapshot, thread.latestRunId);
+  return {
+    latestQuotaFailed,
+    pendingIncomplete,
+    pendingQuotaFailed,
+    thread,
+  };
+}
+
 function planInbox(
   snapshot: typeof ThreadResult.Type | null,
   previous: typeof InboxCheckpoint.Type | undefined,
   keys: readonly string[]
 ) {
-  const thread = snapshot?.thread ?? null;
-  const pending = previous?.pending;
-  const failed =
-    pending !== undefined &&
-    snapshot !== null &&
-    quotaFailure(snapshot, pending.runId);
-  const retry =
-    pending !== undefined &&
-    thread?.latestRunId === pending.runId &&
-    thread.status !== "completed";
-  const exhausted = new Set(failed ? previous?.pending?.exhausted : []);
-  if (failed && thread !== null) {
+  const { latestQuotaFailed, pendingIncomplete, pendingQuotaFailed, thread } =
+    inspectPendingRun(snapshot, previous);
+  const baseFailures = priorFailureCount(previous, keys);
+  const pendingSameKeys =
+    previous !== undefined && sameKeys(previous.keys, keys);
+  const nonQuotaPendingFailure =
+    pendingIncomplete && !pendingQuotaFailed && pendingSameKeys;
+  const attempts = nonQuotaPendingFailure ? baseFailures + 1 : baseFailures;
+  const retryCapped =
+    nonQuotaPendingFailure && attempts >= MAX_INBOX_FAILED_ATTEMPTS;
+  const retry = pendingIncomplete && !retryCapped;
+  const exhausted = new Set(
+    pendingQuotaFailed ? previous?.pending?.exhausted : []
+  );
+  if (pendingQuotaFailed && thread !== null) {
     exhausted.add(thread.providerInstanceId);
   }
   const action = inboxAction(thread, retry ? [] : (previous?.keys ?? []), keys);
+  const retryRequestId =
+    previous?.failedKeys !== undefined && sameKeys(previous.failedKeys, keys)
+      ? previous.retryRequestId
+      : undefined;
   return {
     action,
+    attempts,
     exhausted,
+    preferOtherProviders: latestQuotaFailed && !pendingQuotaFailed,
+    retryCapped,
+    retryRequestId,
     thread,
     send: ["notify", "create", "wake"].includes(action),
   };
+}
+
+function finalizeSendResult(
+  state: {
+    readonly threadId: string;
+    readonly generation: number;
+    readonly keys: readonly string[];
+  },
+  pending:
+    | "exhausted"
+    | "failed"
+    | {
+        readonly failedError: OrchestratorAdapterError;
+        readonly clientRequestId: string;
+      }
+    | { readonly runId: string; readonly exhausted: string[] }
+    | null,
+  attempts: number
+) {
+  if (pending === "exhausted" || pending === "failed") {
+    return {
+      state: failedDeliveryState(state, attempts),
+      delivery: pending,
+      error: undefined,
+    };
+  }
+  if (pending !== null && "failedError" in pending) {
+    const checkpoint = failedDeliveryState(state, attempts);
+    return {
+      state:
+        checkpoint.retry === true
+          ? { ...checkpoint, retryRequestId: pending.clientRequestId }
+          : checkpoint,
+      delivery: "failed" as const,
+      error: pending.failedError,
+    };
+  }
+  if (pending !== null) {
+    return {
+      state:
+        attempts > 0
+          ? {
+              ...state,
+              pending,
+              failedAttempts: attempts,
+              failedKeys: state.keys,
+            }
+          : { ...state, pending },
+      delivery: "pending" as const,
+      error: undefined,
+    };
+  }
+  return { state, delivery: "sent" as const, error: undefined };
 }
 
 const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
@@ -1149,31 +1314,27 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
   snapshot: typeof ThreadResult.Type | null
 ) {
   let threadId = previous?.threadId ?? inbox.threadId;
-  const { action, exhausted, thread, send } = planInbox(
-    snapshot,
-    previous,
-    keys
-  );
-  if (action === "defer") {
+  const plan = planInbox(snapshot, previous, keys);
+  if (plan.action === "defer") {
     return "deferred";
   }
-  if (action === "create") {
+  if (plan.action === "create") {
     ({ threadId } = yield* launchInbox(session, inbox, projectId));
   }
   if (threadId === undefined) {
     return "unchanged";
   }
-  if (action === "settle" || action === "wake") {
+  if (plan.action === "settle" || plan.action === "wake") {
     yield* callT3McpTool(session, 32, "t3_thread_organize", {
       threadId,
-      action: action === "wake" ? "unsettle" : "settle",
+      action: plan.action === "wake" ? "unsettle" : "settle",
     });
   }
   const generation = (previous?.generation ?? 0) + 1;
   const state = { threadId, generation, keys };
-  if (send) {
+  if (plan.send) {
     const provider =
-      thread?.providerInstanceId ?? inbox.candidates[0]?.provider;
+      plan.thread?.providerInstanceId ?? inbox.candidates[0]?.provider;
     if (provider === undefined) {
       return yield* Effect.fail(adapterError("Missing T3 provider."));
     }
@@ -1184,20 +1345,18 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
       generation,
       keys,
       provider,
-      exhausted
+      plan.exhausted,
+      plan.preferOtherProviders,
+      plan.retryRequestId
     );
-    if (pending === "exhausted") {
-      return {
-        state: { ...state, keys: [], retry: true },
-        delivery: "exhausted",
-      };
-    }
-    if (pending !== null) {
-      return { state: { ...state, pending }, delivery: "pending" };
-    }
-    return { state, delivery: "sent" };
+    return finalizeSendResult(state, pending, plan.attempts);
   }
-  return { state, delivery: keys.length === 0 ? "settled" : "unchanged" };
+  return {
+    state: plan.retryCapped
+      ? { ...state, failedAttempts: plan.attempts, failedKeys: keys }
+      : state,
+    delivery: keys.length === 0 ? "settled" : "unchanged",
+  };
 });
 
 const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
@@ -1287,6 +1446,7 @@ const replaceInbox = Effect.fn("Nestor.replaceInbox")(function* (
   if (
     !Predicate.isString(replacement) &&
     replacement.delivery !== "exhausted" &&
+    replacement.delivery !== "failed" &&
     !previousThread.settled &&
     id !== undefined
   ) {
@@ -1368,6 +1528,13 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
   if (next.delivery === "exhausted") {
     return yield* Effect.fail(
       adapterError("All configured inbox providers are out of usage.")
+    );
+  }
+  if (next.delivery === "failed") {
+    return yield* Effect.fail(
+      "error" in next && next.error !== undefined
+        ? next.error
+        : adapterError("T3 did not complete inbox delivery.")
     );
   }
   return next.delivery;

@@ -51,6 +51,7 @@ import type {
   PolicySetOutput,
   RenovateBatchItem,
   RepoInventoryEntry,
+  RepoPolicyRecord,
   RepoSnapshotRecord,
   SweepRunInput,
   SweepRunOutput,
@@ -88,13 +89,16 @@ import {
   selectReleaseTargets,
 } from "./release-verify.ts";
 import {
+  SUPERSEDED_RENOVATE_BATCH_PREFIX,
   buildRenovateBatchSpec,
   encodeRenovateBatchMetadata,
-  hasActiveRenovateBatchJob,
+  findQueuedRenovateBatchJobs,
+  hasInFlightRenovateBatchJob,
   isBlockedRenovatePr,
   toRenovateBatchItem,
 } from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
+import type { SyncStoreTx } from "./store.ts";
 import {
   AGENTS_CORE_MARKER,
   detectTemplateSyncDrift,
@@ -751,6 +755,7 @@ function handleSinglePullRequest(params: {
   readonly nowIso: string;
   readonly pr: GitHubPullRequestSummary;
   readonly repo: string;
+  readonly requiresVaporPressBuildCheck: boolean;
   readonly stats: SweepStats;
   readonly summarizeExternalPrs: boolean;
 }): Effect.Effect<
@@ -771,6 +776,7 @@ function handleSinglePullRequest(params: {
     );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
       crossModelReviewApproved,
+      requiresVaporPressBuildCheck: params.requiresVaporPressBuildCheck,
     });
 
     if (isBlockedRenovatePr(pr, policyOutcome)) {
@@ -1384,6 +1390,23 @@ function enqueueDocsSyncJobs(params: {
   });
 }
 
+function retireStaleQueuedRenovateBatchesSync(params: {
+  readonly nowIso: string;
+  readonly queuedBatches: readonly AgentLedgerRecord[];
+  readonly reason: string;
+  readonly tx: SyncStoreTx;
+}): void {
+  for (const stale of params.queuedBatches) {
+    params.tx.upsertLedgerObservation({
+      ...stale,
+      digestSeenAt: params.nowIso,
+      status: "done",
+      summary: params.reason,
+      updatedAt: params.nowIso,
+    });
+  }
+}
+
 function enqueueRenovateBatchJob(params: {
   readonly dryRun: boolean;
   readonly items: readonly RenovateBatchItem[];
@@ -1392,19 +1415,47 @@ function enqueueRenovateBatchJob(params: {
   readonly stats: SweepStats;
 }): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
   return Effect.gen(function* () {
-    if (params.dryRun || params.items.length === 0) {
+    if (params.dryRun) {
       return;
     }
     const store = yield* NestorStore;
     const tokenGen = yield* ClaimTokenGenerator;
-    const spec = buildRenovateBatchSpec(params.repo, params.items);
-    const generated = yield* tokenGen.nextToken();
+    const spec =
+      params.items.length > 0
+        ? buildRenovateBatchSpec(params.repo, params.items)
+        : null;
+    const generated = spec === null ? null : yield* tokenGen.nextToken();
 
     const enqueued = yield* store.withSyncTx((tx) => {
-      if (tx.getLedgerJobByKey(spec.idempotencyKey) !== null) {
+      const ledgerRows = tx.listLedgerJobs();
+      if (hasInFlightRenovateBatchJob(ledgerRows, params.repo)) {
         return false;
       }
-      if (hasActiveRenovateBatchJob(tx.listLedgerJobs(), params.repo)) {
+      const queuedBatches = findQueuedRenovateBatchJobs(
+        ledgerRows,
+        params.repo
+      );
+      if (spec === null || generated === null) {
+        retireStaleQueuedRenovateBatchesSync({
+          nowIso: params.nowIso,
+          queuedBatches,
+          reason: `${SUPERSEDED_RENOVATE_BATCH_PREFIX}: no blocked Renovate PRs remain`,
+          tx,
+        });
+        return false;
+      }
+      if (
+        queuedBatches.some((row) => row.idempotencyKey === spec.idempotencyKey)
+      ) {
+        return false;
+      }
+      retireStaleQueuedRenovateBatchesSync({
+        nowIso: params.nowIso,
+        queuedBatches,
+        reason: `${SUPERSEDED_RENOVATE_BATCH_PREFIX} by ${spec.summary}`,
+        tx,
+      });
+      if (tx.getLedgerJobByKey(spec.idempotencyKey) !== null) {
         return false;
       }
       tx.enqueueLedgerJob({
@@ -1676,6 +1727,12 @@ function enqueueTriagedIssues(params: {
  * 5) Execute guarded native `enablePullRequestAutoMerge` only when `mode === "live"` and `!dryRun`
  * 6) Verify published npm package versions for Changesets releases and enqueue open issues
  */
+function requiresVaporPressDocsCheck(
+  policy: RepoPolicyRecord | undefined
+): boolean {
+  return policy !== undefined && policy.docsRepo !== null;
+}
+
 export function runMaintenanceSweep(
   input: SweepRunInput
 ): Effect.Effect<
@@ -1800,6 +1857,7 @@ export function runMaintenanceSweep(
       }
 
       const allowReleaseAutomerge = effectiveTier !== "wip";
+      const requiresVaporPressBuildCheck = requiresVaporPressDocsCheck(policy);
       const summarizeExternalPrs =
         policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
       const blockedRenovateItems: RenovateBatchItem[] = [];
@@ -1812,6 +1870,7 @@ export function runMaintenanceSweep(
           nowIso,
           pr,
           repo: remote.repo,
+          requiresVaporPressBuildCheck,
           stats,
           summarizeExternalPrs,
         });
