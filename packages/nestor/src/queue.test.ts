@@ -83,9 +83,25 @@ testEffect(
           });
         });
 
+        assert.equal(
+          (yield* claimNextJob({ orchestrator: "t3", jobId: "missing" })).job,
+          null
+        );
+        assert.equal(
+          (yield* claimNextJob({
+            orchestrator: "t3",
+            jobId: "job-single",
+            repo: "Hebilicious/other",
+          })).job,
+          null
+        );
         const [first, second] = yield* Effect.all(
           [
-            claimNextJob({ orchestrator: "t3" }),
+            claimNextJob({
+              orchestrator: "t3",
+              jobId: "job-single",
+              repo: "Hebilicious/gommage",
+            }),
             claimNextJob({ orchestrator: "t3" }),
           ],
           { concurrency: "unbounded" }
@@ -527,6 +543,7 @@ testEffect(
           summary: "Quota exhausted",
         });
         assert.equal(reported.status, "queued");
+        assert.equal(reported.nextJobId, "job-cp-1");
 
         const reclaimed = yield* cp.jobsClaim({ orchestrator: "t3" });
         assert.ok(reclaimed.job !== null);

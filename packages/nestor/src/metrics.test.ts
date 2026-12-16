@@ -30,6 +30,7 @@ import {
 
 function emptyFiles(moonWorkspaceText: string | null = null) {
   return {
+    nestorSkillText: null,
     agentsMdText: "# AGENTS",
     cargoTomlText: null,
     ciWorkflowText: null,

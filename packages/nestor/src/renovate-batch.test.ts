@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import { NestorUpstreamErrorSchema } from "./contracts.ts";
@@ -61,8 +62,9 @@ function makeSnapshot(
   return {
     defaultBranch: "main",
     files: {
+      nestorSkillText,
       agentsMdText:
-        "# AGENTS\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
+        "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
       cargoTomlText: null,
       ciWorkflowText:
         "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
@@ -83,7 +85,13 @@ function makeSnapshot(
         "# gommage\n\n<!-- nestor:badges:start -->\nb\n<!-- nestor:badges:end -->\n<!-- nestor:install:start -->\ni\n<!-- nestor:install:end -->\n<!-- nestor:docs:start -->\nd\n<!-- nestor:docs:end -->\n<!-- nestor:license:start -->\nl\n<!-- nestor:license:end -->\n",
       releaseWorkflowText: "uses: Hebilicious/kazix@v1",
       renovateConfigText: '{"extends": ["github>Hebilicious/renovate-config"]}',
-      skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
+      skillNames: [
+        "nestor",
+        "implement",
+        "pr",
+        "testing",
+        "typescript-best-practices",
+      ],
     },
     isArchived: false,
     issues: [],

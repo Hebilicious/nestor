@@ -46,6 +46,7 @@ import {
   stringStepArgument,
   stringTripleStepArguments,
 } from "../support/manifest.ts";
+import { nestorSkillText } from "../support/nestor-skill.ts";
 import { registerFeature } from "../support/vitest-adapter.ts";
 
 interface ScenarioWorld {
@@ -73,8 +74,9 @@ function toChecksState(raw: string): GitHubChecksState {
 
 function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
   return {
+    nestorSkillText,
     agentsMdText:
-      "# AGENTS\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
+      "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n<!-- nestor:agents-core:start -->\ncore\n<!-- nestor:agents-core:end -->\n",
     cargoTomlText: null,
     ciWorkflowText: null,
     hasSkillsDir: true,
@@ -96,7 +98,13 @@ function emptyFilesSummary(hasRenovate = true, hasRelease = true) {
       ? "uses: actions/create-github-app-token"
       : null,
     renovateConfigText: hasRenovate ? '{"extends": []}' : null,
-    skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
+    skillNames: [
+      "nestor",
+      "implement",
+      "pr",
+      "testing",
+      "typescript-best-practices",
+    ],
   };
 }
 

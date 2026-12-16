@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import type { BlueprintKind, DerivedTier } from "./contracts.ts";
@@ -11,6 +12,8 @@ import { GitHubClient } from "./github.ts";
 import { unconfiguredRegistryMetricsLayer } from "./metrics.ts";
 import {
   deterministicTokenGeneratorLayer,
+  claimNextJob,
+  reportJobOutcome,
   noopAlarmSchedulerLayer,
 } from "./queue.ts";
 import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
@@ -23,6 +26,8 @@ import {
   RUST_CANONICAL_SKILLS,
   detectTemplateSyncDrift,
   endMarkerTag,
+  needsNestorSkill,
+  NESTOR_SKILL_VERSION,
   startMarkerTag,
   updateAgentsCoreSection,
   updateMarkedSection,
@@ -75,6 +80,7 @@ function makeSnapshot(overrides: {
   return {
     defaultBranch: "main",
     files: {
+      nestorSkillText: null,
       agentsMdText: "# Custom Agents Header\n\nCustom instructions.\n",
       cargoTomlText: null,
       ciWorkflowText:
@@ -371,8 +377,43 @@ testEffect(
     })
 );
 
+const legacySkill =
+  "---\nname: nestor\ndescription: Maintenance\n---\nRead the inventory.";
+
+testEffect("Nestor setup requires both a usable skill and a guide link", () =>
+  Effect.sync(() => {
+    const agentsMdText = "Read [Nestor](.agents/skills/nestor/SKILL.md).";
+    assert.equal(
+      needsNestorSkill({ agentsMdText, nestorSkillText: legacySkill }),
+      true
+    );
+    assert.equal(needsNestorSkill({ agentsMdText, nestorSkillText }), false);
+    assert.ok(nestorSkillText.includes(`  version: "${NESTOR_SKILL_VERSION}"`));
+    for (const [version, expected] of [
+      [1, true],
+      [NESTOR_SKILL_VERSION + 1, false],
+    ] as const) {
+      assert.equal(
+        needsNestorSkill({
+          agentsMdText,
+          nestorSkillText: nestorSkillText.replace(
+            `version: "${NESTOR_SKILL_VERSION}"`,
+            `version: "${version}"`
+          ),
+        }),
+        expected
+      );
+    }
+    assert.equal(
+      needsNestorSkill({ agentsMdText: "# Guide", nestorSkillText }),
+      true
+    );
+    assert.equal(needsNestorSkill({ agentsMdText, nestorSkillText: "" }), true);
+  })
+);
+
 testEffect(
-  "sweep enqueues deduplicated skills and readme sync jobs only for drifted active/wip repos",
+  "sweep installs Nestor on maintenance repos without full template or README sync",
   () =>
     Effect.gen(function* () {
       const db = new DatabaseSync(":memory:");
@@ -387,7 +428,13 @@ testEffect(
         ],
         [
           "Hebilicious/maint-repo",
-          makeSnapshot({ repo: "Hebilicious/maint-repo" }),
+          makeSnapshot({
+            repo: "Hebilicious/maint-repo",
+            files: {
+              agentsMdText: "[Nestor](.agents/skills/nestor/SKILL.md)",
+              nestorSkillText: legacySkill,
+            },
+          }),
         ],
         [
           "Hebilicious/unmaint-repo",
@@ -441,6 +488,11 @@ testEffect(
             }
           });
 
+          const targeted = yield* runMaintenanceSweep({
+            repo: "Hebilicious/active-repo",
+            skillsOnly: true,
+          });
+          assert.equal(targeted.jobsEnqueued, 1);
           const firstSweep = yield* runMaintenanceSweep({});
           assert.equal(firstSweep.jobsEnqueued, 4);
 
@@ -458,6 +510,7 @@ testEffect(
 
           assert.deepEqual(skillsRepos, [
             "Hebilicious/active-repo",
+            "Hebilicious/maint-repo",
             "Hebilicious/wip-repo",
           ]);
           assert.deepEqual(readmeRepos, [
@@ -465,9 +518,172 @@ testEffect(
             "Hebilicious/wip-repo",
           ]);
 
+          const maintenance = jobsAfterFirst.find(
+            (job) => job.repo === "Hebilicious/maint-repo"
+          );
+          assert.ok(maintenance);
+          assert.notEqual(
+            maintenance.idempotencyKey,
+            "Hebilicious/maint-repo:skills:main:nestor"
+          );
+          assert.match(maintenance?.summary ?? "", /nestor.*AGENTS\.md/u);
+          assert.doesNotMatch(
+            maintenance?.summary ?? "",
+            /typescript-best-practices|testing/u
+          );
           const secondSweep = yield* runMaintenanceSweep({});
           assert.equal(secondSweep.jobsEnqueued, 0);
+          yield* store.withSyncTx((tx) => {
+            tx.upsertLedgerObservation({
+              ...maintenance,
+              status: "failed",
+              summary: "Provider failed",
+              orchestratorRef: "failed-session",
+            });
+          });
+          assert.equal((yield* runMaintenanceSweep({})).jobsEnqueued, 0);
+          assert.equal(
+            (yield* runMaintenanceSweep({
+              skillsOnly: true,
+              repo: maintenance.repo,
+            })).jobsEnqueued,
+            1
+          );
+          const retried = yield* store.withSyncTx((tx) =>
+            tx.getLedgerJob(maintenance.id)
+          );
+          assert.equal(retried?.status, "queued");
+          assert.equal(retried?.orchestratorRef, null);
+          assert.equal(retried?.claimToken, null);
+          assert.equal(retried?.summary, maintenance.summary);
         }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
+    })
+);
+
+testEffect(
+  "Only a unique owner skills PR for the running round recovers a lost report and queues review of its head",
+  () =>
+    Effect.gen(function* () {
+      const repo = "Hebilicious/maintenance";
+      const db = new DatabaseSync(":memory:");
+      const snapshot = makeSnapshot({ repo });
+      const snapshots = new Map([[repo, snapshot]]);
+      const sweep = { repo, skillsOnly: true };
+      try {
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          yield* store.withSyncTx((tx) =>
+            tx.upsertRepoPolicy({
+              blueprint: "nuxt-module",
+              docsRepo: null,
+              enabled: true,
+              overrides: {},
+              readmeTemplate: null,
+              repo,
+              tier: "active",
+              updatedAt: "2026-12-09T00:00:00Z",
+            })
+          );
+          yield* runMaintenanceSweep(sweep);
+          const { job } = yield* claimNextJob({ repo, orchestrator: "t3" });
+          assert.ok(job);
+          yield* reportJobOutcome({
+            id: job.id,
+            claimToken: job.claimToken,
+            outcome: "running",
+          });
+          const pr = {
+            additions: 2,
+            authorAssociation: "OWNER",
+            authorLogin: "Hebilicious",
+            autoMergeEnabled: false,
+            baseRefName: "main",
+            body: `ClientRequestId: ${job.clientRequestId}`,
+            changedFiles: 1,
+            checkContexts: [],
+            checksState: null,
+            createdAt: "2026-12-09T00:00:00Z",
+            deletions: 0,
+            files: [".agents/skills/nestor/SKILL.md"],
+            hasUnresolvedReviewThreads: false,
+            headRefName: "sync",
+            headRefOid: "abc123",
+            id: "p",
+            isCrossRepository: false,
+            isDraft: false,
+            labels: [],
+            mergeStateStatus: "CLEAN",
+            mergeable: "MERGEABLE",
+            number: 42,
+            title: "Install skill",
+            updatedAt: "2026-12-09T00:00:00Z",
+          };
+          for (const pullRequests of [
+            [{ ...pr, isCrossRepository: true }],
+            [{ ...pr, body: `${pr.body}0` }],
+            [pr, { ...pr, number: 43 }],
+          ]) {
+            snapshots.set(repo, { ...snapshot, pullRequests });
+            assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          }
+          snapshots.set(repo, { ...snapshot, pullRequests: [pr] });
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 1);
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          snapshots.set(repo, {
+            ...snapshot,
+            files: { ...snapshot.files, skillNames: [...CANONICAL_SKILLS] },
+            pullRequests: [pr],
+          });
+          assert.equal((yield* runMaintenanceSweep(sweep)).jobsEnqueued, 0);
+          const review = (yield* claimNextJob({ repo, orchestrator: "t3" }))
+            .job;
+          assert.equal(review?.kind, "review");
+          assert.equal(review?.refNumber, 42);
+          assert.equal(review?.headSha, "abc123");
+          const existing = yield* store.withSyncTx((tx) =>
+            tx.getLedgerJob(job.id)
+          );
+          assert.ok(existing);
+          yield* store.withSyncTx((tx) =>
+            tx.enqueueLedgerJob({
+              ...existing,
+              id: "next-skills",
+              idempotencyKey: "new-version",
+              refNumber: null,
+              headSha: "main",
+              status: "queued",
+              attempts: 0,
+            })
+          );
+          const reuse = (yield* claimNextJob({
+            repo,
+            orchestrator: "t3",
+            jobId: "next-skills",
+          })).job;
+          assert.ok(reuse);
+          const report = yield* reportJobOutcome({
+            id: reuse.id,
+            claimToken: reuse.claimToken,
+            outcome: "pr_opened",
+            refNumber: 42,
+            headSha: "abc123",
+          });
+          assert.equal(report.status, "done");
+          assert.equal(report.nextJobId, null);
+          const jobs = yield* store.withSyncTx((tx) => tx.listLedgerJobs());
+          assert.equal(jobs.filter((row) => row.kind === "review").length, 1);
+          assert.equal(
+            jobs.find((row) => row.id === job.id)?.status,
+            "needs_review"
+          );
+          assert.notEqual(
+            review?.assignedModel?.family,
+            job.assignedModel?.family
+          );
+        }).pipe(Effect.provide(makeSweepLayer(db, snapshots)));
       } finally {
         db.close();
       }

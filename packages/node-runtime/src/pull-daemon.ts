@@ -83,6 +83,7 @@ export interface PullDaemonOptions {
   readonly minRemoteIntervalMs?: number;
   readonly onEvent?: (event: PullDaemonTelemetryEvent) => Effect.Effect<void>;
   readonly orchestratorName: string;
+  readonly jobId?: string;
   readonly repo?: string;
 }
 
@@ -174,6 +175,9 @@ function buildPullCycleOptions(
     exhaustedProviders,
     orchestratorName: options.orchestratorName,
   };
+  if (options.jobId !== undefined) {
+    result = { ...result, jobId: options.jobId };
+  }
   if (options.repo !== undefined) {
     result = { ...result, repo: options.repo };
   }
@@ -217,10 +221,13 @@ function emitTelemetry(
   return handler === undefined ? Effect.void : handler(event);
 }
 
-/**
- * Self-contained single-flight pull service loop backed by `pullDaemonMachine`.
- * Sleeps between ticks using Effect's interruptible fiber clock (stops cleanly on `SIGINT`/`SIGTERM`).
- */
+function failOnCycleError(options: PullDaemonOptions) {
+  return (
+    options.jobId !== undefined ||
+    (options.failOnSingleCycleError === true && options.maxCycles === 1)
+  );
+}
+
 export function runPullDaemon(
   options: PullDaemonOptions
 ): Effect.Effect<
@@ -240,7 +247,8 @@ export function runPullDaemon(
       drainDelayMs: options.drainDelayMs ?? DEFAULT_DRAIN_DELAY_MS,
       initialPollIntervalMs,
       maxBackoffMs: options.maxBackoffMs ?? DEFAULT_MAX_BACKOFF_MS,
-      maxCycles: options.maxCycles ?? null,
+      maxCycles:
+        options.jobId === undefined ? (options.maxCycles ?? null) : null,
     });
     let lastResult: PullCycleResult | null = null;
 
@@ -278,6 +286,11 @@ export function runPullDaemon(
           pollIntervalMs,
           type: "CYCLE_SUCCEEDED",
         });
+        if (options.jobId !== undefined && result.action !== "quota_limit") {
+          [snapshot] = transition(pullDaemonMachine, snapshot, {
+            type: "STOP",
+          });
+        }
         const state = decodePullDaemonState(snapshot.value);
         yield* emitTelemetry(options.onEvent, {
           cycle: snapshot.context.completedCycles,
@@ -305,10 +318,7 @@ export function runPullDaemon(
           state,
           type: "error",
         });
-        if (
-          options.failOnSingleCycleError === true &&
-          options.maxCycles === 1
-        ) {
+        if (failOnCycleError(options)) {
           return yield* Effect.fail(outcome.failure);
         }
       }

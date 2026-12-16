@@ -75,7 +75,14 @@ import {
   buildOwnerIssueClassifierJson,
   evaluateIssueAuthorPolicy,
 } from "./issue-policy.ts";
-import { ClaimTokenGenerator, reapExpiredLeasesSync } from "./queue.ts";
+import { canRetrySkillsJob } from "./job-lease.machine.ts";
+import {
+  ClaimTokenGenerator,
+  DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_MAX_ROUNDS,
+  reapExpiredLeasesSync,
+  reportJobOutcome,
+} from "./queue.ts";
 import {
   PackageVersionChecker,
   selectReleaseTargets,
@@ -91,6 +98,8 @@ import { NestorStore } from "./store.ts";
 import {
   AGENTS_CORE_MARKER,
   detectTemplateSyncDrift,
+  needsNestorSkill,
+  NESTOR_SKILL_VERSION,
   README_SECTION_MARKERS,
 } from "./templates.ts";
 
@@ -984,6 +993,55 @@ function handleSinglePullRequest(params: {
   });
 }
 
+const reconcileSkillsDelivery = Effect.fn("Nestor.reconcileSkillsDelivery")(
+  function* (
+    snapshot: GitHubRepoSnapshot,
+    ledger: readonly AgentLedgerRecord[],
+    stats: SweepStats
+  ) {
+    const job = ledger.find(
+      (row) =>
+        row.repo === snapshot.repo &&
+        row.kind === "skills" &&
+        row.status === "running"
+    );
+    if (job === undefined || job.claimToken === null) {
+      return;
+    }
+    const marker = `ClientRequestId: ${job.id}:r${String(job.round)}`;
+    const matches = snapshot.pullRequests.filter(
+      (pr) =>
+        !pr.isCrossRepository &&
+        !pr.isDraft &&
+        pr.authorAssociation === "OWNER" &&
+        pr.baseRefName === snapshot.defaultBranch &&
+        pr.body.split(/\r?\n/u).some((line) => line.trim() === marker) &&
+        pr.files.some(
+          (file) => file === "AGENTS.md" || file.startsWith(".agents/skills/")
+        )
+    );
+    const [pr] = matches;
+    if (matches.length !== 1 || pr === undefined) {
+      return;
+    }
+    const result = yield* reportJobOutcome({
+      claimToken: job.claimToken,
+      headSha: pr.headRefOid,
+      id: job.id,
+      outcome: "pr_opened",
+      refNumber: pr.number,
+      summary: `Reconciled skills PR #${String(pr.number)} at ${pr.headRefOid}`,
+    }).pipe(
+      Effect.catchTag(["NestorValidationError", "NestorNotFoundError"], () =>
+        Effect.succeed(null)
+      )
+    );
+    if (result?.nextJobId !== undefined && result.nextJobId !== null) {
+      stats.jobsEnqueued += 1;
+    }
+  }
+);
+
 const ACTIVE_TEMPLATE_LEDGER_STATUSES = new Set<AgentLedgerRecord["status"]>([
   "queued",
   "claimed",
@@ -999,6 +1057,7 @@ interface PendingTemplateSyncJob {
 }
 
 function enqueueTemplateSyncJobs(params: {
+  readonly skillsOnly: boolean;
   readonly blueprint: BlueprintKind | null;
   readonly dryRun: boolean;
   readonly nowIso: string;
@@ -1020,13 +1079,20 @@ function enqueueTemplateSyncJobs(params: {
     });
 
     const candidates: PendingTemplateSyncJob[] = [];
-    if (drift.needsSkillsSync) {
+    const installNestor = needsNestorSkill(params.snapshot.files);
+    if (drift.needsSkillsSync || installNestor) {
       const sigParts = [
+        ...(installNestor ? [`nestor-v${NESTOR_SKILL_VERSION}`] : []),
         ...drift.missingSkills,
         ...(drift.missingAgentsCore ? [AGENTS_CORE_MARKER] : []),
       ].toSorted((left, right) => left.localeCompare(right));
-      const fingerprint = sigParts.length === 0 ? "skills" : sigParts.join(",");
+      const fingerprint = sigParts.join(",");
       const summaryParts: string[] = [];
+      if (installNestor) {
+        summaryParts.push(
+          `nestor skill v${NESTOR_SKILL_VERSION} and AGENTS.md link`
+        );
+      }
       if (drift.missingSkills.length > 0) {
         summaryParts.push(
           `canonical skills (${drift.missingSkills.join(", ")})`
@@ -1038,6 +1104,7 @@ function enqueueTemplateSyncJobs(params: {
       candidates.push({
         classifierJson: {
           templateSync: {
+            installNestor,
             missingAgentsCore: drift.missingAgentsCore,
             missingSkills: [...drift.missingSkills],
           },
@@ -1049,7 +1116,7 @@ function enqueueTemplateSyncJobs(params: {
       });
     }
 
-    if (drift.needsReadmeSync) {
+    if (!params.skillsOnly && drift.needsReadmeSync) {
       const sortedMarkers = [...drift.missingReadmeMarkers].toSorted(
         (left, right) => left.localeCompare(right)
       );
@@ -1080,7 +1147,21 @@ function enqueueTemplateSyncJobs(params: {
     for (const candidate of candidates) {
       const generated = yield* tokenGen.nextToken();
       const enqueued = yield* store.withSyncTx((tx) => {
-        if (tx.getLedgerJobByKey(candidate.idempotencyKey) !== null) {
+        const previous = tx.getLedgerJobByKey(candidate.idempotencyKey);
+        if (
+          previous !== null &&
+          !(
+            params.skillsOnly &&
+            previous.kind === "skills" &&
+            canRetrySkillsJob({
+              attempts: previous.attempts,
+              currentStatus: previous.status,
+              maxAttempts: DEFAULT_MAX_ATTEMPTS,
+              maxRounds: DEFAULT_MAX_ROUNDS,
+              round: previous.round,
+            })
+          )
+        ) {
           return false;
         }
         const activeSameKind = tx
@@ -1089,10 +1170,25 @@ function enqueueTemplateSyncJobs(params: {
             (row) =>
               row.repo === params.snapshot.repo &&
               row.kind === candidate.kind &&
-              ACTIVE_TEMPLATE_LEDGER_STATUSES.has(row.status)
+              (ACTIVE_TEMPLATE_LEDGER_STATUSES.has(row.status) ||
+                (row.kind === "skills" &&
+                  row.status === "needs_review" &&
+                  params.snapshot.pullRequests.some(
+                    (pr) => pr.number === row.refNumber
+                  )))
           );
         if (activeSameKind) {
           return false;
+        }
+        if (previous !== null) {
+          tx.upsertLedgerObservation({
+            ...previous,
+            orchestratorRef: null,
+            status: "queued",
+            summary: candidate.summary,
+            updatedAt: params.nowIso,
+          });
+          return true;
         }
         tx.enqueueLedgerJob({
           attempts: 0,
@@ -1636,7 +1732,7 @@ export function runMaintenanceSweep(
     const remoteSnapshots = yield* github
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
-        { includeDiffs: true }
+        { includeDiffs: input.skillsOnly !== true }
       )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
@@ -1683,6 +1779,23 @@ export function runMaintenanceSweep(
           ? ("maintenance" as const)
           : deriveEffectiveTier(policy.tier, remote.isArchived);
       if (effectiveTier === "unmaintained" || effectiveTier === "archived") {
+        continue;
+      }
+
+      yield* enqueueTemplateSyncJobs({
+        blueprint: policy?.blueprint ?? null,
+        dryRun,
+        nowIso,
+        overrides: policy?.overrides ?? null,
+        skillsOnly: input.skillsOnly === true,
+        snapshot: remote,
+        stats,
+        tier: effectiveTier,
+      });
+      if (input.skillsOnly === true) {
+        if (!dryRun) {
+          yield* reconcileSkillsDelivery(remote, initial.ledgerRows, stats);
+        }
         continue;
       }
 
@@ -1734,16 +1847,6 @@ export function runMaintenanceSweep(
           stats,
         });
       }
-
-      yield* enqueueTemplateSyncJobs({
-        blueprint: policy?.blueprint ?? null,
-        dryRun,
-        nowIso,
-        overrides: policy?.overrides ?? null,
-        snapshot: remote,
-        stats,
-        tier: effectiveTier,
-      });
 
       yield* enqueueDocsSyncJobs({
         docsRepo: policy?.docsRepo ?? null,

@@ -83,6 +83,8 @@ const GhRestRepoRefSchema = Schema.Struct({
 });
 
 const GhRestPullRequestSchema = Schema.Struct({
+  state: Schema.optionalKey(Schema.Literals(["closed", "open"])),
+  merged_at: Schema.optionalKey(Schema.NullOr(Schema.String)),
   author_association: Schema.String,
   base: Schema.Struct({
     repo: GhRestRepoRefSchema,
@@ -191,6 +193,12 @@ function matchesClientRequest(
   clientRequestId: string,
   correlationTag: string
 ): boolean {
+  if (
+    item.state === "closed" &&
+    (item.merged_at === null || item.merged_at === undefined)
+  ) {
+    return false;
+  }
   const body = item.body ?? "";
   return (
     body.includes(clientRequestId) ||

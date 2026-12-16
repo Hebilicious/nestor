@@ -18,6 +18,7 @@ export const PullCycleActionSchema = Schema.Literals([
   "idle",
   "blocked_external_pr",
   "blocked_no_model",
+  "blocked_policy",
   "blocked_untrusted_issue",
   "reconciled_existing_pr",
   "reconciled_existing_thread",

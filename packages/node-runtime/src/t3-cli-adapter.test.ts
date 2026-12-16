@@ -12,12 +12,16 @@ import type {
   ConfigGetOutput,
   DigestGetOutput,
   InventoryListOutput,
+  DerivedTier,
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
 import { Effect, Layer, Predicate, Result, Schema } from "effect";
+import { vi } from "vite-plus/test";
 
+import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import * as briefing from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
@@ -118,7 +122,7 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
       digestGet: (): Effect.Effect<DigestGetOutput> =>
         Effect.succeed({ projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [] }),
+        Effect.succeed({ items: [activeProject] }),
       inventorySync: unusedMethod,
       jobsApprove: unusedMethod,
       jobsClaim: () =>
@@ -841,7 +845,26 @@ testEffect(
         ) {
           implPrListCalls += 1;
           if (implPrListCalls === 1) {
-            return { exitCode: 0, stderr: "", stdout: "[]" };
+            return {
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify([
+                {
+                  author_association: "OWNER",
+                  base: { repo: { full_name: "Hebilicious/gommage" } },
+                  body: "ClientRequestId: req-backfill-55",
+                  head: {
+                    repo: { full_name: "Hebilicious/gommage" },
+                    sha: "closed-head",
+                  },
+                  number: 54,
+                  state: "closed",
+                  merged_at: null,
+                  title: "Closed without merge",
+                  user: { login: "Hebilicious" },
+                },
+              ]),
+            };
           }
           return {
             exitCode: 0,
@@ -1285,11 +1308,11 @@ testEffect(
                 },
               ],
               thread: {
-                latestRunId: "run:2",
+                latestRunId: showAttempt === 2 ? "run:2" : "run:3",
                 link: "https://app.t3.codes/threads/env/failed-codex-thread-21",
                 pendingRequestCount: 0,
                 pullRequests: [],
-                status: "completed",
+                status: showAttempt === 2 ? "waiting" : "completed",
                 threadId: "failed-codex-thread-21",
                 title: `Hebilicious/gommage review #21 [${switchTag}]`,
               },
@@ -1316,7 +1339,7 @@ testEffect(
         assert.equal(cycle.outcome, "approved");
         assert.equal(cycle.threadRef, "failed-codex-thread-21");
       }
-      assert.equal(showAttempt, 2);
+      assert.equal(showAttempt, 3);
       assert.equal(
         runner.calls.filter((call) => call.args[2] === "start").length,
         0
@@ -2465,22 +2488,34 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   let provider = "claudeAgent";
   let failure: string | null = null;
   const errors: string[] = [];
+  interface FixturePolicy {
+    effectiveTier: DerivedTier;
+  }
+  const policy: FixturePolicy = {
+    effectiveTier: "maintenance",
+  };
   const state = {
+    evidence: "",
+    policy,
     missing: false,
     registered: true,
     wrongOrigin: false,
     misplaced: false,
+    legacy: false,
+    interrupted: false,
     timedOut: false,
     requests: 0,
     busy: false,
   };
   let settled = false;
   const actions: string[] = [];
+  const idle = () => (state.interrupted ? "interrupted" : idleStatus);
   const readThread = (projectId: string) => ({
     content: [],
     structuredContent: {
       items: [{ runId: "briefing", type: "assistant_message", text: failure }],
       thread: {
+        runtimeMode: state.legacy ? "approval-required" : "full-access",
         projectId: state.misplaced ? "nestor" : projectId,
         worktreePath: null,
         providerInstanceId: provider,
@@ -2490,7 +2525,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         archived: false,
         pendingRequestCount: state.requests,
         activeRunId: state.busy ? "run" : null,
-        status: state.busy ? "running" : idleStatus,
+        status: state.busy ? "running" : idle(),
       },
     },
   });
@@ -2522,6 +2557,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
       };
     }
     assert.equal(name, "t3_thread_launch");
+    assert.equal(args?.runtimeMode, "full-access");
     assert.equal(args?.projectId, "project");
     assert.deepEqual(args?.workspaceStrategy, { type: "root" });
     actions.push("create");
@@ -2574,6 +2610,9 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   });
   const runner = CommandRunner.of({
     run: ({ command, args }) => {
+      if (args.includes("--access")) {
+        assert.ok(args.includes("full-access"));
+      }
       if (command === "gh") {
         assert.deepEqual(args, [
           "repo",
@@ -2638,9 +2677,11 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         })),
         directory,
         reposRoot: "/fixture",
+        effectiveTier: state.policy.effectiveTier,
+        blueprint: "nuxt-module",
         repo,
         threadId,
-        decisions: keys.map((key) => ({ key, line: key })),
+        decisions: keys.map((key) => ({ key, line: key + state.evidence })),
       }
     );
   const poll = (...keys: string[]) =>
@@ -2675,6 +2716,52 @@ testEffect(
         ).size,
         2
       );
+    }).pipe(Effect.scoped)
+);
+testEffect("A template change refreshes outstanding decisions once idle", () =>
+  Effect.gen(function* () {
+    const { poll, actions, state } = yield* inboxFixture();
+    const previous = vi
+      .spyOn(briefing, "decisionPrompt")
+      .mockReturnValue("Old brief");
+    try {
+      assert.equal(yield* poll("setup:skills"), "sent");
+    } finally {
+      previous.mockRestore();
+    }
+    state.busy = true;
+    assert.equal(yield* poll("setup:skills"), "deferred");
+    state.busy = false;
+    assert.equal(yield* poll("setup:skills"), "sent");
+    state.evidence = "updated download count";
+    assert.equal(yield* poll("setup:skills"), "unchanged");
+    assert.deepEqual(actions, ["create", "send", "send"]);
+  }).pipe(Effect.scoped)
+);
+testEffect(
+  "The project policy travels with the brief and changes its scope",
+  () =>
+    Effect.gen(function* () {
+      const { poll, state, server } = yield* inboxFixture();
+      const message = () => {
+        const content = server.calls.findLast(
+          (c) => c.name === "t3_thread_send"
+        )?.args?.message;
+        assert.ok(Predicate.isString(content));
+        return content;
+      };
+      yield* poll("setup:skills", "setup:agents");
+      assert.match(message(), /maintenance.*bug fixes.*on demand/u);
+      assert.match(message(), /Hebilicious\/nuxt-module-template/u);
+      assert.match(
+        message(),
+        /AGENTS\.md[\s\S]*\.agents\/skills\/[\s\S]*SKILL\.md/u
+      );
+      state.policy.effectiveTier = "wip";
+      assert.equal(yield* poll("setup:skills", "setup:agents"), "sent");
+      assert.match(message(), /wip.*opt-in.*no automatic releases/u);
+      assert.doesNotMatch(message(), /bug fixes.*on demand/u);
+      assert.equal(yield* poll("setup:skills", "setup:agents"), "unchanged");
     }).pipe(Effect.scoped)
 );
 testEffect("Inbox leaves discussions and approvals untouched", () =>
@@ -2794,4 +2881,63 @@ testEffect("Move a legacy inbox only after the old conversation is idle", () =>
     assert.deepEqual(actions, ["create", "send", "create", "send", "settle"]);
     assert.equal(yield* poll("new"), "unchanged");
   }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "Only an interrupted legacy delivery can move past stale approval cards",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state } = yield* inboxFixture();
+      state.timedOut = true;
+      yield* poll("a");
+      state.legacy = true;
+      state.requests = 3;
+      state.timedOut = false;
+      assert.equal(yield* poll("a"), "deferred");
+      state.interrupted = true;
+      state.busy = true;
+      assert.equal(yield* poll("a"), "deferred");
+      state.busy = false;
+      assert.equal(yield* poll("a"), "sent");
+      assert.equal(yield* poll("a"), "unchanged");
+      assert.deepEqual(actions, ["create", "send", "create", "send"]);
+    }).pipe(Effect.scoped)
+);
+
+testEffect(
+  "A provider credit error behind a generic T3 failure triggers failover",
+  () =>
+    Effect.gen(function* () {
+      const cp = makeControlPlaneMock(makeClaimedJob());
+      const runner = makeFakeCommandRunner((request) => {
+        const command = request.args.at(2);
+        if (command === "start") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({ threadId: "t", runId: "r" }),
+          };
+        }
+        if (command === "show") {
+          return {
+            exitCode: 0,
+            stderr: "",
+            stdout: JSON.stringify({
+              error: "Claude gave up after repeated API errors.",
+              messages: [
+                { role: "assistant", text: "Credit balance is too low" },
+                { role: "assistant", text: "" },
+              ],
+              thread: { threadId: "t", title: "skills", status: "failed" },
+            }),
+          };
+        }
+        return { exitCode: 0, stderr: "", stdout: "[]" };
+      });
+      const cycle = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(makeLiveStackLayer(runner.layer, cp.layer))
+      );
+      assert.equal(cycle.action, "quota_limit");
+      assert.equal(cycle.exhaustedProvider, "claudeAgent");
+    })
 );

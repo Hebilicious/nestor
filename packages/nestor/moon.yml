@@ -51,7 +51,7 @@ tasks:
     command: "vp"
     args: ["test", "run"]
     deps: ["db-generate"]
-    inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]
+    inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts", "/skills/nestor/SKILL.md"]
 
   model-check:
     description: "Verify the Nestor queue and lease state machine model with everystate."

@@ -29,6 +29,7 @@ function makeBaseSnapshot(overrides: {
   return {
     defaultBranch: "main",
     files: {
+      nestorSkillText: null,
       agentsMdText: null,
       cargoTomlText: null,
       ciWorkflowText: null,

@@ -9,6 +9,13 @@ import type {
 } from "@nestor/acidcat/nestor";
 import { Context, Effect, Predicate, Result, Schema } from "effect";
 
+import {
+  acceptsWork,
+  projectInstructions,
+  agentSetupInstructions,
+  installNestorSkill,
+} from "./project-policy.ts";
+
 export const OrchestratorAdapterErrorSchema = Schema.TaggedStruct(
   "OrchestratorAdapterError",
   {
@@ -105,6 +112,7 @@ export interface PullCycleOptions {
     job: ClaimedJob
   ) => Effect.Effect<boolean, OrchestratorAdapterError>;
   readonly orchestratorName: string;
+  readonly jobId?: string;
   readonly repo?: string;
 }
 
@@ -112,6 +120,7 @@ export type PullCycleResult =
   | { readonly action: "idle" }
   | { readonly action: "blocked_external_pr"; readonly jobId: string }
   | { readonly action: "blocked_untrusted_issue"; readonly jobId: string }
+  | { readonly action: "blocked_policy"; readonly jobId: string }
   | { readonly action: "blocked_no_model"; readonly jobId: string }
   | {
       readonly action: "reconciled_existing_pr";
@@ -139,7 +148,9 @@ export type PullCycleResult =
       readonly threadRef: string;
     };
 
-function isExternalMarkerPresent(job: ClaimedJob): boolean {
+export function isExternalMarkerPresent(
+  job: Pick<ClaimedJob, "summary">
+): boolean {
   const summary = job.summary ?? "";
   return summary.includes("[external-pr]") || summary.includes("cross-repo");
 }
@@ -259,7 +270,7 @@ function buildKindSpecificInstructions(
 ): readonly string[] {
   if (kind === "skills") {
     return [
-      "- Propagate canonical `.agents/skills` files cleanly for this repository (keeping `.claude/skills` symlinked to `../.agents/skills` where appropriate) and update ONLY the `<!-- nestor:agents-core:start -->...<!-- nestor:agents-core:end -->` section of `AGENTS.md` without modifying prose outside those markers.",
+      installNestorSkill,
       "- Never add third-party PR review bot configuration files.",
     ];
   }
@@ -567,12 +578,36 @@ function dispatchAndReport(
   model: ModelCandidate
 ): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
   return Effect.gen(function* () {
+    const inventory = yield* cp.inventoryList({ enabledOnly: true });
+    const project = inventory.items.find(
+      (item) => item.enabled && item.repo === job.repo
+    );
+    if (!project || !acceptsWork(project)) {
+      yield* cp.jobsReport(
+        buildBlockedJobReportInput(
+          job,
+          "Blocked: no enabled working tier for this project."
+        )
+      );
+      return { action: "blocked_policy", jobId: job.id };
+    }
     const launchedResult = yield* adapter
       .launchWorktreeThread({
         clientRequestId: job.clientRequestId,
         job,
         model,
-        prompt: buildJobPrompt(job),
+        prompt: [
+          projectInstructions(project),
+          "Stay within the assigned job. The tier describes priorities, not permission to expand scope.",
+          ...(job.kind === "skills" && project.effectiveTier !== "maintenance"
+            ? [
+                "Only when the job also lists general template drift, apply the following setup instructions to the requested gaps:",
+                agentSetupInstructions(project),
+                "Keep project-specific prose intact. Limit other AGENTS.md updates to <!-- nestor:agents-core:start -->...<!-- nestor:agents-core:end -->.",
+              ]
+            : []),
+          buildJobPrompt(job),
+        ].join("\n"),
         runtimeMode: resolveJobRuntimeMode(job),
       })
       .pipe(Effect.result);
@@ -643,26 +678,17 @@ function dispatchAndReport(
 }
 
 function buildClaimInput(options: PullCycleOptions): JobsClaimInput {
-  if (options.exhaustedProviders !== undefined && options.repo !== undefined) {
-    return {
-      exhaustedProviders: options.exhaustedProviders,
-      orchestrator: options.orchestratorName,
-      repo: options.repo,
-    };
+  let input: JobsClaimInput = { orchestrator: options.orchestratorName };
+  if (options.repo !== undefined) {
+    input = { ...input, repo: options.repo };
+  }
+  if (options.jobId !== undefined) {
+    input = { ...input, jobId: options.jobId };
   }
   if (options.exhaustedProviders !== undefined) {
-    return {
-      exhaustedProviders: options.exhaustedProviders,
-      orchestrator: options.orchestratorName,
-    };
+    input = { ...input, exhaustedProviders: options.exhaustedProviders };
   }
-  if (options.repo !== undefined) {
-    return {
-      orchestrator: options.orchestratorName,
-      repo: options.repo,
-    };
-  }
-  return { orchestrator: options.orchestratorName };
+  return input;
 }
 
 /** Execute one Claim -> Safety Guard -> Reconcile -> Dispatch -> Report cycle. */
@@ -683,6 +709,13 @@ export function runPullCycle(
       return { action: "idle" };
     }
 
+    if (options.jobId !== undefined && job.id !== options.jobId) {
+      return yield* Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: "Worker returned a different job. Refusing to dispatch it.",
+        })
+      );
+    }
     const isExternalPr = yield* checkIsExternalPrJob(
       job,
       adapter,

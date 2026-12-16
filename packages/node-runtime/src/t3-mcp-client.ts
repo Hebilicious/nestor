@@ -25,6 +25,7 @@ import type {
   OrchestratorAdapterError,
   QuotaLimitError,
 } from "./orchestrator-adapter.ts";
+import type { ProjectPolicy } from "./project-policy.ts";
 
 export interface T3CliCommandOptions {
   readonly baseDir: string;
@@ -804,7 +805,9 @@ export function createT3McpThreadControl(
   };
 }
 
+const inboxMode = "full-access";
 const InboxCheckpoint = Schema.Struct({
+  runtimeMode: Schema.optionalKey(Schema.Literal(inboxMode)),
   workspaceRoot: Schema.optionalKey(Schema.String),
   threadId: Schema.String,
   keys: Schema.Array(Schema.String),
@@ -832,11 +835,10 @@ const WaitResult = Schema.Struct({
   timedOut: Schema.Boolean,
   runId: Schema.String,
 });
-interface ProjectInbox {
+interface ProjectInbox extends ProjectPolicy {
   readonly candidates: readonly ModelCandidate[];
   readonly directory: string;
   readonly reposRoot: string;
-  readonly repo: string;
   readonly threadId?: string | undefined;
   readonly decisions: readonly {
     readonly key: string;
@@ -923,7 +925,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   provider: string,
   exhausted: Set<string>
 ) {
-  const message = decisionPrompt(inbox.repo, inbox.decisions);
+  const message = decisionPrompt(inbox, inbox.decisions);
   for (const candidate of [undefined, ...inbox.candidates]) {
     const current = candidate?.provider ?? provider;
     if (exhausted.has(current)) {
@@ -1050,7 +1052,6 @@ const ensureCheckout = Effect.fn("Nestor.ensureCheckout")(function* (
 
 const ensureProject = Effect.fn("Nestor.ensureProject")(function* (
   runner: CommandRunner["Service"],
-  config: T3McpClientConfig,
   session: InitializedT3McpSession,
   repo: string,
   root: string
@@ -1060,26 +1061,23 @@ const ensureProject = Effect.fn("Nestor.ensureProject")(function* (
   if (existing !== null) {
     return existing;
   }
-  return yield* withT3McpSession(runner, config, "full-access", (admin) =>
-    Effect.gen(function* () {
-      const result = yield* callT3McpTool(admin, 2, "t3_project_create", {
-        title: path.basename(root),
-        workspaceRoot: root,
-      });
-      const project = yield* decodeMcpToolResult(
-        result,
-        T3ProjectSummarySchema,
-        Schema.fromJsonString(T3ProjectSummarySchema),
-        "Invalid registered T3 project."
-      );
-      if (path.resolve(project.workspaceRoot) !== root) {
-        return yield* Effect.fail(
-          adapterError("T3 registered the wrong workspace.")
-        );
-      }
-      return project.id;
-    })
+
+  const result = yield* callT3McpTool(session, 2, "t3_project_create", {
+    title: path.basename(root),
+    workspaceRoot: root,
+  });
+  const project = yield* decodeMcpToolResult(
+    result,
+    T3ProjectSummarySchema,
+    Schema.fromJsonString(T3ProjectSummarySchema),
+    "Invalid registered T3 project."
   );
+  if (path.resolve(project.workspaceRoot) !== root) {
+    return yield* Effect.fail(
+      adapterError("T3 registered the wrong workspace.")
+    );
+  }
+  return project.id;
 });
 
 const launchInbox = Effect.fn("Nestor.launchInbox")(function* (
@@ -1098,8 +1096,13 @@ const launchInbox = Effect.fn("Nestor.launchInbox")(function* (
     workspaceStrategy: { type: "root" },
     modelSelection: toModelSelectionJson(first),
     generateTitle: false,
-    runtimeMode: "approval-required",
-    clientRequestId: inboxId(["nestor-inbox", projectId, repo.toLowerCase()]),
+    runtimeMode: inboxMode,
+    clientRequestId: inboxId([
+      "nestor-inbox",
+      inboxMode,
+      projectId,
+      repo.toLowerCase(),
+    ]),
   });
   return yield* decodeMcpToolResult(
     launch,
@@ -1199,7 +1202,6 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
 
 const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
   runner: CommandRunner["Service"],
-  config: T3McpClientConfig,
   session: InitializedT3McpSession,
   inbox: ProjectInbox,
   previous: typeof InboxCheckpoint.Type | undefined,
@@ -1209,7 +1211,13 @@ const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
   const id = previous?.threadId ?? inbox.threadId;
   const snapshot =
     id === undefined ? null : yield* readInboxThread(session, id);
-  if (inboxAction(snapshot?.thread ?? null, [], keys) === "defer") {
+  const migratingRun =
+    keys.length > 0 && inbox.threadId === undefined
+      ? previous?.pending?.runId
+      : undefined;
+  if (
+    inboxAction(snapshot?.thread ?? null, [], keys, migratingRun) === "defer"
+  ) {
     return "deferred";
   }
   if (keys.length === 0 && previous !== undefined && snapshot !== null) {
@@ -1222,16 +1230,11 @@ const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
       snapshot
     );
   }
-  const projectId = yield* ensureProject(
-    runner,
-    config,
-    session,
-    inbox.repo,
-    root
-  );
+  const projectId = yield* ensureProject(runner, session, inbox.repo, root);
   if (
     snapshot === null ||
-    (snapshot.thread.projectId === projectId &&
+    (snapshot.thread.runtimeMode === inboxMode &&
+      snapshot.thread.projectId === projectId &&
       snapshot.thread.worktreePath === null)
   ) {
     return yield* notifyInbox(
@@ -1245,13 +1248,33 @@ const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
   }
   if (inbox.threadId !== undefined) {
     return yield* Effect.fail(
-      adapterError("Pinned inbox belongs to another workspace.")
+      adapterError(
+        "Pinned inbox must use full access at the target project root."
+      )
     );
   }
+  return yield* replaceInbox(
+    session,
+    inbox,
+    keys,
+    projectId,
+    snapshot.thread,
+    id
+  );
+});
+
+const replaceInbox = Effect.fn("Nestor.replaceInbox")(function* (
+  session: InitializedT3McpSession,
+  inbox: ProjectInbox,
+  keys: readonly string[],
+  projectId: string,
+  previousThread: typeof InboxThread.Type,
+  id: string | undefined
+) {
   const candidates = inbox.candidates.toSorted(
     (a, b) =>
-      Number(b.provider === snapshot.thread.providerInstanceId) -
-      Number(a.provider === snapshot.thread.providerInstanceId)
+      Number(b.provider === previousThread.providerInstanceId) -
+      Number(a.provider === previousThread.providerInstanceId)
   );
   const replacement = yield* notifyInbox(
     session,
@@ -1264,7 +1287,7 @@ const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
   if (
     !Predicate.isString(replacement) &&
     replacement.delivery !== "exhausted" &&
-    !snapshot.thread.settled &&
+    !previousThread.settled &&
     id !== undefined
   ) {
     const latest = yield* readInboxThread(session, id);
@@ -1284,7 +1307,8 @@ function canSkipDelivery(
   keys: readonly string[]
 ) {
   return (
-    (previous.workspaceRoot === root || keys.length === 0) &&
+    ((previous.workspaceRoot === root && previous.runtimeMode === inboxMode) ||
+      keys.length === 0) &&
     previous.pending === undefined &&
     previous.retry !== true &&
     keys.every((key) => previous.keys.includes(key)) &&
@@ -1316,7 +1340,10 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
       adapterError("This repository already has another inbox.")
     );
   }
-  const keys = inbox.decisions.map((d) => d.key).toSorted();
+  const template = inboxId([decisionPrompt(inbox, [])]);
+  const keys = inbox.decisions
+    .map(({ key }) => `${template}:${key}`)
+    .toSorted();
   if (!previous && inbox.threadId === undefined && keys.length === 0) {
     return "unchanged";
   }
@@ -1326,19 +1353,17 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
     }
     return "unchanged";
   }
-  const next = yield* withT3McpSession(
-    runner,
-    config,
-    "approval-required",
-    (session) =>
-      routeInbox(runner, config, session, inbox, previous, keys, root)
+  const next = yield* withT3McpSession(runner, config, inboxMode, (session) =>
+    routeInbox(runner, session, inbox, previous, keys, root)
   );
   if (Predicate.isString(next)) {
     return next;
   }
   yield* saveInbox(
     file,
-    keys.length === 0 ? next.state : { ...next.state, workspaceRoot: root }
+    keys.length === 0
+      ? next.state
+      : { ...next.state, runtimeMode: inboxMode, workspaceRoot: root }
   );
   if (next.delivery === "exhausted") {
     return yield* Effect.fail(

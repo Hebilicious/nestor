@@ -386,6 +386,23 @@ function resolveCompletedOutcome(
   };
 }
 
+function failedProviderQuota(
+  shown: typeof T3ThreadShowJsonSchema.Type
+): string | null {
+  if (mapThreadStatus(shown.thread) !== "failed") {
+    return null;
+  }
+  for (const message of shown.messages.toReversed()) {
+    if (message.role === "user") {
+      break;
+    }
+    if (message.role === "assistant" && isQuotaErrorText(message.text)) {
+      return message.text;
+    }
+  }
+  return null;
+}
+
 function toShowOutcome(
   sessionRef: string,
   model: ModelCandidate,
@@ -394,10 +411,13 @@ function toShowOutcome(
 ): Effect.Effect<ThreadExecutionOutcome, QuotaLimitError> {
   const { thread } = shown;
   const errorText = shown.error ?? thread.error ?? null;
-  if (errorText !== null && isQuotaErrorText(errorText)) {
+  const quotaError = isQuotaErrorText(errorText ?? "")
+    ? errorText
+    : failedProviderQuota(shown);
+  if (quotaError !== null) {
     return Effect.fail(
       QuotaLimitErrorSchema.make({
-        message: errorText,
+        message: quotaError,
         provider: model.provider,
       })
     );
@@ -525,6 +545,12 @@ export function t3CliHarnessLayer(
           const expectedRunId = (yield* Ref.get(expectedRunIds)).get(
             sessionRef
           );
+          if (
+            expectedRunId !== undefined &&
+            expectedRunId === shown.thread.latestRunId
+          ) {
+            yield* deleteMapValue(expectedRunIds, sessionRef);
+          }
           const awaitingNewRun =
             expectedRunId !== undefined &&
             shown.thread.latestRunId !== expectedRunId;

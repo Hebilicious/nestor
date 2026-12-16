@@ -13,15 +13,15 @@ const query = `query BriefingEvidence($owner:String!,$name:String!,$ids:[ID!]!){
    latestRelease {tagName publishedAt}
  }
  nodes(ids:$ids){
-   ... on Issue { number state author {login __typename} authorAssociation createdAt updatedAt body
+   ... on Issue { number state author {login __typename ... on User {databaseId}} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
    }
-   ... on PullRequest { number state author {login __typename} authorAssociation createdAt updatedAt body
+   ... on PullRequest { number state author {login __typename ... on User {databaseId}} authorAssociation createdAt updatedAt body
      comments(last:3){totalCount nodes{author{login} createdAt body}}
      timelineItems(last:10,itemTypes:[CROSS_REFERENCED_EVENT]){nodes{...Cross}}
      files(first:20){nodes{path}}
-     baseRefName headRefOid isDraft mergeable reviewDecision
+     baseRefName baseRefOid viewerDidAuthor isCrossRepository headRefOid isDraft mergeable reviewDecision
      latestReviews(last:5){nodes{author{login} state submittedAt commit{oid}}}
      closingIssuesReferences(first:10){nodes{number title state url}}
      commits(last:1){nodes{commit{oid statusCheckRollup{...Checks}}}}
@@ -33,7 +33,7 @@ fragment Cross on CrossReferencedEvent {source {
  ... on PullRequest {number title state url}
 }}
 fragment Checks on StatusCheckRollup {state contexts(first:30){totalCount nodes{
- ... on CheckRun {name status conclusion}
+ ... on CheckRun {name status conclusion steps(first:15){nodes{name conclusion}}}
  ... on StatusContext {context state}
 }}}
 `;
@@ -49,6 +49,16 @@ const Check = Schema.Union([
   Schema.Struct({
     name: Schema.String,
     status: Schema.String,
+    steps: Schema.optionalKey(
+      Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            name: Schema.String,
+            conclusion: Schema.NullOr(Schema.String),
+          })
+        ),
+      })
+    ),
     conclusion: Schema.NullOr(Schema.String),
   }),
   Schema.Struct({ context: Schema.String, state: Schema.String }),
@@ -69,7 +79,11 @@ const common = {
   number: Schema.Int,
   state: Schema.Literal("OPEN"),
   author: Schema.NullOr(
-    Schema.Struct({ login: Schema.String, __typename: Schema.String })
+    Schema.Struct({
+      login: Schema.String,
+      __typename: Schema.String,
+      databaseId: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    })
   ),
   authorAssociation: Schema.String,
   createdAt: Schema.String,
@@ -95,6 +109,9 @@ const PullRequest = Schema.Struct({
     nodes: Schema.Array(Schema.Struct({ path: Schema.String })),
   }),
   baseRefName: Schema.String,
+  baseRefOid: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
+  viewerDidAuthor: Schema.Boolean,
+  isCrossRepository: Schema.Boolean,
   headRefOid: Schema.String,
   isDraft: Schema.Boolean,
   mergeable: Schema.String,
@@ -178,10 +195,23 @@ function checkSummary(
   };
 }
 
+export function authorship(
+  pr: Pick<typeof PullRequest.Type, "viewerDidAuthor" | "authorAssociation"> & {
+    readonly author: { readonly __typename: string } | null;
+  }
+) {
+  return {
+    ownPR: pr.viewerDidAuthor || pr.authorAssociation === "OWNER",
+    bot: pr.author?.__typename === "Bot",
+  };
+}
+
 function pullFacts(pr: typeof PullRequest.Type) {
   return {
     changedPaths: pr.files.nodes.map(({ path }) => path),
     base: pr.baseRefName,
+    ...authorship(pr),
+    crossRepository: pr.isCrossRepository,
     draft: pr.isDraft,
     mergeable: pr.mergeable,
     ci: checkSummary(pr.commits.nodes[0].commit),
@@ -204,6 +234,7 @@ function itemFacts(item: WorkItem, contributors: ReadonlyMap<string, number>) {
       : (item.author?.login ?? null);
   const details = {
     author,
+    authorId: item.author?.databaseId,
     association: item.authorAssociation,
     contributions:
       author === null ? null : (contributors.get(author.toLowerCase()) ?? 0),
@@ -237,6 +268,9 @@ const Sources = Schema.fromJsonString(
 function sourceQuery(revision: string, changedPaths: Iterable<string>) {
   const paths = new Set(["package.json"]);
   for (const path of changedPaths) {
+    if (/^\.github\/workflows\/[\w.-]+\.ya?ml$/u.test(path)) {
+      paths.add(path);
+    }
     const src = path.indexOf("src/");
     if (
       src !== -1 &&
@@ -257,6 +291,31 @@ function sourceQuery(revision: string, changedPaths: Iterable<string>) {
   };
 }
 
+const ToolChanges = Schema.fromJsonString(
+  Schema.Struct({
+    files: Schema.Array(
+      Schema.Struct({
+        filename: Schema.String,
+        patch: Schema.optionalKey(Schema.String),
+      })
+    ),
+  })
+);
+
+function toolingPatches(comparison: typeof ToolChanges.Type) {
+  return comparison.files
+    .filter(({ filename }) =>
+      /^(?:\.github\/workflows\/[\w.-]+\.ya?ml|\.prototools|package\.json|pnpm-workspace\.yaml)$/u.test(
+        filename
+      )
+    )
+    .map(({ filename, patch }) => ({
+      filename,
+      patch:
+        patch !== undefined && patch.length <= 8000 ? patch : "unavailable",
+    }));
+}
+
 export const readBriefingEvidence = Effect.fn("Nestor.readBriefingEvidence")(
   function* (repo: string, refs: readonly EvidenceRef[]) {
     const runner = yield* CommandRunner;
@@ -272,9 +331,10 @@ export const readBriefingEvidence = Effect.fn("Nestor.readBriefingEvidence")(
       }
       return result.stdout;
     });
+    const tooling = new Map<number, ReturnType<typeof toolingPatches>>();
     const facts = new Map<number, ReturnType<typeof itemFacts>>();
     if (refs.length === 0) {
-      return { facts, baseline: undefined };
+      return { tooling, facts, baseline: undefined };
     }
     const [owner, name] = repo.split("/");
     // BOUNDARY: Contributors are commit authors, distinct from GitHub's issue association.
@@ -331,11 +391,31 @@ export const readBriefingEvidence = Effect.fn("Nestor.readBriefingEvidence")(
         ) {
           return yield* Effect.fail(failure);
         }
-        facts.set(item.number, itemFacts(item, contributors));
+        const details = itemFacts(item, contributors);
+        facts.set(item.number, details);
+        if (
+          !baseline.isPrivate &&
+          item.headRefOid !== undefined &&
+          !item.isCrossRepository &&
+          details.author === "renovate[bot]"
+        ) {
+          // BOUNDARY: GitHub comparisons are pinned to both commits and may omit patches.
+          const comparison = yield* api([
+            "--cache",
+            "24h",
+            `repos/${repo}/compare/${item.baseRefOid}...${item.headRefOid}`,
+          ]).pipe(
+            Effect.flatMap(Schema.decodeUnknownEffect(ToolChanges)),
+            Effect.option
+          );
+          if (Option.isSome(comparison)) {
+            tooling.set(item.number, toolingPatches(comparison.value));
+          }
+        }
       }
     }
     if (!baseline || baseline.isPrivate) {
-      return { facts, baseline };
+      return { tooling, facts, baseline };
     }
     const source = sourceQuery(
       baseline.revision,
@@ -365,6 +445,6 @@ export const readBriefingEvidence = Effect.fn("Nestor.readBriefingEvidence")(
             : [];
         })
       : [];
-    return { facts, baseline: { ...baseline, excerpts } };
+    return { tooling, facts, baseline: { ...baseline, excerpts } };
   }
 );

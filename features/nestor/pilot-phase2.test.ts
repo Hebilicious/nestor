@@ -36,6 +36,7 @@ import {
   step,
   stringStepArgument,
 } from "../support/manifest.ts";
+import { nestorSkillText } from "../support/nestor-skill.ts";
 import { registerFeature } from "../support/vitest-adapter.ts";
 
 interface PilotPhase2World {
@@ -232,10 +233,12 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
           world.snapshots.push({
             defaultBranch: "main",
             files: {
-              agentsMdText: null,
+              nestorSkillText,
+              agentsMdText:
+                "# Project\n[Nestor](.agents/skills/nestor/SKILL.md)",
               cargoTomlText: null,
               ciWorkflowText: null,
-              hasSkillsDir: false,
+              hasSkillsDir: true,
               jsrJsonText: null,
               kazixConfigText: null,
               kazixPklText: null,
@@ -251,7 +254,7 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
               readmeText: "# vue-query-nuxt",
               releaseWorkflowText: null,
               renovateConfigText: null,
-              skillNames: [],
+              skillNames: ["nestor"],
             },
             isArchived: false,
             issues: [

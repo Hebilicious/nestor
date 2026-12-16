@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer, Schema } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { DecisionClassifier } from "./classifier.ts";
 import {
@@ -52,7 +53,8 @@ function makeIssue(
 
 function emptyRepoFiles() {
   return {
-    agentsMdText: "# AGENTS",
+    nestorSkillText,
+    agentsMdText: "# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)",
     cargoTomlText: null,
     ciWorkflowText: null,
     hasSkillsDir: true,
@@ -71,7 +73,7 @@ function emptyRepoFiles() {
     readmeText: "# vue-query-nuxt",
     releaseWorkflowText: "uses: actions/create-github-app-token",
     renovateConfigText: "{}",
-    skillNames: [],
+    skillNames: ["nestor"],
   };
 }
 

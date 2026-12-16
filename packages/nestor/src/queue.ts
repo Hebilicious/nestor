@@ -268,8 +268,15 @@ export function claimNextJob(
       > => {
         reapExpiredLeasesSync(tx, nowMs, maxAttempts);
 
-        const nextJob = tx.findNextQueuedJob(input.repo);
-        if (nextJob === null) {
+        const nextJob =
+          input.jobId === undefined
+            ? tx.findNextQueuedJob(input.repo)
+            : tx.getLedgerJob(input.jobId);
+        if (
+          nextJob === null ||
+          nextJob.status !== "queued" ||
+          (input.repo !== undefined && nextJob.repo !== input.repo)
+        ) {
           return Result.succeed({ job: null });
         }
 
@@ -553,8 +560,47 @@ function buildReportUpdatePayload(params: {
     shadowDecision:
       params.input.shadowDecision ?? params.existing.shadowDecision,
     status: params.finalStatus,
-    summary: params.input.summary ?? params.existing.summary,
+    summary:
+      params.existing.kind === "skills" &&
+      (params.finalStatus === "running" || params.finalStatus === "queued")
+        ? params.existing.summary
+        : (params.input.summary ?? params.existing.summary),
     updatedAt: params.nowIso,
+  };
+}
+
+function resolveSkillsReport(
+  tx: SyncStoreTx,
+  job: AgentLedgerRecord,
+  input: JobsReportInput
+): JobsReportInput {
+  if (
+    job.kind !== "skills" ||
+    input.outcome !== "pr_opened" ||
+    input.refNumber === undefined ||
+    input.headSha === undefined
+  ) {
+    return input;
+  }
+  const prior = tx
+    .listLedgerJobs()
+    .find(
+      (row) =>
+        row.id !== job.id &&
+        row.repo === job.repo &&
+        row.kind === job.kind &&
+        row.refNumber === input.refNumber &&
+        row.headSha === input.headSha &&
+        (row.status === "needs_review" || row.status === "done")
+    );
+  if (prior === undefined) {
+    return input;
+  }
+  return {
+    claimToken: input.claimToken,
+    id: job.id,
+    outcome: "done",
+    summary: `Reused PR #${String(input.refNumber)} at ${input.headSha}, tracked by ${prior.id}`,
   };
 }
 
@@ -578,7 +624,8 @@ function applyJobReportSync(params: {
   }
 
   const existing = existingResult.success;
-  const nextReviewFamily = params.input.reviewFamily ?? existing.reviewFamily;
+  const input = resolveSkillsReport(params.tx, existing, params.input);
+  const nextReviewFamily = input.reviewFamily ?? existing.reviewFamily;
   const transitioned = evaluateJobReportTransition({
     attempts: existing.attempts,
     claimToken: existing.claimToken,
@@ -586,21 +633,21 @@ function applyJobReportSync(params: {
     implFamily: existing.implFamily,
     maxAttempts: params.maxAttempts,
     maxRounds: params.maxRounds,
-    outcome: params.input.outcome,
+    outcome: input.outcome,
     reviewFamily: nextReviewFamily,
     round: existing.round,
   });
 
   const finalStatus: JobStatus =
-    params.input.outcome === "changes_requested" &&
+    input.outcome === "changes_requested" &&
     existing.round > params.maxRounds &&
     transitioned.status === "queued"
       ? "blocked"
       : transitioned.status;
 
   const nowIso = isoFromMillis(params.nowMs);
-  const resolvedRef = params.input.refNumber ?? existing.refNumber;
-  const resolvedSha = params.input.headSha ?? existing.headSha;
+  const resolvedRef = input.refNumber ?? existing.refNumber;
+  const resolvedSha = input.headSha ?? existing.headSha;
   const modelsConfig = parseModelsConfig(
     params.tx.getRuntimeConfig("models")?.value ?? null
   );
@@ -619,7 +666,7 @@ function applyJobReportSync(params: {
     buildReportUpdatePayload({
       existing,
       finalStatus,
-      input: params.input,
+      input,
       modelsConfig,
       nextReviewFamily,
       nowIso,
@@ -633,7 +680,7 @@ function applyJobReportSync(params: {
   if (updated === null) {
     return Result.fail(
       NestorValidationErrorSchema.make({
-        message: `Concurrent lease change invalidated report for job "${params.input.id}".`,
+        message: `Concurrent lease change invalidated report for job "${input.id}".`,
       })
     );
   }
@@ -641,7 +688,7 @@ function applyJobReportSync(params: {
   const nextJobResult = enqueueFollowupReviewSync({
     existing,
     generatedReviewId: params.generatedReviewId,
-    input: params.input,
+    input,
     modelsConfig,
     nowIso,
     resolvedRef,
@@ -655,7 +702,10 @@ function applyJobReportSync(params: {
 
   return Result.succeed({
     id: updated.id,
-    nextJobId: nextJobResult.success,
+    nextJobId:
+      input.outcome === "quota_limit" && updated.status === "queued"
+        ? updated.id
+        : nextJobResult.success,
     round: updated.round,
     status: updated.status,
   });

@@ -18,6 +18,7 @@ import type {
 import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
+import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { decisionPrompt, readBriefing, readDecisions } from "./briefing.ts";
 import { CommandRunner } from "./command-runner.ts";
@@ -124,7 +125,7 @@ function makeControlPlaneLayer(options: {
       digestGet: (): Effect.Effect<DigestGetOutput> =>
         Effect.succeed(options.digest ?? { projects: [], totalItems: 0 }),
       inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [] }),
+        Effect.succeed({ items: [activeProject] }),
       inventorySync: unusedMethod,
       jobsApprove: unusedMethod,
       jobsClaim: options.claimHandler,
@@ -529,6 +530,7 @@ testEffect(
         },
       });
       let changedHead = false;
+      let viewerDidAuthor = false;
       const reports: string[] = [];
       const runner = CommandRunner.of({
         run: ({ args }) => {
@@ -537,7 +539,7 @@ testEffect(
           ) {
             const common = {
               state: "OPEN",
-              author: { login: "dev", __typename: "User" },
+              author: { login: "dev", __typename: "User", databaseId: 123 },
               authorAssociation: "NONE",
               createdAt: "2025-02-02T00:00:00Z",
               updatedAt: "2025-06-01T00:00:00Z",
@@ -554,7 +556,10 @@ testEffect(
             const pr = {
               ...common,
               files: { nodes: [{ path: "src/module.ts" }] },
+              viewerDidAuthor,
               baseRefName: "main",
+              baseRefOid: "d".repeat(40),
+              isCrossRepository: false,
               headRefOid: job.headSha,
               isDraft: false,
               mergeable: "MERGEABLE",
@@ -562,7 +567,8 @@ testEffect(
               latestReviews: {
                 nodes: [
                   {
-                    author: { login: "owner" },
+                    author: { login: "owner", __typename: "User" },
+                    viewerDidAuthor: false,
                     state: "APPROVED",
                     submittedAt: common.updatedAt,
                     commit: { oid: job.headSha },
@@ -647,6 +653,25 @@ testEffect(
                 data: {
                   repository: { f0: null, f1: { text: "lookup(rootDir)" } },
                 },
+              }),
+            });
+          }
+          if (
+            args.some((arg) =>
+              arg.endsWith(`/compare/${"d".repeat(40)}...${job.headSha}`)
+            )
+          ) {
+            return Effect.succeed({
+              exitCode: 0,
+              stderr: "",
+              stdout: JSON.stringify({
+                files: [
+                  {
+                    filename: ".github/workflows/release.yml",
+                    patch: "+ uses: tool/setup@v2",
+                  },
+                  { filename: "pnpm-lock.yaml", patch: "lock noise" },
+                ],
               }),
             });
           }
@@ -760,9 +785,41 @@ testEffect(
         /Upgrade dependencies.*renovate\[bot\].*"contributions":1.*SUCCESS/u
       );
       assert.match(lines, /"contributions":3/u);
-      const prompt = decisionPrompt(repo, decisions);
+      const prompt = decisionPrompt(activeProject, decisions);
       assert.match(prompt, /Do not use tools/u);
+      assert.match(
+        prompt,
+        /Open PRs .*Open issues .*Downloads .*Repo age[\s\S]*Kazix .*Proto .*Skills .*README .*Website[\s\S]*## Open Issues[\s\S]*## Actionable[\s\S]*Modernize the library FIRST/u
+      );
+      assert.match(lines, /contextOnly.*Old.*PENDING/u);
+      assert.match(lines, /"openPrs":4,"openIssues":1,"downloads30d":null/u);
+      assert.match(
+        lines,
+        /Checks commit authors.*"moon":"2.6.9".*"websiteSource":true/u
+      );
+      assert.match(
+        lines,
+        /Respect srcDir.*reimplement.*Co-authored-by: dev <123\+dev@users.noreply.github.com>/u
+      );
+      assert.doesNotMatch(
+        lines,
+        /Upgrade dependencies.*Co-authored-by|lock noise/u
+      );
+      assert.match(lines, /Upgrade dependencies.*tool\/setup@v2/u);
+      assert.doesNotMatch(lines, /Respect srcDir.*tool\/setup/u);
       assert.match(prompt, /Fix types .*118.*lookup\(rootDir\)/u);
+      viewerDidAuthor = true;
+      const own = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      const ownLines = own.map((decision) => decision.line).join("\n");
+      assert.match(ownLines, /Respect srcDir.*"ownPR":true/u);
+      assert.match(ownLines, /contextOnly.*Old.*"ownPR":true/u);
+      assert.doesNotMatch(
+        ownLines,
+        /reimplement independently|Co-authored-by|External contribution requires review/u
+      );
       changedHead = true;
       const stale = yield* readDecisions(repo).pipe(
         Effect.provideService(CommandRunner, runner),
@@ -783,6 +840,38 @@ testEffect(
 );
 
 const configuredRepo = {
+  pullRequests: {
+    nodes: [
+      {
+        number: 9,
+        author: { login: "owner", __typename: "User" },
+        viewerDidAuthor: false,
+        authorAssociation: "OWNER",
+        createdAt: "2025-01-01",
+        updatedAt: "2025-02-01",
+        isCrossRepository: false,
+        commits: {
+          nodes: [
+            {
+              commit: {
+                oid: "b".repeat(40),
+                statusCheckRollup: { state: "PENDING" },
+              },
+            },
+          ],
+        },
+      },
+    ],
+  },
+  description: "Checks commit authors",
+  createdAt: "2025-02-01T00:00:00Z",
+  stargazerCount: 7,
+  homepageUrl: null,
+  proto: { text: 'moon = "2.6.9"\n[settings]\nauto-install = true' },
+  moon: { __typename: "Blob" },
+  moonYaml: null,
+  website: { __typename: "Tree" },
+  readme: { text: "# Project" },
   agents: { text: "# Instructions" },
   skills: {
     entries: [{ object: { entries: [{ name: "SKILL.md", type: "blob" }] } }],

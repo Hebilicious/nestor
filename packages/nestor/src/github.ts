@@ -130,6 +130,7 @@ export interface GitHubPullRequestSummary {
 
 export interface GitHubRepoFilesSummary {
   readonly agentsMdText: string | null;
+  readonly nestorSkillText: string | null;
   readonly cargoTomlText: string | null;
   readonly ciWorkflowText: string | null;
   readonly hasSkillsDir: boolean;
@@ -433,6 +434,7 @@ const RawPullRequestSchema = Schema.Struct({
 
 const RawRepositorySchema = Schema.Struct({
   agentsMd: Schema.NullOr(BlobObjectSchema),
+  nestorSkill: Schema.NullOr(BlobObjectSchema),
   cargoToml: Schema.NullOr(BlobObjectSchema),
   ciYaml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
   ciYml: Schema.optionalKey(Schema.NullOr(BlobObjectSchema)),
@@ -642,6 +644,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
     ciYml: object(expression: "HEAD:.github/workflows/ci.yml") { ... on Blob { text } }
     ciYaml: object(expression: "HEAD:.github/workflows/ci.yaml") { ... on Blob { text } }
     readmeMd: object(expression: "HEAD:README.md") { ... on Blob { text } }
+    nestorSkill: object(expression: "HEAD:.agents/skills/nestor/SKILL.md") { ... on Blob { text } }
     agentsMd: object(expression: "HEAD:AGENTS.md") { ... on Blob { text } }
     skillsDir: object(expression: "HEAD:.agents/skills") { ... on Tree { entries { name } } }
   }
@@ -804,6 +807,7 @@ function extractFilesSummary(
   const skillsEntries = raw.skillsDir?.entries;
   return {
     agentsMdText: blobText(raw.agentsMd),
+    nestorSkillText: blobText(raw.nestorSkill),
     cargoTomlText: blobText(raw.cargoToml),
     ciWorkflowText: firstBlobText([raw.ciYml, raw.ciYaml]),
     hasSkillsDir: skillsEntries !== undefined && skillsEntries.length > 0,

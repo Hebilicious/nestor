@@ -25,6 +25,15 @@ fileGroups:
     - "pnpm-workspace.yaml"
 
 tasks:
+  install-nestor-skill:
+    description: "Install the Nestor project skill and guide link in a Git checkout."
+    command: "nu"
+    args: ["tools/install-nestor-skill.nu"]
+    toolchains: ["system"]
+    options:
+      cache: false
+      runInCI: "skip"
+
   verify:
     description: "Every repository-wide check: formatting, lint, types, Effect diagnostics, decision numbering, catalog conformance, builds, and authorship."
     command: "noop"

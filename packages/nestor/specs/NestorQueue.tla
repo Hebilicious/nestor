@@ -83,6 +83,18 @@ ExhaustAttempts(j) ==
   /\ status' = [status EXCEPT ![j] = "failed"]
   /\ UNCHANGED <<holder, attempts, round, implFam, revFam>>
 
+ReportFailure(j) ==
+  /\ status[j] \in {"claimed", "running"}
+  /\ status' = [status EXCEPT ![j] = "failed"]
+  /\ holder' = [holder EXCEPT ![j] = Null]
+  /\ UNCHANGED <<attempts, round, implFam, revFam>>
+
+RetrySkills(j) ==
+  /\ status[j] = "failed"
+  /\ attempts[j] < MaxAttempts
+  /\ status' = [status EXCEPT ![j] = "queued"]
+  /\ UNCHANGED <<holder, attempts, round, implFam, revFam>>
+
 TerminalStutter ==
   /\ \A j \in Jobs : status[j] \in {"needs_review", "done", "blocked", "failed"}
   /\ UNCHANGED vars
@@ -95,6 +107,8 @@ Next ==
   \/ \E j \in Jobs : ReportChangesRequested(j)
   \/ \E j \in Jobs : ReportDone(j)
   \/ \E j \in Jobs : ExhaustAttempts(j)
+  \/ \E j \in Jobs : ReportFailure(j)
+  \/ \E j \in Jobs : RetrySkills(j)
   \/ TerminalStutter
 
 Spec == Init /\ [][Next]_vars

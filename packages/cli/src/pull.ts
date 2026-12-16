@@ -8,6 +8,7 @@ import { parseModelsConfig } from "@nestor/acidcat/nestor-queue";
 import {
   OrchestratorAdapterErrorSchema,
   CommandRunner,
+  acceptsWork,
   deliverBriefing,
   readBriefing,
   readDecisions,
@@ -31,6 +32,7 @@ import { Console, Effect, Layer, Predicate, Result } from "effect";
 
 interface PullCliOptions {
   readonly inbox: boolean;
+  readonly jobId: string | undefined;
   readonly briefingOnly: boolean;
   readonly error: string | undefined;
   readonly help: boolean;
@@ -53,6 +55,7 @@ Options:
   --harness <name>          Orchestrator harness name (default: NESTOR_ORCHESTRATOR or "t3")
   --orchestrator <name>     Alias for --harness
   --repo <owner/name>       Restrict claim requests to one repository
+  --job <id>                Claim only this queued job (requires --once and --repo)
   -h, --help                Show this help text`;
 
 function readOptionalEnv(
@@ -65,11 +68,15 @@ function readOptionalEnv(
     : undefined;
 }
 
-const FLAG_KEYS = new Map<string, "intervalRaw" | "orchestrator" | "repo">([
+const FLAG_KEYS = new Map<
+  string,
+  "intervalRaw" | "orchestrator" | "repo" | "jobId"
+>([
   ["--harness", "orchestrator"],
   ["--interval", "intervalRaw"],
   ["--orchestrator", "orchestrator"],
   ["--repo", "repo"],
+  ["--job", "jobId"],
 ]);
 
 function readFlagValue(argv: readonly string[], index: number): string | null {
@@ -94,7 +101,10 @@ function splitFlagAndInlineValue(arg: string): ParsedFlagToken {
 }
 
 function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
-  const parsed = new Map<"intervalRaw" | "orchestrator" | "repo", string>();
+  const parsed = new Map<
+    "intervalRaw" | "orchestrator" | "repo" | "jobId",
+    string
+  >();
   let help = false;
   let inbox = false;
   let briefingOnly = false;
@@ -147,6 +157,7 @@ function parsePullCliArgs(argv: readonly string[]): PullCliOptions {
   }
 
   return {
+    jobId: parsed.get("jobId"),
     briefingOnly,
     inbox,
     error,
@@ -259,6 +270,20 @@ function createPullProgram(): Effect.Effect<
     daemonOptions = { ...daemonOptions, repo: cliOptions.repo };
   }
 
+  if (cliOptions.jobId !== undefined) {
+    if (
+      !cliOptions.once ||
+      cliOptions.briefingOnly ||
+      cliOptions.repo === undefined
+    ) {
+      return Effect.fail(
+        OrchestratorAdapterErrorSchema.make({
+          message: "--job requires --once and --repo in dispatch mode.",
+        })
+      );
+    }
+    daemonOptions = { ...daemonOptions, jobId: cliOptions.jobId };
+  }
   if (cliOptions.briefingOnly) {
     const { repo } = cliOptions;
     const threadId = readOptionalEnv(process.env, "NESTOR_BRIEFING_THREAD");
@@ -275,12 +300,19 @@ function createPullProgram(): Effect.Effect<
         return yield* Console.log(yield* readBriefing(repo));
       }
       const plane = yield* NestorControlPlane;
-      const repos =
-        repo === undefined
-          ? (yield* plane.inventoryList({ enabledOnly: true })).items
-              .filter((item) => item.enabled)
-              .map((item) => item.repo)
-          : [repo];
+      const inventory = yield* plane.inventoryList({ enabledOnly: true });
+      const repos = inventory.items.filter(
+        (item) =>
+          item.enabled &&
+          (repo === undefined || item.repo.toLowerCase() === repo.toLowerCase())
+      );
+      if (repo !== undefined && repos.length === 0) {
+        return yield* Effect.fail(
+          OrchestratorAdapterErrorSchema.make({
+            message: `No enabled Nestor policy for ${repo}.`,
+          })
+        );
+      }
       const runner = yield* CommandRunner;
       const models = yield* plane.configGet({ key: "models" });
       // BOUNDARY: Worker model configuration controls the available T3 providers.
@@ -295,9 +327,12 @@ function createPullProgram(): Effect.Effect<
             message: "Invalid inbox model configuration.",
           }),
       });
-      const deliver = (slug: string) =>
+      const deliver = (project: (typeof repos)[number]) =>
         Effect.gen(function* () {
-          const decisions = yield* readDecisions(slug);
+          const { repo: slug, effectiveTier, blueprint } = project;
+          const decisions = acceptsWork(project)
+            ? yield* readDecisions(slug)
+            : [];
           const delivery = yield* deliverBriefing(runner, t3Config, {
             directory: path.join(
               process.env.XDG_STATE_HOME ??
@@ -307,6 +342,8 @@ function createPullProgram(): Effect.Effect<
             ),
             reposRoot,
             repo: slug,
+            effectiveTier,
+            blueprint,
             candidates: [...routing.impl, ...routing.review],
             decisions,
             threadId,

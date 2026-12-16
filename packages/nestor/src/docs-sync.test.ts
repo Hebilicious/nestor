@@ -3,6 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
+import { nestorSkillText } from "../../../features/support/nestor-skill.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
 import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
 import { DecisionClassifier } from "./classifier.ts";
@@ -43,7 +44,8 @@ function makeDocsTestSnapshot(
   return {
     defaultBranch: "main",
     files: {
-      agentsMdText: `# AGENTS\n\n${startMarkerTag(AGENTS_CORE_MARKER)}\ncore\n${endMarkerTag(AGENTS_CORE_MARKER)}\n`,
+      nestorSkillText,
+      agentsMdText: `# AGENTS\n[Nestor](.agents/skills/nestor/SKILL.md)\n\n${startMarkerTag(AGENTS_CORE_MARKER)}\ncore\n${endMarkerTag(AGENTS_CORE_MARKER)}\n`,
       cargoTomlText: null,
       ciWorkflowText:
         "uses: actions/checkout@0123456789abcdef0123456789abcdef01234567",
@@ -69,7 +71,7 @@ function makeDocsTestSnapshot(
       ),
       releaseWorkflowText: "uses: Hebilicious/kazix@v1",
       renovateConfigText: '{"extends": ["github>Hebilicious/renovate-config"]}',
-      skillNames: [...CANONICAL_SKILLS],
+      skillNames: ["nestor", ...CANONICAL_SKILLS],
     },
     isArchived: overrides.isArchived ?? false,
     issues: [],
