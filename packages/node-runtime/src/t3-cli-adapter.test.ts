@@ -2927,12 +2927,17 @@ testEffect(
   "Synchronous non-quota MCP send errors are checkpointed and capped",
   () =>
     Effect.gen(function* () {
-      const { poll, actions, state } = yield* inboxFixture();
+      const { poll, actions, server, state } = yield* inboxFixture();
       state.sendError = true;
       assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
       assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
       assert.equal(yield* poll("h"), "unchanged");
       assert.deepEqual(actions, ["create", "send", "send"]);
+      const sendIds = server.calls
+        .filter((call) => call.name === "t3_thread_send")
+        .map((call) => call.args?.clientRequestId);
+      assert.equal(sendIds.length, 2);
+      assert.equal(sendIds[0], sendIds[1]);
       state.sendError = false;
       assert.equal(yield* poll("h", "i"), "sent");
       assert.deepEqual(actions, ["create", "send", "send", "send"]);

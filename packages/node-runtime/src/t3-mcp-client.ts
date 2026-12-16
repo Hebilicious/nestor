@@ -1263,8 +1263,12 @@ function finalizeSendResult(
     };
   }
   if (pending !== null && "failedError" in pending) {
+    const checkpoint = failedDeliveryState(state, attempts);
     return {
-      state: failedDeliveryState(state, attempts),
+      state:
+        checkpoint.retry === true
+          ? { ...checkpoint, generation: Math.max(0, state.generation - 1) }
+          : checkpoint,
       delivery: "failed" as const,
       error: pending.failedError,
     };
