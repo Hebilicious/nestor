@@ -2506,6 +2506,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     timedOut: false,
     errorItemOnly: false,
     titleOnlyQuota: false,
+    sendError: false,
     requests: 0,
     busy: false,
   };
@@ -2575,6 +2576,13 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     actions.push("create");
     return { content: [], structuredContent: { threadId: "pilot" } };
   };
+  const sendResult = () =>
+    state.sendError
+      ? {
+          isError: true,
+          content: [{ type: "text", text: "Transport failure" }],
+        }
+      : { content: [], structuredContent: { runId: "briefing" } };
   const server = makeFakeT3McpFetch((name, args) => {
     if (name.startsWith("t3_project_") || name === "t3_thread_launch") {
       return projectCall(name, args);
@@ -2617,11 +2625,11 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     if (name === "t3_thread_organize") {
       settled = args?.action === "settle";
       actions.push(settled ? "settle" : "unsettle");
-    } else {
-      assert.equal(name, "t3_thread_send");
-      actions.push("send");
+      return { content: [], structuredContent: { runId: "briefing" } };
     }
-    return { content: [], structuredContent: { runId: "briefing" } };
+    assert.equal(name, "t3_thread_send");
+    actions.push("send");
+    return sendResult();
   });
   const runner = CommandRunner.of({
     run: ({ command, args }) => {
@@ -2913,6 +2921,35 @@ testEffect(
       assert.ok(Result.isFailure(yield* Effect.result(poll("g"))));
       assert.equal(yield* poll("g"), "unchanged");
       assert.deepEqual(actions, ["create", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "Synchronous non-quota MCP send errors are checkpointed and capped",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state } = yield* inboxFixture();
+      state.sendError = true;
+      assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
+      assert.ok(Result.isFailure(yield* Effect.result(poll("h"))));
+      assert.equal(yield* poll("h"), "unchanged");
+      assert.deepEqual(actions, ["create", "send", "send"]);
+      state.sendError = false;
+      assert.equal(yield* poll("h", "i"), "sent");
+      assert.deepEqual(actions, ["create", "send", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "New decisions keep a full retry budget after a prior delayed non-quota failure",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      errors.push("Service unavailable", "Service unavailable");
+      state.timedOut = true;
+      assert.equal(yield* poll("j"), "pending");
+      assert.equal(yield* poll("j", "k"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("j", "k"), "sent");
+      assert.deepEqual(actions, ["create", "send", "send", "send"]);
     }).pipe(Effect.scoped)
 );
 testEffect(

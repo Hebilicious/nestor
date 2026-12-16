@@ -1025,7 +1025,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
     }).pipe(Effect.result);
     if (Result.isFailure(attempt)) {
       if (!Predicate.isTagged(attempt.failure, "QuotaLimitError")) {
-        return yield* Effect.fail(attempt.failure);
+        return { failedError: attempt.failure };
       }
       exhausted.add(current);
       continue;
@@ -1215,7 +1215,10 @@ function planInbox(
   const { latestQuotaFailed, pendingIncomplete, pendingQuotaFailed, thread } =
     inspectPendingRun(snapshot, previous);
   const baseFailures = priorFailureCount(previous, keys);
-  const nonQuotaPendingFailure = pendingIncomplete && !pendingQuotaFailed;
+  const pendingSameKeys =
+    previous !== undefined && sameKeys(previous.keys, keys);
+  const nonQuotaPendingFailure =
+    pendingIncomplete && !pendingQuotaFailed && pendingSameKeys;
   const attempts = nonQuotaPendingFailure ? baseFailures + 1 : baseFailures;
   const retryCapped =
     nonQuotaPendingFailure && attempts >= MAX_INBOX_FAILED_ATTEMPTS;
@@ -1247,12 +1250,24 @@ function finalizeSendResult(
   pending:
     | "exhausted"
     | "failed"
+    | { readonly failedError: OrchestratorAdapterError }
     | { readonly runId: string; readonly exhausted: string[] }
     | null,
   attempts: number
 ) {
   if (pending === "exhausted" || pending === "failed") {
-    return { state: failedDeliveryState(state, attempts), delivery: pending };
+    return {
+      state: failedDeliveryState(state, attempts),
+      delivery: pending,
+      error: undefined,
+    };
+  }
+  if (pending !== null && "failedError" in pending) {
+    return {
+      state: failedDeliveryState(state, attempts),
+      delivery: "failed" as const,
+      error: pending.failedError,
+    };
   }
   if (pending !== null) {
     return {
@@ -1266,9 +1281,10 @@ function finalizeSendResult(
             }
           : { ...state, pending },
       delivery: "pending" as const,
+      error: undefined,
     };
   }
-  return { state, delivery: "sent" as const };
+  return { state, delivery: "sent" as const, error: undefined };
 }
 
 const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
@@ -1497,7 +1513,9 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
   }
   if (next.delivery === "failed") {
     return yield* Effect.fail(
-      adapterError("T3 did not complete inbox delivery.")
+      "error" in next && next.error !== undefined
+        ? next.error
+        : adapterError("T3 did not complete inbox delivery.")
     );
   }
   return next.delivery;
