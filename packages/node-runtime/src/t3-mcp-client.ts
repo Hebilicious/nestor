@@ -1281,11 +1281,7 @@ function finalizeSendResult(
     return {
       state:
         checkpoint.retry === true
-          ? {
-              ...checkpoint,
-              generation: Math.max(0, state.generation - 1),
-              retryRequestId: pending.clientRequestId,
-            }
+          ? { ...checkpoint, retryRequestId: pending.clientRequestId }
           : checkpoint,
       delivery: "failed" as const,
       error: pending.failedError,
