@@ -10,7 +10,10 @@ import type {
   NestorStorageError,
   ProjectDigestGroup,
 } from "./contracts.ts";
-import { parseRenovateBatchMetadata } from "./renovate-batch.ts";
+import {
+  SUPERSEDED_RENOVATE_BATCH_PREFIX,
+  parseRenovateBatchMetadata,
+} from "./renovate-batch.ts";
 import { NestorStore } from "./store.ts";
 
 type DigestBucket = "pending" | "shipped" | "worthReview" | "blocked";
@@ -77,7 +80,7 @@ function isSupersededRenovateBatch(row: AgentLedgerRecord): boolean {
     row.kind === "renovate" &&
     row.status === "done" &&
     row.idempotencyKey.startsWith(`${row.repo}:renovate-batch:`) &&
-    (row.summary ?? "").startsWith("Superseded stale Renovate batch")
+    (row.summary ?? "").startsWith(SUPERSEDED_RENOVATE_BATCH_PREFIX)
   );
 }
 

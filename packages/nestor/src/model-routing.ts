@@ -57,8 +57,8 @@ export const DEFAULT_MODELS_CONFIG: ModelsConfig = {
   review: [
     {
       family: "openai",
-      model: "gpt-6.2-sol",
-      options: { reasoningEffort: "medium" },
+      model: "gpt-6.3-astra",
+      options: { reasoningEffort: "low" },
       provider: "codex",
     },
     {

@@ -154,6 +154,9 @@ export function parseRenovateBatchMetadata(
   return Option.isSome(decoded) ? decoded.value.renovateBatch : null;
 }
 
+export const SUPERSEDED_RENOVATE_BATCH_PREFIX =
+  "Superseded stale Renovate batch";
+
 /**
  * Enforce at most one active (`queued`, `claimed`, or `running`) dedicated
  * Renovate batch session per repository.

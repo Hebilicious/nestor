@@ -299,9 +299,9 @@ Seeded in `runtime_config['models']` to match `/home/heb/.agents/AGENTS.md` (no 
   "reviewerPool": [
     {
       "provider": "codex",
-      "model": "gpt-6.2-sol",
+      "model": "gpt-6.3-astra",
       "family": "gpt",
-      "options": { "reasoningEffort": "medium" }
+      "options": { "reasoningEffort": "low" }
     },
     {
       "provider": "claudeAgent",

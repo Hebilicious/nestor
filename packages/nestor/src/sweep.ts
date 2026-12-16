@@ -89,6 +89,7 @@ import {
   selectReleaseTargets,
 } from "./release-verify.ts";
 import {
+  SUPERSEDED_RENOVATE_BATCH_PREFIX,
   buildRenovateBatchSpec,
   encodeRenovateBatchMetadata,
   findQueuedRenovateBatchJobs,
@@ -1438,8 +1439,7 @@ function enqueueRenovateBatchJob(params: {
         retireStaleQueuedRenovateBatchesSync({
           nowIso: params.nowIso,
           queuedBatches,
-          reason:
-            "Superseded stale Renovate batch: no blocked Renovate PRs remain",
+          reason: `${SUPERSEDED_RENOVATE_BATCH_PREFIX}: no blocked Renovate PRs remain`,
           tx,
         });
         return false;
@@ -1452,7 +1452,7 @@ function enqueueRenovateBatchJob(params: {
       retireStaleQueuedRenovateBatchesSync({
         nowIso: params.nowIso,
         queuedBatches,
-        reason: `Superseded stale Renovate batch by ${spec.summary}`,
+        reason: `${SUPERSEDED_RENOVATE_BATCH_PREFIX} by ${spec.summary}`,
         tx,
       });
       if (tx.getLedgerJobByKey(spec.idempotencyKey) !== null) {

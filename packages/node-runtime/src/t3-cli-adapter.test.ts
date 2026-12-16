@@ -68,7 +68,7 @@ function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
     reviewFamily: "openai",
     reviewModel: {
       family: "openai",
-      model: "gpt-6.2-sol",
+      model: "gpt-6.3-astra",
       options: { reasoningEffort: "low" },
       provider: "codex",
     },
@@ -2505,6 +2505,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     interrupted: false,
     timedOut: false,
     errorItemOnly: false,
+    titleOnlyQuota: false,
     requests: 0,
     busy: false,
   };
@@ -2521,7 +2522,8 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
               {
                 runId: "briefing",
                 type: state.errorItemOnly ? "error" : "assistant_message",
-                text: failure,
+                title: state.titleOnlyQuota ? "Usage limit reached" : null,
+                text: state.titleOnlyQuota ? null : failure,
               },
             ],
       thread: {
@@ -2856,6 +2858,76 @@ testEffect(
       state.timedOut = false;
       assert.equal(yield* poll("d"), "sent");
       assert.deepEqual(actions, ["create", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "Repeated non-quota failures stop spamming the inbox until decisions change",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      errors.push("Service unavailable", "Service unavailable");
+      state.timedOut = true;
+      assert.equal(yield* poll("d"), "pending");
+      assert.equal(yield* poll("d"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("d"), "unchanged");
+      assert.equal(yield* poll("d"), "unchanged");
+      assert.deepEqual(actions, ["create", "send", "send"]);
+      assert.equal(yield* poll("d", "e"), "sent");
+      assert.deepEqual(actions, ["create", "send", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "Repeated exhaustion caps retries and prefers another provider on recovery",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, errors } = yield* inboxFixture();
+      errors.push(
+        "quota reached",
+        "Credit balance is too low",
+        "last status: 429",
+        "quota reached",
+        "Credit balance is too low",
+        "last status: 429"
+      );
+      assert.ok(Result.isFailure(yield* Effect.result(poll("d"))));
+      assert.ok(Result.isFailure(yield* Effect.result(poll("d"))));
+      const sendsAfterCap = actions.filter((entry) => entry === "send").length;
+      assert.equal(sendsAfterCap, 6);
+      assert.equal(yield* poll("d"), "unchanged");
+      assert.equal(
+        actions.filter((entry) => entry === "send").length,
+        sendsAfterCap
+      );
+      assert.equal(yield* poll("d", "e"), "sent");
+      assert.deepEqual(actions.slice(-2), ["claudeAgent", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "Repeated synchronous non-quota failures stop retrying after the cap",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, errors } = yield* inboxFixture();
+      errors.push("Service unavailable", "Service unavailable");
+      assert.ok(Result.isFailure(yield* Effect.result(poll("g"))));
+      assert.ok(Result.isFailure(yield* Effect.result(poll("g"))));
+      assert.equal(yield* poll("g"), "unchanged");
+      assert.deepEqual(actions, ["create", "send", "send"]);
+    }).pipe(Effect.scoped)
+);
+testEffect(
+  "Title-only usage limit error activity items trigger inbox failover",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      state.errorItemOnly = true;
+      state.titleOnlyQuota = true;
+      errors.push("opaque failure");
+      state.timedOut = true;
+      assert.equal(yield* poll("f"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("f"), "sent");
+      assert.deepEqual(actions.slice(-3), ["send", "antigravity", "send"]);
     }).pipe(Effect.scoped)
 );
 

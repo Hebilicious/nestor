@@ -57,7 +57,7 @@ function makeClaimedJob(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
     reviewFamily: "openai",
     reviewModel: {
       family: "openai",
-      model: "gpt-6.2-sol",
+      model: "gpt-6.3-astra",
       options: { reasoningEffort: "low" },
       provider: "codex",
     },
