@@ -7,21 +7,51 @@ const DOCS_PREFIXES = [
   ".vaporpress/",
 ] as const;
 
+const AGENT_CONFIG_PREFIXES = [".agents/", ".claude/"] as const;
+const AGENT_CONFIG_BASENAMES = new Set(["agents.md", "claude.md"]);
+
 const VAPORPRESS_BUILD_CHECK_PATTERN =
   /vaporpress|docs[-_:\s/]*build|build[-_:\s/]*docs|site[-_:\s/]*build/iu;
 
-/** Return true when a repository path belongs to documentation or VaporPress site config. */
-export function isDocsFilePath(filePath: string): boolean {
-  const normalized = filePath.replaceAll("\\", "/").toLowerCase();
+function normalizeFilePath(filePath: string): string {
+  return filePath.replaceAll("\\", "/").toLowerCase();
+}
+
+function fileBasename(normalizedPath: string): string {
+  const lastSlash = normalizedPath.lastIndexOf("/");
+  return lastSlash === -1
+    ? normalizedPath
+    : normalizedPath.slice(lastSlash + 1);
+}
+
+function isAgentGuideOrSkillPath(normalizedPath: string): boolean {
+  if (
+    AGENT_CONFIG_PREFIXES.some((prefix) => normalizedPath.startsWith(prefix))
+  ) {
+    return true;
+  }
+  return AGENT_CONFIG_BASENAMES.has(fileBasename(normalizedPath));
+}
+
+/** Return true when a path belongs to a VaporPress/documentation site directory or config. */
+export function isVaporPressSitePath(filePath: string): boolean {
+  const normalized = normalizeFilePath(filePath);
   if (DOCS_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
     return true;
   }
-  const lastSlash = normalized.lastIndexOf("/");
-  const basename =
-    lastSlash === -1 ? normalized : normalized.slice(lastSlash + 1);
-  if (basename.startsWith("vaporpress.config.")) {
+  return fileBasename(normalized).startsWith("vaporpress.config.");
+}
+
+/** Return true when a repository path belongs to user documentation or VaporPress site config. */
+export function isDocsFilePath(filePath: string): boolean {
+  const normalized = normalizeFilePath(filePath);
+  if (isAgentGuideOrSkillPath(normalized)) {
+    return false;
+  }
+  if (isVaporPressSitePath(normalized)) {
     return true;
   }
+  const basename = fileBasename(normalized);
   return basename.endsWith(".md") || basename.endsWith(".mdx");
 }
 

@@ -893,7 +893,8 @@ const readInboxThread = Effect.fn("Nestor.readInboxThread")(function* (
 ) {
   const result = yield* callT3McpTool(session, 31, "t3_thread_read", {
     threadId,
-    limit: 1,
+    view: "activity",
+    limit: 10,
   });
   return yield* decodeMcpToolResult(
     result,
@@ -910,7 +911,7 @@ function quotaFailure(snapshot: typeof ThreadResult.Type, runId: string) {
     snapshot.items.some(
       (item) =>
         item.runId === runId &&
-        item.type === "assistant_message" &&
+        (item.type === "assistant_message" || item.type === "error") &&
         isQuotaErrorText(item.text ?? "")
     )
   );

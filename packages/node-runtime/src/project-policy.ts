@@ -35,7 +35,7 @@ export function projectInstructions(project: ProjectPolicy) {
 }
 
 export const installNestorSkill =
-  "Reuse only an open, trusted Nestor skill PR. If none is open, install from the trusted source on the assigned branch based on the current default branch and create a new PR. Never reopen, copy or merge a closed PR or its branch. Use the trusted Hebilicious/nestor checkout containing the requested skill version. If main lacks it, locate the matching reviewed worktree with git worktree list and verify its Git origin and skill revision. From there run moon run app:install-nestor-skill -- <absolute target worktree root>. Verify .agents/skills/nestor/SKILL.md and its relative Markdown link in root AGENTS.md are tracked. Preserve project guidance and check the Claude skills link.";
+  "Reuse only an open, trusted Nestor skill PR. If none is open, install from the trusted source on the assigned branch based on the current default branch and create a new PR. Never reopen, copy or merge a closed PR or its branch. Use the trusted Hebilicious/nestor checkout containing the requested skill version and run moon run app:install-nestor-skill -- <absolute target worktree root>. Verify .agents/skills/nestor/SKILL.md and its relative Markdown link in root AGENTS.md are tracked. Preserve project guidance and check the Claude skills link.";
 
 export function agentSetupInstructions(project: ProjectPolicy) {
   const skills = expectedSkillsForBlueprint(project.blueprint);

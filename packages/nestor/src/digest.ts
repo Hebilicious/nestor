@@ -72,6 +72,15 @@ function isInternalDocsCheckObservation(row: AgentLedgerRecord): boolean {
   );
 }
 
+function isSupersededRenovateBatch(row: AgentLedgerRecord): boolean {
+  return (
+    row.kind === "renovate" &&
+    row.status === "done" &&
+    row.idempotencyKey.startsWith(`${row.repo}:renovate-batch:`) &&
+    (row.summary ?? "").startsWith("Superseded stale Renovate batch")
+  );
+}
+
 export function getProjectDigest(
   input: DigestGetInput
 ): Effect.Effect<DigestGetOutput, NestorStorageError, NestorStore> {
@@ -97,7 +106,10 @@ export function getProjectDigest(
       if (input.repo !== undefined && row.repo !== input.repo) {
         continue;
       }
-      if (isInternalDocsCheckObservation(row)) {
+      if (
+        isInternalDocsCheckObservation(row) ||
+        isSupersededRenovateBatch(row)
+      ) {
         continue;
       }
       const bucket = classifyDigestBucket(row.status);

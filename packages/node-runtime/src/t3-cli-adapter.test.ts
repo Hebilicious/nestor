@@ -2504,16 +2504,26 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
     legacy: false,
     interrupted: false,
     timedOut: false,
+    errorItemOnly: false,
     requests: 0,
     busy: false,
   };
   let settled = false;
   const actions: string[] = [];
   const idle = () => (state.interrupted ? "interrupted" : idleStatus);
-  const readThread = (projectId: string) => ({
+  const readThread = (projectId: string, activityView: boolean) => ({
     content: [],
     structuredContent: {
-      items: [{ runId: "briefing", type: "assistant_message", text: failure }],
+      items:
+        state.errorItemOnly && !activityView
+          ? []
+          : [
+              {
+                runId: "briefing",
+                type: state.errorItemOnly ? "error" : "assistant_message",
+                text: failure,
+              },
+            ],
       thread: {
         runtimeMode: state.legacy ? "approval-required" : "full-access",
         projectId: state.misplaced ? "nestor" : projectId,
@@ -2597,7 +2607,10 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
       assert.equal(args?.threadId, "pilot");
     }
     if (name === "t3_thread_read") {
-      return readThread(args?.threadId === "adopted" ? "second" : "project");
+      return readThread(
+        args?.threadId === "adopted" ? "second" : "project",
+        args?.view === "activity"
+      );
     }
     if (name === "t3_thread_organize") {
       settled = args?.action === "settle";
@@ -2816,6 +2829,21 @@ testEffect("Exhaustion leaves a decision due on the next poll", () =>
     assert.equal(yield* poll("d"), "sent");
     assert.equal(yield* poll("d"), "unchanged");
   }).pipe(Effect.scoped)
+);
+testEffect(
+  "Delayed and immediate 429 error activity items switch inbox providers cleanly",
+  () =>
+    Effect.gen(function* () {
+      const { poll, actions, state, errors } = yield* inboxFixture();
+      state.errorItemOnly = true;
+      errors.push("exceeded retry limit, last status: 429 Too Many Requests");
+      state.timedOut = true;
+      assert.equal(yield* poll("e"), "pending");
+      state.timedOut = false;
+      assert.equal(yield* poll("e"), "sent");
+      assert.deepEqual(actions.slice(-3), ["send", "antigravity", "send"]);
+      assert.equal(yield* poll("e"), "unchanged");
+    }).pipe(Effect.scoped)
 );
 testEffect(
   "Delayed non-quota failures leave the decision due without changing providers",
