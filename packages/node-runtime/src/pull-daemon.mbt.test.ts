@@ -16,7 +16,7 @@ import type {
 } from "@nestor/acidcat/nestor";
 import { setupEffect } from "@xstate/effect";
 import { assertTestCoverage } from "@xstate/test/paths";
-import { Deferred, Effect, Fiber, Layer, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 
 import { activeProject } from "../../../features/support/project-inventory.ts";
@@ -44,6 +44,7 @@ const POLL_INTERVAL_MS = 30_000;
 const BASE_BACKOFF_MS = 5000;
 const MAX_BACKOFF_MS = 20_000;
 const DRAIN_DELAY_MS = 1000;
+const MAX_SLEEP_OBSERVE_TURNS = 256;
 
 function unusedMethod() {
   return Effect.fail(
@@ -113,219 +114,358 @@ interface DaemonHarnessOptions {
   readonly maxCycles: number | null;
 }
 
+interface CycleGates {
+  readonly directive: Deferred.Deferred<CycleDirective>;
+  readonly pollReady: Deferred.Deferred<boolean>;
+  readonly telemetry: Deferred.Deferred<PullDaemonTelemetryEvent>;
+}
+
+const makeCycleGates = (): Effect.Effect<CycleGates> =>
+  Effect.gen(function* () {
+    return {
+      directive: yield* Deferred.make<CycleDirective>(),
+      pollReady: yield* Deferred.make<boolean>(),
+      telemetry: yield* Deferred.make<PullDaemonTelemetryEvent>(),
+    };
+  });
+
+const readClockState = () =>
+  TestClock.testClockWith((clock) => Effect.sync(() => clock.stateUnsafe()));
+
+const waitForScheduledSleep = (expectedDelayMs: number) =>
+  Effect.gen(function* () {
+    for (let turn = 0; turn < MAX_SLEEP_OBSERVE_TURNS; turn += 1) {
+      const clockState = yield* readClockState();
+      const [firstSleep] = clockState.sleeps;
+      if (firstSleep !== undefined) {
+        assert.equal(firstSleep[0] - clockState.timestamp, expectedDelayMs);
+        return;
+      }
+      yield* Effect.yieldNow;
+    }
+    assert.fail(
+      `Expected runPullDaemon to register a ${String(expectedDelayMs)}ms sleep on TestClock`
+    );
+  });
+
+interface ClaimRecord {
+  readonly daemonId: number;
+  readonly exhaustedProviders: readonly string[];
+}
+
 const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
   options: DaemonHarnessOptions
 ) {
   let jobSeq = 0;
-  let state: PullDaemonState = "polling";
-  let completedCycles = 0;
-  let consecutiveFailures = 0;
-  let exhaustedProviders: readonly string[] = [];
-  let lastError: string | null = null;
-  let nextDelayMs = 0;
-  let lastClaimExhaustedProviders: readonly string[] | null = null;
+  let activeDaemonId = 0;
   let pendingQuotaError: { readonly provider: string } | null = null;
   let pendingFollowUpJob = false;
-  interface CycleGates {
-    readonly directive: Deferred.Deferred<CycleDirective>;
-    readonly pollReady: Deferred.Deferred<boolean>;
-    readonly telemetry: Deferred.Deferred<PullDaemonTelemetryEvent>;
-  }
+  let pendingClaimActive = false;
+  let gates = yield* makeCycleGates();
+  let lastTelemetry: PullDaemonTelemetryEvent | null = null;
+  let lastObservedExhausted: readonly string[] = [];
+  let lastObservedFailures = 0;
+  let lastObservedError: string | null = null;
+  let lastObservedCycles = 0;
+  const claimLog: ClaimRecord[] = [];
+  let telemetryCount = 0;
+  let daemonFiber: Fiber.Fiber<PullDaemonResult> | null = null;
 
-  const makeCycleGates = () =>
-    Effect.gen(function* (): Effect.fn.Return<CycleGates> {
+  const makeDaemonLayers = (daemonId: number) => {
+    const controlPlaneLayer = Layer.succeed(
+      NestorControlPlane,
+      NestorControlPlane.of({
+        complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
+          Effect.succeed({ items: [] }),
+        configGet: (): Effect.Effect<ConfigGetOutput> =>
+          Effect.succeed({ entries: [] }),
+        configSet: unusedMethod,
+        digestAck: () => Effect.succeed({ acknowledged: 0 }),
+        digestGet: (): Effect.Effect<DigestGetOutput> =>
+          Effect.succeed({ projects: [], totalItems: 0 }),
+        inventoryList: (): Effect.Effect<InventoryListOutput> =>
+          Effect.succeed({ items: [activeProject] }),
+        inventorySync: unusedMethod,
+        jobsApprove: unusedMethod,
+        jobsClaim: (input: JobsClaimInput) =>
+          Effect.gen(function* () {
+            const exhausted = [...(input.exhaustedProviders ?? [])];
+            claimLog.push({ daemonId, exhaustedProviders: exhausted });
+            pendingClaimActive = true;
+            const currentGates = gates;
+            yield* Deferred.succeed(currentGates.pollReady, true);
+            const directive = yield* Deferred.await(currentGates.directive);
+            pendingClaimActive = false;
+            if (directive.kind === "failed") {
+              return yield* Effect.fail(
+                NestorStorageErrorSchema.make({
+                  reason: directive.errorMessage,
+                })
+              );
+            }
+            if (directive.kind === "idle") {
+              pendingQuotaError = null;
+              pendingFollowUpJob = false;
+              return { job: null };
+            }
+            jobSeq += 1;
+            if (directive.kind === "quota_limit") {
+              pendingQuotaError = { provider: directive.provider };
+              pendingFollowUpJob = directive.hasFollowUpJob;
+              return { job: makeClaimedJob(directive.provider, jobSeq) };
+            }
+            pendingQuotaError = null;
+            pendingFollowUpJob = false;
+            return { job: makeClaimedJob("claudeAgent", jobSeq) };
+          }),
+        jobsReport: (input: JobsReportInput) =>
+          Effect.sync(() => ({
+            id: input.id,
+            nextJobId:
+              input.outcome === "quota_limit" && pendingFollowUpJob
+                ? `${input.id}-followup`
+                : null,
+            round: 1,
+            status: input.outcome === "quota_limit" ? "queued" : "done",
+          })),
+        metricsCollect: unusedMethod,
+        metricsOverview: (): Effect.Effect<MetricsOverviewOutput> =>
+          Effect.succeed({
+            repos: [],
+            series: [],
+            totals: {
+              activeRepos: 0,
+              automergedCount: 0,
+              downloads30d: 0,
+              openIssues: 0,
+              stars: 0,
+            },
+          }),
+        policySet: unusedMethod,
+        sweepRun: unusedMethod,
+      })
+    );
+
+    const orchestratorLayer = Layer.succeed(
+      LaptopOrchestratorPort,
+      LaptopOrchestratorPort.of({
+        findExistingPrByClientRequestId: () => Effect.succeed(null),
+        findExistingThreadByClientRequestId: () => Effect.succeed(null),
+        launchWorktreeThread: () =>
+          pendingQuotaError === null
+            ? Effect.succeed({ threadRef: `thread://mbt-${String(jobSeq)}` })
+            : Effect.fail(
+                QuotaLimitErrorSchema.make({
+                  message: "Quota exhausted",
+                  provider: pendingQuotaError.provider,
+                })
+              ),
+        readThreadOutcome: () =>
+          Effect.succeed({
+            headSha: null,
+            outcome: "done",
+            refNumber: null,
+            summary: "Done",
+          }),
+        verifyIssueIsTrustedOwner: () => Effect.succeed(true),
+        verifyPullRequestIsInternal: () => Effect.succeed(true),
+      })
+    );
+
+    return Layer.mergeAll(controlPlaneLayer, orchestratorLayer);
+  };
+
+  const launchDaemon = () =>
+    Effect.gen(function* () {
+      activeDaemonId += 1;
+      const daemonId = activeDaemonId;
+      lastTelemetry = null;
+      lastObservedExhausted = [];
+      lastObservedFailures = 0;
+      lastObservedError = null;
+      lastObservedCycles = 0;
+      pendingClaimActive = false;
+      gates = yield* makeCycleGates();
+      daemonFiber = yield* Effect.acquireRelease(
+        runPullDaemon({
+          baseBackoffMs: BASE_BACKOFF_MS,
+          drainDelayMs: DRAIN_DELAY_MS,
+          fixedPollIntervalMs: POLL_INTERVAL_MS,
+          maxBackoffMs: MAX_BACKOFF_MS,
+          maxCycles: options.maxCycles,
+          onEvent: (event) =>
+            Effect.gen(function* () {
+              telemetryCount += 1;
+              yield* Deferred.succeed(gates.telemetry, event);
+            }),
+          orchestratorName: "t3",
+        }).pipe(
+          Effect.provide(makeDaemonLayers(daemonId)),
+          Effect.orDie,
+          Effect.forkDetach
+        ),
+        (fiber) => Fiber.interrupt(fiber)
+      );
+      yield* Deferred.await(gates.pollReady);
+      const latestClaim = claimLog.at(-1);
+      assert.ok(latestClaim !== undefined);
+      assert.equal(latestClaim.daemonId, daemonId);
+      assert.deepEqual(latestClaim.exhaustedProviders, []);
+    });
+
+  yield* launchDaemon();
+
+  const observeRuntimeState = (): Effect.Effect<ObservedDaemonState> =>
+    Effect.gen(function* () {
+      const clockState = yield* readClockState();
+      const [pendingSleep] = clockState.sleeps;
+      const fiberDone =
+        daemonFiber === null || daemonFiber.pollUnsafe() !== undefined;
+      if (fiberDone) {
+        return {
+          completedCycles: lastObservedCycles,
+          consecutiveFailures: lastObservedFailures,
+          exhaustedProviders: lastObservedExhausted,
+          lastError: lastObservedError,
+          nextDelayMs: 0,
+          state: "stopped",
+        };
+      }
+      if (pendingClaimActive) {
+        return {
+          completedCycles: lastObservedCycles,
+          consecutiveFailures: lastObservedFailures,
+          exhaustedProviders: lastObservedExhausted,
+          lastError: lastObservedError,
+          nextDelayMs: 0,
+          state: "polling",
+        };
+      }
+      const scheduledDelayMs =
+        pendingSleep === undefined ? 0 : pendingSleep[0] - clockState.timestamp;
+      assert.ok(
+        lastTelemetry !== null,
+        "Daemon is sleeping without emitting telemetry"
+      );
       return {
-        directive: yield* Deferred.make<CycleDirective>(),
-        pollReady: yield* Deferred.make<boolean>(),
-        telemetry: yield* Deferred.make<PullDaemonTelemetryEvent>(),
+        completedCycles: lastObservedCycles,
+        consecutiveFailures: lastObservedFailures,
+        exhaustedProviders: lastObservedExhausted,
+        lastError: lastObservedError,
+        nextDelayMs: scheduledDelayMs,
+        state: lastTelemetry.state,
       };
     });
 
-  let gates = yield* makeCycleGates();
-
-  const controlPlaneLayer = Layer.succeed(
-    NestorControlPlane,
-    NestorControlPlane.of({
-      complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
-        Effect.succeed({ items: [] }),
-      configGet: (): Effect.Effect<ConfigGetOutput> =>
-        Effect.succeed({ entries: [] }),
-      configSet: unusedMethod,
-      digestAck: () => Effect.succeed({ acknowledged: 0 }),
-      digestGet: (): Effect.Effect<DigestGetOutput> =>
-        Effect.succeed({ projects: [], totalItems: 0 }),
-      inventoryList: (): Effect.Effect<InventoryListOutput> =>
-        Effect.succeed({ items: [activeProject] }),
-      inventorySync: unusedMethod,
-      jobsApprove: unusedMethod,
-      jobsClaim: (input: JobsClaimInput) =>
-        Effect.gen(function* () {
-          lastClaimExhaustedProviders = [...(input.exhaustedProviders ?? [])];
-          yield* Deferred.succeed(gates.pollReady, true);
-          const directive = yield* Deferred.await(gates.directive);
-          if (directive.kind === "failed") {
-            return yield* Effect.fail(
-              NestorStorageErrorSchema.make({ reason: directive.errorMessage })
-            );
-          }
-          if (directive.kind === "idle") {
-            pendingQuotaError = null;
-            pendingFollowUpJob = false;
-            return { job: null };
-          }
-          jobSeq += 1;
-          if (directive.kind === "quota_limit") {
-            pendingQuotaError = { provider: directive.provider };
-            pendingFollowUpJob = directive.hasFollowUpJob;
-            return { job: makeClaimedJob(directive.provider, jobSeq) };
-          }
-          pendingQuotaError = null;
-          pendingFollowUpJob = false;
-          return { job: makeClaimedJob("claudeAgent", jobSeq) };
-        }),
-      jobsReport: (input: JobsReportInput) =>
-        Effect.sync(() => ({
-          id: input.id,
-          nextJobId:
-            input.outcome === "quota_limit" && pendingFollowUpJob
-              ? `${input.id}-followup`
-              : null,
-          round: 1,
-          status: input.outcome === "quota_limit" ? "queued" : "done",
-        })),
-      metricsCollect: unusedMethod,
-      metricsOverview: (): Effect.Effect<MetricsOverviewOutput> =>
-        Effect.succeed({
-          repos: [],
-          series: [],
-          totals: {
-            activeRepos: 0,
-            automergedCount: 0,
-            downloads30d: 0,
-            openIssues: 0,
-            stars: 0,
-          },
-        }),
-      policySet: unusedMethod,
-      sweepRun: unusedMethod,
-    })
-  );
-
-  const orchestratorLayer = Layer.succeed(
-    LaptopOrchestratorPort,
-    LaptopOrchestratorPort.of({
-      findExistingPrByClientRequestId: () => Effect.succeed(null),
-      findExistingThreadByClientRequestId: () => Effect.succeed(null),
-      launchWorktreeThread: () =>
-        pendingQuotaError === null
-          ? Effect.succeed({ threadRef: `thread://mbt-${String(jobSeq)}` })
-          : Effect.fail(
-              QuotaLimitErrorSchema.make({
-                message: "Quota exhausted",
-                provider: pendingQuotaError.provider,
-              })
-            ),
-      readThreadOutcome: () =>
-        Effect.succeed({
-          headSha: null,
-          outcome: "done",
-          refNumber: null,
-          summary: "Done",
-        }),
-      verifyIssueIsTrustedOwner: () => Effect.succeed(true),
-      verifyPullRequestIsInternal: () => Effect.succeed(true),
-    })
-  );
-
-  let daemonFiber: Fiber.Fiber<PullDaemonResult> | null = null;
-
-  daemonFiber = yield* Effect.acquireRelease(
-    runPullDaemon({
-      baseBackoffMs: BASE_BACKOFF_MS,
-      drainDelayMs: DRAIN_DELAY_MS,
-      fixedPollIntervalMs: POLL_INTERVAL_MS,
-      maxBackoffMs: MAX_BACKOFF_MS,
-      maxCycles: options.maxCycles,
-      onEvent: (event) =>
-        Deferred.succeed(gates.telemetry, event).pipe(Effect.asVoid),
-      orchestratorName: "t3",
-    }).pipe(
-      Effect.provide(Layer.mergeAll(controlPlaneLayer, orchestratorLayer)),
-      Effect.orDie,
-      Effect.forkDetach
-    ),
-    (fiber) => Fiber.interrupt(fiber)
-  );
-  yield* Deferred.await(gates.pollReady);
-  assert.deepEqual(lastClaimExhaustedProviders, []);
-
   const applyCycle = (directive: CycleDirective) =>
     Effect.gen(function* () {
-      if (state !== "polling") {
+      if (!pendingClaimActive) {
+        const claimsBefore = claimLog.length;
+        const telemetryBefore = telemetryCount;
+        const clockState = yield* readClockState();
+        const [pendingSleep] = clockState.sleeps;
+        if (pendingSleep !== undefined) {
+          assert.ok(pendingSleep[0] > clockState.timestamp);
+        }
+        yield* Effect.yieldNow;
+        assert.equal(claimLog.length, claimsBefore);
+        assert.equal(telemetryCount, telemetryBefore);
         return;
       }
       yield* Deferred.succeed(gates.directive, directive);
       const event = yield* Deferred.await(gates.telemetry);
-      completedCycles = event.cycle;
-      ({ nextDelayMs, state } = event);
+      lastTelemetry = event;
+      lastObservedCycles = event.cycle;
       if (event.type === "tick") {
-        consecutiveFailures = 0;
-        exhaustedProviders = [...event.exhaustedProviders];
-        lastError = null;
+        lastObservedFailures = 0;
+        lastObservedExhausted = [...event.exhaustedProviders];
+        lastObservedError = null;
       } else {
-        ({ consecutiveFailures } = event);
-        lastError = event.errorMessage;
+        lastObservedFailures = event.consecutiveFailures;
+        lastObservedError = event.errorMessage;
       }
-      if (state === "stopped" && daemonFiber !== null) {
-        yield* Fiber.await(daemonFiber);
-        daemonFiber = null;
-      } else {
-        yield* Effect.yieldNow;
-        yield* Effect.yieldNow;
+      if (event.state === "stopped") {
+        if (daemonFiber !== null) {
+          const exit = yield* Fiber.await(daemonFiber);
+          assert.equal(Exit.isSuccess(exit), true);
+          daemonFiber = null;
+        }
+        return;
       }
+      yield* waitForScheduledSleep(event.nextDelayMs);
     });
 
   const timerElapsed = () =>
     Effect.gen(function* () {
-      if (state !== "waiting" && state !== "backing_off") {
-        yield* TestClock.adjust(1);
+      const clockState = yield* readClockState();
+      const [pendingSleep] = clockState.sleeps;
+      if (pendingSleep === undefined) {
+        const claimsBefore = claimLog.length;
+        const telemetryBefore = telemetryCount;
+        yield* TestClock.adjust(POLL_INTERVAL_MS);
+        assert.equal(claimLog.length, claimsBefore);
+        assert.equal(telemetryCount, telemetryBefore);
         return;
       }
-      const sleepDuration = nextDelayMs;
+      const remaining = pendingSleep[0] - clockState.timestamp;
+      const claimsBefore = claimLog.length;
+      if (remaining > 1) {
+        yield* TestClock.adjust(remaining - 1);
+        assert.equal(
+          claimLog.length,
+          claimsBefore,
+          "Daemon woke up before scheduled delay elapsed"
+        );
+      }
       gates = yield* makeCycleGates();
-      yield* TestClock.adjust(sleepDuration);
+      yield* TestClock.adjust(Math.min(1, remaining));
       yield* Deferred.await(gates.pollReady);
-      assert.deepEqual(lastClaimExhaustedProviders, exhaustedProviders);
-      state = "polling";
-      nextDelayMs = 0;
+      const latestClaim = claimLog.at(-1);
+      assert.ok(latestClaim !== undefined);
+      assert.equal(latestClaim.daemonId, activeDaemonId);
+      assert.deepEqual(latestClaim.exhaustedProviders, lastObservedExhausted);
     });
 
   const stop = () =>
     Effect.gen(function* () {
-      if (state === "stopped") {
-        return;
-      }
       if (daemonFiber !== null) {
-        yield* Fiber.interrupt(daemonFiber);
+        const fiber = daemonFiber;
         daemonFiber = null;
+        yield* Fiber.interrupt(fiber);
+        const exit = yield* Fiber.await(fiber);
+        assert.equal(Exit.isFailure(exit), true);
+        pendingClaimActive = false;
       }
-      state = "stopped";
-      nextDelayMs = 0;
+      const claimsAfterStop = claimLog.length;
+      yield* TestClock.adjust(POLL_INTERVAL_MS * 2);
+      assert.equal(
+        claimLog.length,
+        claimsAfterStop,
+        "Stopped daemon continued polling after interruption"
+      );
     });
 
-  const read = (): Effect.Effect<ObservedDaemonState> =>
-    Effect.sync(() => ({
-      completedCycles,
-      consecutiveFailures,
-      exhaustedProviders,
-      lastError,
-      nextDelayMs,
-      state,
-    }));
+  const resume = () =>
+    Effect.gen(function* () {
+      const previousDaemonId = activeDaemonId;
+      const previousClaims = claimLog.filter(
+        (entry) => entry.daemonId === previousDaemonId
+      ).length;
+      yield* launchDaemon();
+      const previousClaimsAfterRestart = claimLog.filter(
+        (entry) => entry.daemonId === previousDaemonId
+      ).length;
+      assert.equal(previousClaimsAfterRestart, previousClaims);
+      const replacementClaims = claimLog.filter(
+        (entry) => entry.daemonId === activeDaemonId
+      ).length;
+      assert.equal(replacementClaims, 1);
+    });
 
   return {
     applyCycle,
-    read,
+    read: observeRuntimeState,
+    resume,
     stop,
     timerElapsed,
   };
@@ -670,13 +810,13 @@ const daemonStopResumeModel = setupEffect({
 });
 
 testEffect(
-  "stopping runPullDaemon from any state and resuming starts a clean polling lifecycle",
+  "stopping runPullDaemon halts polling on the shared control plane and resuming starts a clean replacement daemon",
   () =>
     Effect.gen(function* () {
       const stopResumeSut = createEffectSut(daemonStopResumeModel, {
         create: () =>
           Effect.gen(function* () {
-            let harness = yield* createPullDaemonHarness({ maxCycles: null });
+            const harness = yield* createPullDaemonHarness({ maxCycles: null });
             let restarts = 0;
 
             return {
@@ -710,11 +850,8 @@ testEffect(
                   }
                   case "RESUME": {
                     return Effect.gen(function* () {
-                      yield* harness.stop();
                       restarts += 1;
-                      harness = yield* createPullDaemonHarness({
-                        maxCycles: null,
-                      });
+                      yield* harness.resume();
                     });
                   }
                   case "STOP": {

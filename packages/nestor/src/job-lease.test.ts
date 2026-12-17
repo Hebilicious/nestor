@@ -17,6 +17,7 @@ import {
   NestorInvariantErrorSchema,
   NestorValidationErrorSchema,
 } from "./contracts.ts";
+import { createDurableObjectStorageAdapter } from "./do-storage-fixture.ts";
 import { jobLeaseMachine } from "./job-lease.machine.ts";
 import {
   DEFAULT_LEASE_DURATION_MS,
@@ -30,61 +31,13 @@ import {
   runScheduledLeaseReaper,
 } from "./queue.ts";
 import { NestorStore, durableObjectStoreLayer } from "./store.ts";
-import type { DurableObjectSqlStorage } from "./store.ts";
 
 const JOB_ID = "job-mbt";
 const INITIAL_TIME_MS = Date.parse("2026-12-08T00:00:00.000Z");
 const INITIAL_ISO = "2026-12-08T00:00:00.000Z";
 
-const PageSizeRowSchema = Schema.Struct({ size: Schema.Number });
-// BOUNDARY: Decode SQLite page-size pragma row in the DO storage test adapter.
-const decodePageSize = Schema.decodeUnknownSync(PageSizeRowSchema);
 // BOUNDARY: Validate machine snapshot state value against JobStatus schema.
 const decodeJobStatus = Schema.decodeUnknownSync(JobStatusSchema);
-
-function createDurableObjectStorageAdapter(
-  db: DatabaseSync
-): DurableObjectSqlStorage {
-  return {
-    sql: {
-      get databaseSize(): number {
-        const [row] = db
-          .prepare(
-            "SELECT page_count * page_size AS size FROM pragma_page_count(), pragma_page_size()"
-          )
-          .all();
-        return row === undefined ? 0 : decodePageSize(row).size;
-      },
-      exec(query: string, ...bindings: readonly (string | number | null)[]) {
-        if (bindings.length === 0) {
-          const upper = query.trimStart().toUpperCase();
-          if (upper.startsWith("SELECT") || upper.includes("RETURNING")) {
-            const rows = db.prepare(query).all();
-            return { toArray: () => rows };
-          }
-          db.exec(query);
-          return { toArray: () => [] };
-        }
-        const rows = db.prepare(query).all(...bindings);
-        return { toArray: () => rows };
-      },
-    },
-    transactionSync<T>(closure: () => T): T {
-      db.exec("BEGIN IMMEDIATE");
-      let committed = false;
-      try {
-        const value = closure();
-        db.exec("COMMIT");
-        committed = true;
-        return value;
-      } finally {
-        if (!committed) {
-          db.exec("ROLLBACK");
-        }
-      }
-    },
-  };
-}
 
 interface ObservedLedgerState {
   readonly attempts: number;
@@ -121,49 +74,49 @@ function makeQueueHarnessLayer() {
   );
 }
 
+const getRequiredLedgerRow = () =>
+  Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const row = yield* store
+      .withSyncTx((tx) => tx.getLedgerJob(JOB_ID))
+      .pipe(Effect.orDie);
+    assert.ok(row !== null, "Expected job row to exist in SQLite store");
+    return row;
+  });
+
 const readLedgerJob = (): Effect.Effect<
   ObservedLedgerState,
   never,
   NestorStore
 > =>
-  Effect.gen(function* () {
-    const currentStore = yield* NestorStore;
-    const row = yield* currentStore
-      .withSyncTx((tx) => tx.getLedgerJob(JOB_ID))
-      .pipe(Effect.orDie);
-    assert.ok(row !== null, "Expected job row to exist in SQLite store");
-    return {
-      attempts: row.attempts,
-      hasClaimToken: row.claimToken !== null,
-      hasDistinctFamilies:
-        row.implFamily === null || row.reviewFamily === null
-          ? true
-          : row.implFamily !== row.reviewFamily,
-      round: row.round,
-      status: row.status,
-    };
-  });
+  Effect.map(getRequiredLedgerRow(), (row) => ({
+    attempts: row.attempts,
+    hasClaimToken: row.claimToken !== null,
+    hasDistinctFamilies:
+      row.implFamily === null || row.reviewFamily === null
+        ? true
+        : row.implFamily !== row.reviewFamily,
+    round: row.round,
+    status: row.status,
+  }));
 
-const approveLedgerJob = () =>
+const expireLedgerLease = () =>
   Effect.gen(function* () {
-    const result = yield* Effect.result(
-      approveExternalIssueJob({ id: JOB_ID })
-    );
-    if (Result.isFailure(result)) {
-      const validRejection =
-        Schema.is(NestorValidationErrorSchema)(result.failure) ||
-        Schema.is(NestorInvariantErrorSchema)(result.failure);
-      assert.equal(validRejection, true);
+    const before = yield* getRequiredLedgerRow();
+    yield* TestClock.adjust(DEFAULT_LEASE_DURATION_MS + 60_000);
+    const reaped = yield* runScheduledLeaseReaper().pipe(Effect.orDie);
+    const isActiveBefore =
+      before.status === "claimed" || before.status === "running";
+    if (!isActiveBefore) {
+      assert.deepEqual(reaped.recovery.requeuedIds, []);
+      assert.deepEqual(reaped.recovery.failedIds, []);
     }
   });
 
 const createQueueHarness = Effect.fn("createQueueHarness")(function* (
   options: QueueSessionOptions
 ) {
-  let activeClaimToken: string | null = null;
-  let lastRetiredClaimToken: string | null = null;
-  let lastImplFamily: string | null = null;
-  const seenClaimTokens = new Set<string>();
+  const issuedTokens: string[] = [];
 
   yield* TestClock.setTime(INITIAL_TIME_MS);
   const store = yield* NestorStore;
@@ -205,79 +158,86 @@ const createQueueHarness = Effect.fn("createQueueHarness")(function* (
     });
   });
 
+  const retiredTokenFor = (activeToken: string | null) =>
+    issuedTokens.findLast((token) => token !== activeToken) ??
+    "never-issued-token";
+
   const claim = () =>
     Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
       const claimed = yield* claimNextJob({
         jobId: JOB_ID,
         orchestrator: "t3",
       }).pipe(Effect.orDie);
-      if (claimed.job !== null) {
-        assert.equal(
-          seenClaimTokens.has(claimed.job.claimToken),
-          false,
-          `Reclaimed job reused claimToken ${claimed.job.claimToken}`
-        );
-        seenClaimTokens.add(claimed.job.claimToken);
-        if (activeClaimToken !== null) {
-          lastRetiredClaimToken = activeClaimToken;
-        }
-        activeClaimToken = claimed.job.claimToken;
-        lastImplFamily = claimed.job.implFamily;
-        assert.notEqual(claimed.job.implFamily, claimed.job.reviewFamily);
+      if (before.status !== "queued") {
+        assert.equal(claimed.job, null);
+        return;
       }
+      assert.ok(claimed.job !== null);
+      assert.equal(
+        issuedTokens.includes(claimed.job.claimToken),
+        false,
+        `Reclaimed job reused claimToken ${claimed.job.claimToken}`
+      );
+      issuedTokens.push(claimed.job.claimToken);
+      assert.notEqual(claimed.job.implFamily, claimed.job.reviewFamily);
     });
 
   const startRunning = () =>
     Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const isActive =
+        before.status === "claimed" || before.status === "running";
       const outcome = yield* Effect.result(
         reportJobOutcome({
-          claimToken: activeClaimToken ?? lastRetiredClaimToken ?? "no-token",
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
           id: JOB_ID,
           orchestratorRef: "t3://mbt-thread",
           outcome: "running",
         })
       );
-      if (Result.isFailure(outcome)) {
-        assert.equal(
-          Schema.is(NestorValidationErrorSchema)(outcome.failure),
-          true
-        );
+      if (!isActive) {
+        assert.equal(Result.isFailure(outcome), true);
+        if (Result.isFailure(outcome)) {
+          assert.equal(
+            Schema.is(NestorValidationErrorSchema)(outcome.failure),
+            true
+          );
+        }
+        return;
       }
-    });
-
-  const expireLease = () =>
-    Effect.gen(function* () {
-      yield* TestClock.adjust(DEFAULT_LEASE_DURATION_MS + 60_000);
-      yield* runScheduledLeaseReaper().pipe(Effect.orDie);
-      if (activeClaimToken !== null) {
-        lastRetiredClaimToken = activeClaimToken;
-        activeClaimToken = null;
-      }
+      assert.equal(Result.isSuccess(outcome), true);
     });
 
   const report = (outcome: JobOutcome) =>
     Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const isActive =
+        before.status === "claimed" || before.status === "running";
       const result = yield* Effect.result(
         reportJobOutcome({
-          claimToken: activeClaimToken ?? lastRetiredClaimToken ?? "stale-tok",
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
           headSha: "sha-mbt-pr",
           id: JOB_ID,
           outcome,
           refNumber: 42,
         })
       );
-      if (Result.isFailure(result)) {
-        assert.equal(
-          Schema.is(NestorValidationErrorSchema)(result.failure),
-          true
-        );
+      if (!isActive) {
+        assert.equal(Result.isFailure(result), true);
+        if (Result.isFailure(result)) {
+          assert.equal(
+            Schema.is(NestorValidationErrorSchema)(result.failure),
+            true
+          );
+        }
         return;
       }
-      if (outcome !== "running" && activeClaimToken !== null) {
-        lastRetiredClaimToken = activeClaimToken;
-        activeClaimToken = null;
-      }
-      if (outcome === "pr_opened" || outcome === "needs_review") {
+      assert.equal(Result.isSuccess(result), true);
+      if (
+        Result.isSuccess(result) &&
+        (outcome === "pr_opened" || outcome === "needs_review")
+      ) {
         const { nextJobId } = result.success;
         assert.ok(
           nextJobId !== null,
@@ -296,8 +256,9 @@ const createQueueHarness = Effect.fn("createQueueHarness")(function* (
 
   const reportWithStaleToken = () =>
     Effect.gen(function* () {
-      const staleToken = lastRetiredClaimToken ?? "never-issued-token";
-      assert.notEqual(staleToken, activeClaimToken);
+      const before = yield* getRequiredLedgerRow();
+      const staleToken = retiredTokenFor(before.claimToken);
+      assert.notEqual(staleToken, before.claimToken);
       const result = yield* Effect.result(
         reportJobOutcome({
           claimToken: staleToken,
@@ -316,27 +277,52 @@ const createQueueHarness = Effect.fn("createQueueHarness")(function* (
 
   const reportWithSameFamily = () =>
     Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
       const result = yield* Effect.result(
         reportJobOutcome({
-          claimToken: activeClaimToken ?? lastRetiredClaimToken ?? "stale-tok",
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
           id: JOB_ID,
           outcome: "needs_review",
-          reviewFamily: lastImplFamily ?? "anthropic",
+          reviewFamily: before.implFamily ?? "anthropic",
         })
       );
       assert.equal(Result.isFailure(result), true);
       if (Result.isFailure(result)) {
+        const expectedSchema =
+          before.status === "claimed" || before.status === "running"
+            ? NestorInvariantErrorSchema
+            : NestorValidationErrorSchema;
+        assert.equal(Schema.is(expectedSchema)(result.failure), true);
+      }
+    });
+
+  const approve = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const canApprove =
+        options.externalUnapproved === true &&
+        before.status === "needs_review" &&
+        before.attempts === 0;
+      const result = yield* Effect.result(
+        approveExternalIssueJob({ id: JOB_ID })
+      );
+      if (canApprove) {
+        assert.equal(Result.isSuccess(result), true);
+        return;
+      }
+      assert.equal(Result.isFailure(result), true);
+      if (Result.isFailure(result)) {
         const validRejection =
-          Schema.is(NestorInvariantErrorSchema)(result.failure) ||
-          Schema.is(NestorValidationErrorSchema)(result.failure);
+          Schema.is(NestorValidationErrorSchema)(result.failure) ||
+          Schema.is(NestorInvariantErrorSchema)(result.failure);
         assert.equal(validRejection, true);
       }
     });
 
   return {
-    approve: approveLedgerJob,
+    approve,
     claim,
-    expireLease,
+    expireLease: expireLedgerLease,
     read: readLedgerJob,
     report,
     reportWithSameFamily,

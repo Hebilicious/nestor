@@ -37,6 +37,19 @@ export interface EffectSutConfig<
   readonly projectModel: (snapshot: TSnapshot) => TObserved;
 }
 
+async function closeScopeAndDispose<R, E>(
+  runtime: ManagedRuntime.ManagedRuntime<R, E>,
+  scope: Scope.Closeable | undefined
+): Promise<void> {
+  try {
+    if (scope !== undefined) {
+      await runtime.runPromise(Scope.close(scope, Exit.void));
+    }
+  } finally {
+    await runtime.dispose();
+  }
+}
+
 export function createEffectSut<
   TLogic extends AnyActorLogic,
   TObserved,
@@ -55,33 +68,37 @@ export function createEffectSut<
   return {
     create: async () => {
       const runtime = ManagedRuntime.make(config.layer());
-      const scope = await runtime.runPromise(Scope.make());
+      let scope: Scope.Closeable | undefined;
       let session: EffectSutSession<EventFromLogic<TLogic>, TObserved, R, E>;
       try {
+        scope = await runtime.runPromise(Scope.make());
         session = await runtime.runPromise(
           Scope.provide(scope)(config.create())
         );
       } catch (error) {
-        await runtime.runPromise(Scope.close(scope, Exit.void));
-        await runtime.dispose();
+        await closeScopeAndDispose(runtime, scope);
         throw error;
       }
 
+      const activeScope = scope;
       return {
         dispose: async () => {
           try {
             if (session.dispose !== undefined) {
-              await runtime.runPromise(Scope.provide(scope)(session.dispose()));
+              await runtime.runPromise(
+                Scope.provide(activeScope)(session.dispose())
+              );
             }
           } finally {
-            await runtime.runPromise(Scope.close(scope, Exit.void));
-            await runtime.dispose();
+            await closeScopeAndDispose(runtime, activeScope);
           }
         },
         read: async () =>
-          await runtime.runPromise(Scope.provide(scope)(session.read())),
+          await runtime.runPromise(Scope.provide(activeScope)(session.read())),
         send: async (event) => {
-          await runtime.runPromise(Scope.provide(scope)(session.send(event)));
+          await runtime.runPromise(
+            Scope.provide(activeScope)(session.send(event))
+          );
         },
       };
     },

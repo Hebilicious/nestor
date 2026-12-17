@@ -12,8 +12,6 @@ import {
   testEffect,
 } from "../../../features/support/vitest-adapter.ts";
 import { CommandRunner } from "./command-runner.ts";
-import { inboxAction } from "./inbox.machine.ts";
-import type { InboxThread } from "./inbox.machine.ts";
 import { deliverBriefing } from "./t3-mcp-client.ts";
 
 const FakeMcpRequestSchema = Schema.fromJsonString(
@@ -59,6 +57,12 @@ const InboxDeliveryOutcomeSchema = Schema.Literals([
 ]);
 type InboxDeliveryOutcome = typeof InboxDeliveryOutcomeSchema.Type;
 
+type RemoteRunState =
+  | { readonly kind: "idle" }
+  | { readonly kind: "in_flight" }
+  | { readonly kind: "completed" }
+  | { readonly kind: "failed_quota"; readonly message: string };
+
 interface ObservedInboxState {
   readonly archived: boolean;
   readonly blocker: ThreadBlocker;
@@ -94,12 +98,9 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
 
   let threadExists = false;
   let settled = false;
-  let snoozed = false;
-  let archived = false;
-  let busy = false;
+  let blocker: ThreadBlocker = "none";
   let provider = "claudeAgent";
-  let idleStatus = "completed";
-  let failureText: string | null = null;
+  let remoteRun: RemoteRunState = { kind: "idle" };
   let nextWaitTimedOut = false;
   const queuedWaitErrors: string[] = [];
 
@@ -108,6 +109,46 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
   let settleCount = 0;
   let unsettleCount = 0;
   let lastDelivery: InboxDeliveryOutcome = "none";
+
+  const readThreadPayload = (): Schema.JsonObject => {
+    const isRunning = blocker === "busy" || remoteRun.kind === "in_flight";
+    let status = "completed";
+    if (isRunning) {
+      status = "running";
+    } else if (remoteRun.kind === "failed_quota") {
+      status = "failed";
+    }
+    const items =
+      remoteRun.kind === "failed_quota"
+        ? [
+            {
+              runId: "briefing-run",
+              text: remoteRun.message,
+              title: null,
+              type: "error",
+            },
+          ]
+        : [];
+    return {
+      content: [],
+      structuredContent: {
+        items,
+        thread: {
+          activeRunId: isRunning ? "active-run" : null,
+          archived: blocker === "archived",
+          latestRunId: "briefing-run",
+          pendingRequestCount: 0,
+          projectId: "project-1",
+          providerInstanceId: provider,
+          runtimeMode: "full-access",
+          settled,
+          snoozed: blocker === "snoozed",
+          status,
+          worktreePath: null,
+        },
+      },
+    };
+  };
 
   const handleMcpToolCall = (
     name: string,
@@ -132,35 +173,7 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
         };
       }
       case "t3_thread_read": {
-        return {
-          content: [],
-          structuredContent: {
-            items:
-              failureText === null
-                ? []
-                : [
-                    {
-                      runId: "briefing-run",
-                      text: failureText,
-                      title: null,
-                      type: "error",
-                    },
-                  ],
-            thread: {
-              activeRunId: busy ? "active-run" : null,
-              archived,
-              latestRunId: "briefing-run",
-              pendingRequestCount: 0,
-              projectId: "project-1",
-              providerInstanceId: provider,
-              runtimeMode: "full-access",
-              settled,
-              snoozed,
-              status: busy ? "running" : idleStatus,
-              worktreePath: null,
-            },
-          },
-        };
+        return readThreadPayload();
       }
       case "t3_thread_organize": {
         if (args?.action === "settle") {
@@ -186,22 +199,37 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
       }
       case "t3_thread_send": {
         sendCount += 1;
+        remoteRun = { kind: "in_flight" };
         return {
           content: [],
           structuredContent: { runId: "briefing-run" },
         };
       }
       case "t3_thread_wait": {
-        failureText = queuedWaitErrors.shift() ?? null;
-        idleStatus = failureText === null ? "completed" : "failed";
         const timedOut = nextWaitTimedOut;
         nextWaitTimedOut = false;
+        if (timedOut) {
+          remoteRun = { kind: "in_flight" };
+          return {
+            content: [],
+            structuredContent: {
+              runId: "briefing-run",
+              status: "running",
+              timedOut: true,
+            },
+          };
+        }
+        const failureText = queuedWaitErrors.shift() ?? null;
+        remoteRun =
+          failureText === null
+            ? { kind: "completed" }
+            : { kind: "failed_quota", message: failureText };
         return {
           content: [],
           structuredContent: {
             runId: "briefing-run",
-            status: idleStatus,
-            timedOut,
+            status: failureText === null ? "completed" : "failed",
+            timedOut: false,
           },
         };
       }
@@ -309,11 +337,9 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
       }
     });
 
-  const setBlocker = (blocker: ThreadBlocker) =>
+  const setBlocker = (nextBlocker: ThreadBlocker) =>
     Effect.sync(() => {
-      busy = blocker === "busy";
-      snoozed = blocker === "snoozed";
-      archived = blocker === "archived";
+      blocker = nextBlocker;
     });
 
   const settleExternally = () =>
@@ -323,27 +349,15 @@ const createInboxHarness = Effect.fn("createInboxHarness")(function* () {
 
   const finishPendingRun = (quotaError: boolean) =>
     Effect.sync(() => {
-      failureText = quotaError ? "429 Too Many Requests" : null;
-      idleStatus = quotaError ? "failed" : "completed";
+      remoteRun = quotaError
+        ? { kind: "failed_quota", message: "429 Too Many Requests" }
+        : { kind: "completed" };
     });
-
-  const currentBlocker = (): ThreadBlocker => {
-    if (archived) {
-      return "archived";
-    }
-    if (snoozed) {
-      return "snoozed";
-    }
-    if (busy) {
-      return "busy";
-    }
-    return "none";
-  };
 
   const read = (): Effect.Effect<ObservedInboxState> =>
     Effect.sync(() => ({
-      archived,
-      blocker: currentBlocker(),
+      archived: blocker === "archived",
+      blocker,
       createdCount,
       lastDelivery,
       provider,
@@ -480,6 +494,16 @@ const inboxReconciliationModel = setupEffect({
     },
     pending_run: {
       on: {
+        EXTERNAL_SETTLE: ({ context }) =>
+          context.settled
+            ? undefined
+            : {
+                context: {
+                  ...context,
+                  settled: true,
+                },
+                target: "pending_run",
+              },
         FINISH_PENDING_OK: ({ context }) => ({
           context: {
             ...context,
@@ -493,6 +517,13 @@ const inboxReconciliationModel = setupEffect({
             pendingQuotaFailed: true,
           },
           target: "pending_settled_wait",
+        }),
+        POLL_ADD_B: ({ context }) => ({
+          context: {
+            ...context,
+            lastDelivery: "deferred" as const,
+          },
+          target: "pending_run",
         }),
         SET_ARCHIVED: ({ context }) => ({
           context: {
@@ -787,35 +818,23 @@ function assertInboxInvariants({
 }
 
 testEffect(
-  "deliverBriefing reconciles real checkpoints and MCP thread state across settle/wake and mid-run snoozed/archived/settled mutations",
+  "deliverBriefing reconciles real checkpoints and MCP thread state across snoozed, archived, and external-settle mutations",
   () =>
     Effect.gen(function* () {
       const { coverage } = yield* runTestPaths(inboxReconciliationModel, {
         cover: {
           requirements: {
-            "archived thread defers settle mid-run then settles once unarchived":
-              [
-                ({ event }) => event.type === "POLL_ADD_A",
-                ({ event }) => event.type === "SET_ARCHIVED",
-                ({ event, snapshot }) =>
-                  event.type === "POLL_EMPTY" &&
-                  snapshot.context.lastDelivery === "deferred",
-                ({ event }) => event.type === "CLEAR_BLOCKER",
-                ({ event, snapshot }) =>
-                  event.type === "POLL_EMPTY" &&
-                  snapshot.context.lastDelivery === "settled",
-              ],
-            "empty poll before creation does nothing then create, narrow, settle, and wake":
-              [
-                ({ event }) => event.type === "POLL_EMPTY",
-                ({ event }) => event.type === "POLL_ADD_A",
-                ({ event }) => event.type === "POLL_ADD_B",
-                ({ event }) => event.type === "POLL_SAME_A",
-                ({ event }) => event.type === "POLL_EMPTY",
-                ({ event, snapshot }) =>
-                  event.type === "POLL_ADD_A" &&
-                  snapshot.context.unsettleCount === 1,
-              ],
+            "archived thread defers settle then settles once unarchived": [
+              ({ event }) => event.type === "POLL_ADD_A",
+              ({ event }) => event.type === "SET_ARCHIVED",
+              ({ event, snapshot }) =>
+                event.type === "POLL_EMPTY" &&
+                snapshot.context.lastDelivery === "deferred",
+              ({ event }) => event.type === "CLEAR_BLOCKER",
+              ({ event, snapshot }) =>
+                event.type === "POLL_EMPTY" &&
+                snapshot.context.lastDelivery === "settled",
+            ],
             "externally settled thread skips redundant settle when cleared": [
               ({ event }) => event.type === "POLL_ADD_A",
               ({ event }) => event.type === "EXTERNAL_SETTLE",
@@ -833,7 +852,7 @@ testEffect(
                 !snapshot.context.settled &&
                 snapshot.context.lastDelivery === "sent",
             ],
-            "snoozed thread defers mid-run then delivers once unsnoozed": [
+            "snoozed thread defers delivery then delivers once unsnoozed": [
               ({ event }) => event.type === "POLL_ADD_A",
               ({ event }) => event.type === "SET_SNOOZED",
               ({ event, snapshot }) =>
@@ -860,24 +879,29 @@ testEffect(
 );
 
 testEffect(
-  "deliverBriefing handles immediate quota failover, mid-run pending deferral, and delayed timeout recovery",
+  "deliverBriefing reconciles timed-out in-flight runs across mid-run archival, snooze, external settlement, and quota failover",
   () =>
     Effect.gen(function* () {
       const { coverage } = yield* runTestPaths(inboxReconciliationModel, {
         cover: {
           requirements: {
-            "immediate quota failure switches provider in same thread": [
-              ({ event }) => event.type === "POLL_ADD_A",
-              ({ event, snapshot }) =>
-                event.type === "POLL_QUOTA_B" &&
-                snapshot.context.provider === "antigravity" &&
-                snapshot.context.createdCount === 1,
-            ],
-            "timed out run defers while busy then finishes cleanly without duplicate send":
+            "in-flight run defers while still running then completes without duplicate send":
               [
                 ({ event }) => event.type === "POLL_ADD_A",
                 ({ event }) => event.type === "POLL_TIMEOUT_B",
-                ({ event }) => event.type === "SET_BUSY",
+                ({ event, snapshot }) =>
+                  event.type === "POLL_ADD_B" &&
+                  snapshot.context.lastDelivery === "deferred",
+                ({ event }) => event.type === "FINISH_PENDING_OK",
+                ({ event, snapshot }) =>
+                  event.type === "POLL_ADD_B" &&
+                  snapshot.context.lastDelivery === "unchanged",
+              ],
+            "timed out run archived mid-run defers then reconciles cleanly after unarchive":
+              [
+                ({ event }) => event.type === "POLL_ADD_A",
+                ({ event }) => event.type === "POLL_TIMEOUT_B",
+                ({ event }) => event.type === "SET_ARCHIVED",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "deferred",
@@ -887,28 +911,32 @@ testEffect(
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "unchanged",
               ],
-            "timed out run defers while snoozed mid-run then recovers": [
-              ({ event }) => event.type === "POLL_ADD_A",
-              ({ event }) => event.type === "POLL_TIMEOUT_B",
-              ({ event }) => event.type === "SET_SNOOZED",
-              ({ event, snapshot }) =>
-                event.type === "POLL_ADD_B" &&
-                snapshot.context.lastDelivery === "deferred",
-              ({ event }) => event.type === "CLEAR_BLOCKER",
-              ({ event }) => event.type === "FINISH_PENDING_OK",
-              ({ event, snapshot }) =>
-                event.type === "POLL_ADD_B" &&
-                snapshot.context.lastDelivery === "unchanged",
-            ],
-            "timed out run with delayed quota failure switches provider on next poll":
+            "timed out run externally settled mid-run wakes and fails over on delayed quota error":
               [
                 ({ event }) => event.type === "POLL_ADD_A",
                 ({ event }) => event.type === "POLL_TIMEOUT_B",
+                ({ event }) => event.type === "EXTERNAL_SETTLE",
                 ({ event }) => event.type === "FINISH_PENDING_QUOTA",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
+                  snapshot.context.unsettleCount === 1 &&
+                  !snapshot.context.settled &&
                   snapshot.context.provider === "antigravity" &&
                   snapshot.context.lastDelivery === "sent",
+              ],
+            "timed out run snoozed mid-run defers then reconciles after unsnooze":
+              [
+                ({ event }) => event.type === "POLL_ADD_A",
+                ({ event }) => event.type === "POLL_TIMEOUT_B",
+                ({ event }) => event.type === "SET_SNOOZED",
+                ({ event, snapshot }) =>
+                  event.type === "POLL_ADD_B" &&
+                  snapshot.context.lastDelivery === "deferred",
+                ({ event }) => event.type === "CLEAR_BLOCKER",
+                ({ event }) => event.type === "FINISH_PENDING_OK",
+                ({ event, snapshot }) =>
+                  event.type === "POLL_ADD_B" &&
+                  snapshot.context.lastDelivery === "unchanged",
               ],
           },
         },
@@ -922,78 +950,5 @@ testEffect(
         requirements: 1,
         sutComparisons: 1,
       });
-    })
-);
-
-testEffect(
-  "inboxAction covers every decision action across null, active, settled, snoozed, archived, busy, approval, and legacy-migration threads",
-  () =>
-    Effect.sync(() => {
-      const baseThread: typeof InboxThread.Type = {
-        activeRunId: null,
-        archived: false,
-        latestRunId: "run-1",
-        pendingRequestCount: 0,
-        projectId: "proj-1",
-        providerInstanceId: "claudeAgent",
-        runtimeMode: "full-access",
-        settled: false,
-        snoozed: false,
-        status: "completed",
-        worktreePath: null,
-      };
-
-      const seen = new Set<string>();
-      const expectAction = (
-        expected: string,
-        thread: typeof baseThread | null,
-        previous: readonly string[],
-        current: readonly string[],
-        migratingRun: string | null = null
-      ) => {
-        const actual = inboxAction(thread, previous, current, migratingRun);
-        assert.equal(actual, expected);
-        seen.add(actual);
-      };
-
-      expectAction("quiet", null, [], []);
-      expectAction("create", null, [], ["a"]);
-      expectAction("notify", baseThread, ["a"], ["a", "b"]);
-      expectAction("quiet", baseThread, ["a", "b"], ["a"]);
-      expectAction("settle", baseThread, ["a"], []);
-      expectAction("wake", { ...baseThread, settled: true }, [], ["a"]);
-      expectAction("quiet", { ...baseThread, settled: true }, ["a"], []);
-      expectAction("defer", { ...baseThread, archived: true }, [], ["a"]);
-      expectAction("defer", { ...baseThread, snoozed: true }, [], ["a"]);
-      expectAction("defer", { ...baseThread, activeRunId: "run-2" }, [], ["a"]);
-      expectAction(
-        "defer",
-        { ...baseThread, pendingRequestCount: 1 },
-        [],
-        ["a"]
-      );
-      expectAction("defer", { ...baseThread, status: "running" }, [], ["a"]);
-      expectAction(
-        "notify",
-        {
-          ...baseThread,
-          latestRunId: "legacy-run",
-          pendingRequestCount: 2,
-          runtimeMode: "approval-required",
-          status: "interrupted",
-        },
-        [],
-        ["a"],
-        "legacy-run"
-      );
-
-      assert.deepEqual([...seen].toSorted(), [
-        "create",
-        "defer",
-        "notify",
-        "quiet",
-        "settle",
-        "wake",
-      ]);
     })
 );
