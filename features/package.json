@@ -11,8 +11,10 @@
     "@nestor/acidcat": "workspace:*",
     "@nestor/edge-runtime": "workspace:*",
     "@nestor/node-runtime": "workspace:*",
+    "@xstate/test": "catalog:",
     "effect": "catalog:",
     "reylo": "catalog:",
-    "vite-plus": "catalog:"
+    "vite-plus": "catalog:",
+    "xstate": "catalog:"
   }
 }

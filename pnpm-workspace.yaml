@@ -28,7 +28,8 @@ catalog:
   "@playwright/test": 1.65.2
   "@types/node": 26.6.11
   "@vizejs/vite-plugin": 0.849.0
-  "@xstate/effect": 1.0.0-beta.4
+  "@xstate/effect": 1.0.0-beta.6
+  "@xstate/test": 2.0.0-beta.8
   alchemy: 2.0.0-beta.88
   capnweb: 0.13.1
   effect: 4.2.0
@@ -42,7 +43,7 @@ catalog:
   vite-plus: 1.9.0
   vize: 0.849.0
   vue: 3.6.0-rc.18
-  xstate: 6.0.0-beta.10
+  xstate: 6.0.0-beta.13
 
 overrides:
   vite: "npm:@voidzero-dev/vite-plus-core@8.4.0"

@@ -25,6 +25,7 @@
     "xstate": "catalog:"
   },
   "devDependencies": {
-    "@nestor/edge-runtime": "workspace:*"
+    "@nestor/edge-runtime": "workspace:*",
+    "@xstate/test": "catalog:"
   }
 }

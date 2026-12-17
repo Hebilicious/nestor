@@ -40,6 +40,7 @@
     "xstate": "catalog:"
   },
   "devDependencies": {
+    "@xstate/test": "catalog:",
     "vite-plus": "catalog:"
   }
 }

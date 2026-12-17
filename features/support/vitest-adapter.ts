@@ -82,6 +82,9 @@ function registerFeatureScenarios<World>(
   }
 }
 
+export { createEffectSut, runTestPaths } from "./mbt.ts";
+export type { EffectSutConfig, EffectSutSession } from "./mbt.ts";
+
 export const testEffect = effectTests((name, run) => {
   test(name, run);
 });
