@@ -791,6 +791,25 @@ testEffect(
         prompt,
         /Open PRs .*Open issues .*Downloads .*Repo age[\s\S]*Kazix .*Proto .*Skills .*README .*Website[\s\S]*## Open Issues[\s\S]*## Actionable[\s\S]*Modernize the library FIRST/u
       );
+      assert.doesNotMatch(
+        prompt,
+        /The following checklist applies to modernization only/u
+      );
+      assert.match(
+        prompt,
+        /never add boilerplate like verifying current heads\/checks/u
+      );
+      const withSetupGap = decisionPrompt(activeProject, [
+        {
+          key: "setup:skills",
+          line: '{"kind":"setup","title":"Missing skills"}',
+        },
+        ...decisions,
+      ]);
+      assert.match(
+        withSetupGap,
+        /The following checklist applies to modernization only/u
+      );
       assert.match(lines, /contextOnly.*Old.*PENDING/u);
       assert.match(lines, /"openPrs":4,"openIssues":1,"downloads30d":null/u);
       assert.match(
