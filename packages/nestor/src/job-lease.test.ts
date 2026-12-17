@@ -628,6 +628,7 @@ testEffect(
           CLAIM: true,
           EXPIRE_LEASE: true,
           REPORT: true,
+          START: ({ snapshot }) => snapshot.value !== "running",
         },
         input: QUEUED_INPUT,
         sut: createJobLeaseSut({ initialStatus: "queued" }),

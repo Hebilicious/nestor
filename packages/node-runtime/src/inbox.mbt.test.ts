@@ -383,6 +383,7 @@ const InboxModelContextSchema = Schema.Struct({
   createdCount: Schema.Int,
   hasPending: Schema.Boolean,
   lastDelivery: InboxDeliveryOutcomeSchema,
+  pendingFinished: Schema.Boolean,
   pendingQuotaFailed: Schema.Boolean,
   provider: Schema.String,
   sendCount: Schema.Int,
@@ -430,6 +431,7 @@ const inboxReconciliationModel = setupEffect({
     createdCount: 0,
     hasPending: false,
     lastDelivery: "none",
+    pendingFinished: false,
     pendingQuotaFailed: false,
     provider: "claudeAgent",
     sendCount: 0,
@@ -466,13 +468,54 @@ const inboxReconciliationModel = setupEffect({
     },
     blocked: {
       on: {
-        CLEAR_BLOCKER: ({ context }) => ({
-          context: {
-            ...context,
-            blocker: "none" as const,
-          },
-          target: context.hasPending ? "pending_run" : "ready",
-        }),
+        CLEAR_BLOCKER: ({ context }) => {
+          let target: "ready" | "pending_run" | "pending_settled_wait" =
+            "ready";
+          if (context.hasPending) {
+            target = context.pendingFinished
+              ? "pending_settled_wait"
+              : "pending_run";
+          }
+          return {
+            context: {
+              ...context,
+              blocker: "none" as const,
+            },
+            target,
+          };
+        },
+        EXTERNAL_SETTLE: ({ context }) =>
+          context.settled
+            ? undefined
+            : {
+                context: {
+                  ...context,
+                  settled: true,
+                },
+                target: "blocked",
+              },
+        FINISH_PENDING_OK: ({ context }) =>
+          context.hasPending && !context.pendingFinished
+            ? {
+                context: {
+                  ...context,
+                  pendingFinished: true,
+                  pendingQuotaFailed: false,
+                },
+                target: "blocked",
+              }
+            : undefined,
+        FINISH_PENDING_QUOTA: ({ context }) =>
+          context.hasPending && !context.pendingFinished
+            ? {
+                context: {
+                  ...context,
+                  pendingFinished: true,
+                  pendingQuotaFailed: true,
+                },
+                target: "blocked",
+              }
+            : undefined,
         POLL_ADD_B: ({ context }) => ({
           context: {
             ...context,
@@ -507,6 +550,7 @@ const inboxReconciliationModel = setupEffect({
         FINISH_PENDING_OK: ({ context }) => ({
           context: {
             ...context,
+            pendingFinished: true,
             pendingQuotaFailed: false,
           },
           target: "pending_settled_wait",
@@ -514,6 +558,7 @@ const inboxReconciliationModel = setupEffect({
         FINISH_PENDING_QUOTA: ({ context }) => ({
           context: {
             ...context,
+            pendingFinished: true,
             pendingQuotaFailed: true,
           },
           target: "pending_settled_wait",
@@ -558,6 +603,7 @@ const inboxReconciliationModel = setupEffect({
                 checkpointKeys: ["a", "b"],
                 hasPending: false,
                 lastDelivery: "sent" as const,
+                pendingFinished: false,
                 pendingQuotaFailed: false,
                 provider: nextProvider(context.provider),
                 sendCount: context.sendCount + 1,
@@ -575,6 +621,7 @@ const inboxReconciliationModel = setupEffect({
               checkpointKeys: ["a", "b"],
               hasPending: false,
               lastDelivery: "unchanged" as const,
+              pendingFinished: false,
               pendingQuotaFailed: false,
             },
             target: "ready",
@@ -897,16 +944,16 @@ testEffect(
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "unchanged",
               ],
-            "timed out run archived mid-run defers then reconciles cleanly after unarchive":
+            "timed out run archived mid-run stays deferred after run completes then reconciles once unarchived":
               [
                 ({ event }) => event.type === "POLL_ADD_A",
                 ({ event }) => event.type === "POLL_TIMEOUT_B",
                 ({ event }) => event.type === "SET_ARCHIVED",
+                ({ event }) => event.type === "FINISH_PENDING_OK",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "deferred",
                 ({ event }) => event.type === "CLEAR_BLOCKER",
-                ({ event }) => event.type === "FINISH_PENDING_OK",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "unchanged",
@@ -924,16 +971,16 @@ testEffect(
                   snapshot.context.provider === "antigravity" &&
                   snapshot.context.lastDelivery === "sent",
               ],
-            "timed out run snoozed mid-run defers then reconciles after unsnooze":
+            "timed out run snoozed mid-run stays deferred after run completes then reconciles once unsnoozed":
               [
                 ({ event }) => event.type === "POLL_ADD_A",
                 ({ event }) => event.type === "POLL_TIMEOUT_B",
                 ({ event }) => event.type === "SET_SNOOZED",
+                ({ event }) => event.type === "FINISH_PENDING_OK",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "deferred",
                 ({ event }) => event.type === "CLEAR_BLOCKER",
-                ({ event }) => event.type === "FINISH_PENDING_OK",
                 ({ event, snapshot }) =>
                   event.type === "POLL_ADD_B" &&
                   snapshot.context.lastDelivery === "unchanged",

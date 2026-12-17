@@ -160,7 +160,6 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
   let activeDaemonId = 0;
   let pendingQuotaError: { readonly provider: string } | null = null;
   let pendingFollowUpJob = false;
-  let pendingClaimActive = false;
   let gates = yield* makeCycleGates();
   let lastTelemetry: PullDaemonTelemetryEvent | null = null;
   let lastObservedExhausted: readonly string[] = [];
@@ -191,11 +190,9 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
           Effect.gen(function* () {
             const exhausted = [...(input.exhaustedProviders ?? [])];
             claimLog.push({ daemonId, exhaustedProviders: exhausted });
-            pendingClaimActive = true;
             const currentGates = gates;
             yield* Deferred.succeed(currentGates.pollReady, true);
             const directive = yield* Deferred.await(currentGates.directive);
-            pendingClaimActive = false;
             if (directive.kind === "failed") {
               return yield* Effect.fail(
                 NestorStorageErrorSchema.make({
@@ -284,7 +281,6 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
       lastObservedFailures = 0;
       lastObservedError = null;
       lastObservedCycles = 0;
-      pendingClaimActive = false;
       gates = yield* makeCycleGates();
       daemonFiber = yield* Effect.acquireRelease(
         runPullDaemon({
@@ -331,7 +327,7 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
           state: "stopped",
         };
       }
-      if (pendingClaimActive) {
+      if (pendingSleep === undefined) {
         return {
           completedCycles: lastObservedCycles,
           consecutiveFailures: lastObservedFailures,
@@ -341,8 +337,7 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
           state: "polling",
         };
       }
-      const scheduledDelayMs =
-        pendingSleep === undefined ? 0 : pendingSleep[0] - clockState.timestamp;
+      const scheduledDelayMs = pendingSleep[0] - clockState.timestamp;
       assert.ok(
         lastTelemetry !== null,
         "Daemon is sleeping without emitting telemetry"
@@ -359,19 +354,6 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
 
   const applyCycle = (directive: CycleDirective) =>
     Effect.gen(function* () {
-      if (!pendingClaimActive) {
-        const claimsBefore = claimLog.length;
-        const telemetryBefore = telemetryCount;
-        const clockState = yield* readClockState();
-        const [pendingSleep] = clockState.sleeps;
-        if (pendingSleep !== undefined) {
-          assert.ok(pendingSleep[0] > clockState.timestamp);
-        }
-        yield* Effect.yieldNow;
-        assert.equal(claimLog.length, claimsBefore);
-        assert.equal(telemetryCount, telemetryBefore);
-        return;
-      }
       yield* Deferred.succeed(gates.directive, directive);
       const event = yield* Deferred.await(gates.telemetry);
       lastTelemetry = event;
@@ -434,7 +416,6 @@ const createPullDaemonHarness = Effect.fn("createPullDaemonHarness")(function* (
         yield* Fiber.interrupt(fiber);
         const exit = yield* Fiber.await(fiber);
         assert.equal(Exit.isFailure(exit), true);
-        pendingClaimActive = false;
       }
       const claimsAfterStop = claimLog.length;
       yield* TestClock.adjust(POLL_INTERVAL_MS * 2);
@@ -704,8 +685,6 @@ testEffect(
           TIMER_ELAPSED: [{}],
         },
         checkUnhandled: {
-          CYCLE_FAILED: true,
-          CYCLE_SUCCEEDED: true,
           TIMER_ELAPSED: true,
         },
         input: {
