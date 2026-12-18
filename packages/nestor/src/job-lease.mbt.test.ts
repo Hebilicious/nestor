@@ -1,0 +1,680 @@
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+
+import { assertTestCoverage } from "@xstate/test/paths";
+import { Effect, Layer, Result, Schema } from "effect";
+import { TestClock } from "effect/testing";
+
+import {
+  createEffectSut,
+  runTestPaths,
+  testEffect,
+} from "../../../features/support/vitest-adapter.ts";
+import type { JobOutcome, JobStatus } from "./contracts.ts";
+import {
+  NestorInvariantErrorSchema,
+  NestorValidationErrorSchema,
+} from "./contracts.ts";
+import { createDurableObjectStorageAdapter } from "./do-storage-fixture.ts";
+import { jobLeaseMachine } from "./job-lease.machine.ts";
+import {
+  ALL_EDGE_CASES,
+  COVER_EVENTS,
+  QUEUED_INPUT,
+  decodeGateState,
+  decodeJobStatus,
+  externalApprovalGateModel,
+  gateStatusFromState,
+  leaseAdversarialProtocolModel,
+  projectJobLeaseSnapshot,
+} from "./job-lease.model.ts";
+import type { ObservedLedgerState } from "./job-lease.model.ts";
+import {
+  DEFAULT_LEASE_DURATION_MS,
+  approveExternalIssueJob,
+  claimNextJob,
+  deterministicTokenGeneratorLayer,
+  noopAlarmSchedulerLayer,
+  reportJobOutcome,
+  runScheduledLeaseReaper,
+} from "./queue.ts";
+import { NestorStore, durableObjectStoreLayer } from "./store.ts";
+
+const JOB_ID = "job-mbt";
+const INITIAL_TIME_MS = Date.parse("2026-12-08T00:00:00.000Z");
+const INITIAL_ISO = "2026-12-08T00:00:00.000Z";
+
+interface QueueSessionOptions {
+  readonly externalUnapproved?: boolean;
+  readonly initialStatus: JobStatus;
+}
+
+function makeQueueHarnessLayer() {
+  const dbLayer = Layer.unwrap(
+    Effect.acquireRelease(
+      Effect.sync(() => new DatabaseSync(":memory:")),
+      (db) =>
+        Effect.sync(() => {
+          db.close();
+        })
+    ).pipe(
+      Effect.map((db) =>
+        durableObjectStoreLayer(createDurableObjectStorageAdapter(db))
+      )
+    )
+  );
+  return Layer.mergeAll(
+    dbLayer,
+    TestClock.layer(),
+    deterministicTokenGeneratorLayer("mbt"),
+    noopAlarmSchedulerLayer
+  );
+}
+
+const getRequiredLedgerRow = () =>
+  Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const row = yield* store
+      .withSyncTx((tx) => tx.getLedgerJob(JOB_ID))
+      .pipe(Effect.orDie);
+    assert.ok(row !== null, "Expected job row to exist in SQLite store");
+    return row;
+  });
+
+const readLedgerJob = (): Effect.Effect<
+  ObservedLedgerState,
+  never,
+  NestorStore
+> =>
+  Effect.map(getRequiredLedgerRow(), (row) => ({
+    attempts: row.attempts,
+    hasClaimToken: row.claimToken !== null,
+    hasDistinctFamilies:
+      row.implFamily === null || row.reviewFamily === null
+        ? true
+        : row.implFamily !== row.reviewFamily,
+    round: row.round,
+    status: row.status,
+  }));
+
+const expireLedgerLease = () =>
+  Effect.gen(function* () {
+    const before = yield* getRequiredLedgerRow();
+    yield* TestClock.adjust(DEFAULT_LEASE_DURATION_MS + 60_000);
+    const reaped = yield* runScheduledLeaseReaper().pipe(Effect.orDie);
+    const isActiveBefore =
+      before.status === "claimed" || before.status === "running";
+    if (!isActiveBefore) {
+      assert.deepEqual(reaped.recovery.requeuedIds, []);
+      assert.deepEqual(reaped.recovery.failedIds, []);
+    }
+  });
+
+const createQueueHarness = Effect.fn("createQueueHarness")(function* (
+  options: QueueSessionOptions
+) {
+  const issuedTokens: string[] = [];
+
+  yield* TestClock.setTime(INITIAL_TIME_MS);
+  const store = yield* NestorStore;
+  yield* store.withSyncTx((tx) => {
+    tx.enqueueLedgerJob({
+      attempts: 0,
+      claimToken: null,
+      claimedUntil: null,
+      classifierJson:
+        options.externalUnapproved === true
+          ? {
+              authorAssociation: "NONE",
+              authorLogin: "contributor",
+              authorTrust: "external",
+              executionProfile: "restricted_untrusted",
+              gateStatus: "awaiting_owner_approval",
+              ownerApproved: false,
+            }
+          : null,
+      createdAt: INITIAL_ISO,
+      digestSeenAt: null,
+      headSha: "sha-mbt-initial",
+      id: JOB_ID,
+      idempotencyKey: "Hebilicious/gommage:issue:42:sha-mbt-initial",
+      implFamily: null,
+      implModel: null,
+      kind: "issue",
+      orchestrator: null,
+      orchestratorRef: null,
+      refNumber: 42,
+      repo: "Hebilicious/gommage",
+      reviewFamily: null,
+      reviewModel: null,
+      round: 1,
+      shadowDecision: null,
+      status: options.initialStatus,
+      summary: "Model-based lease test job",
+      updatedAt: INITIAL_ISO,
+    });
+  });
+
+  const retiredTokenFor = (activeToken: string | null) =>
+    issuedTokens.findLast((token) => token !== activeToken) ??
+    "never-issued-token";
+
+  const claim = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const claimed = yield* claimNextJob({
+        jobId: JOB_ID,
+        orchestrator: "t3",
+      }).pipe(Effect.orDie);
+      if (before.status !== "queued") {
+        assert.equal(claimed.job, null);
+        return;
+      }
+      assert.ok(claimed.job !== null);
+      assert.equal(
+        issuedTokens.includes(claimed.job.claimToken),
+        false,
+        `Reclaimed job reused claimToken ${claimed.job.claimToken}`
+      );
+      issuedTokens.push(claimed.job.claimToken);
+      assert.notEqual(claimed.job.implFamily, claimed.job.reviewFamily);
+    });
+
+  const startRunning = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const isActive =
+        before.status === "claimed" || before.status === "running";
+      const outcome = yield* Effect.result(
+        reportJobOutcome({
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
+          id: JOB_ID,
+          orchestratorRef: "t3://mbt-thread",
+          outcome: "running",
+        })
+      );
+      if (!isActive) {
+        assert.equal(Result.isFailure(outcome), true);
+        if (Result.isFailure(outcome)) {
+          assert.equal(
+            Schema.is(NestorValidationErrorSchema)(outcome.failure),
+            true
+          );
+        }
+        return;
+      }
+      assert.equal(Result.isSuccess(outcome), true);
+    });
+
+  const report = (outcome: JobOutcome) =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const isActive =
+        before.status === "claimed" || before.status === "running";
+      const result = yield* Effect.result(
+        reportJobOutcome({
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
+          headSha: "sha-mbt-pr",
+          id: JOB_ID,
+          outcome,
+          refNumber: 42,
+        })
+      );
+      if (!isActive) {
+        assert.equal(Result.isFailure(result), true);
+        if (Result.isFailure(result)) {
+          assert.equal(
+            Schema.is(NestorValidationErrorSchema)(result.failure),
+            true
+          );
+        }
+        return;
+      }
+      assert.equal(Result.isSuccess(result), true);
+      if (
+        Result.isSuccess(result) &&
+        (outcome === "pr_opened" || outcome === "needs_review")
+      ) {
+        const { nextJobId } = result.success;
+        assert.ok(
+          nextJobId !== null,
+          `Expected follow-up review job for ${outcome}`
+        );
+        const currentStore = yield* NestorStore;
+        const reviewJob = yield* currentStore
+          .withSyncTx((tx) => tx.getLedgerJob(nextJobId))
+          .pipe(Effect.orDie);
+        assert.ok(reviewJob !== null);
+        assert.equal(reviewJob.kind, "review");
+        assert.equal(reviewJob.status, "queued");
+        assert.notEqual(reviewJob.implFamily, reviewJob.reviewFamily);
+      }
+    });
+
+  const reportWithStaleToken = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const staleToken = retiredTokenFor(before.claimToken);
+      assert.notEqual(staleToken, before.claimToken);
+      const result = yield* Effect.result(
+        reportJobOutcome({
+          claimToken: staleToken,
+          id: JOB_ID,
+          outcome: "done",
+        })
+      );
+      assert.equal(Result.isFailure(result), true);
+      if (Result.isFailure(result)) {
+        assert.equal(
+          Schema.is(NestorValidationErrorSchema)(result.failure),
+          true
+        );
+      }
+    });
+
+  const reportWithSameFamily = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const result = yield* Effect.result(
+        reportJobOutcome({
+          claimToken: before.claimToken ?? retiredTokenFor(before.claimToken),
+          id: JOB_ID,
+          outcome: "needs_review",
+          reviewFamily: before.implFamily ?? "anthropic",
+        })
+      );
+      assert.equal(Result.isFailure(result), true);
+      if (Result.isFailure(result)) {
+        const expectedSchema =
+          before.status === "claimed" || before.status === "running"
+            ? NestorInvariantErrorSchema
+            : NestorValidationErrorSchema;
+        assert.equal(Schema.is(expectedSchema)(result.failure), true);
+      }
+    });
+
+  const approve = () =>
+    Effect.gen(function* () {
+      const before = yield* getRequiredLedgerRow();
+      const canApprove =
+        options.externalUnapproved === true &&
+        before.status === "needs_review" &&
+        before.attempts === 0;
+      const result = yield* Effect.result(
+        approveExternalIssueJob({ id: JOB_ID })
+      );
+      if (canApprove) {
+        assert.equal(Result.isSuccess(result), true);
+        return;
+      }
+      assert.equal(Result.isFailure(result), true);
+      if (Result.isFailure(result)) {
+        const validRejection =
+          Schema.is(NestorValidationErrorSchema)(result.failure) ||
+          Schema.is(NestorInvariantErrorSchema)(result.failure);
+        assert.equal(validRejection, true);
+      }
+    });
+
+  return {
+    approve,
+    claim,
+    expireLease: expireLedgerLease,
+    read: readLedgerJob,
+    report,
+    reportWithSameFamily,
+    reportWithStaleToken,
+    startRunning,
+  };
+});
+
+function createJobLeaseSut(options: QueueSessionOptions) {
+  return createEffectSut(jobLeaseMachine, {
+    create: () =>
+      Effect.gen(function* () {
+        const harness = yield* createQueueHarness(options).pipe(Effect.orDie);
+        return {
+          read: () => harness.read(),
+          send: (event) => {
+            switch (event.type) {
+              case "APPROVE": {
+                return harness.approve();
+              }
+              case "CLAIM": {
+                return harness.claim();
+              }
+              case "EXPIRE_LEASE": {
+                return harness.expireLease();
+              }
+              case "REPORT": {
+                return harness.report(event.outcome);
+              }
+              case "START": {
+                return harness.startRunning();
+              }
+              case "HYDRATE_STATUS":
+              case "RETRY_SKILLS": {
+                return Effect.void;
+              }
+              default: {
+                const exhaustive: never = event;
+                return Effect.die(
+                  new Error(`Unhandled event: ${String(exhaustive)}`)
+                );
+              }
+            }
+          },
+        };
+      }),
+    layer: makeQueueHarnessLayer,
+    projectModel: projectJobLeaseSnapshot,
+  });
+}
+
+function assertJobLeaseInvariants({
+  snapshot,
+}: {
+  readonly snapshot: {
+    readonly context: {
+      readonly attempts: number;
+      readonly claimToken: string | null;
+      readonly implFamily: string | null;
+      readonly maxAttempts: number;
+      readonly maxRounds: number;
+      readonly reviewFamily: string | null;
+      readonly round: number;
+    };
+    readonly value: unknown;
+  };
+}) {
+  assert.ok(
+    snapshot.context.attempts >= 0 &&
+      snapshot.context.attempts <= snapshot.context.maxAttempts
+  );
+  assert.ok(
+    snapshot.context.round >= 1 &&
+      snapshot.context.round <= snapshot.context.maxRounds
+  );
+  const isActive = snapshot.value === "claimed" || snapshot.value === "running";
+  assert.equal(snapshot.context.claimToken !== null, isActive);
+  if (
+    snapshot.context.implFamily !== null &&
+    snapshot.context.reviewFamily !== null
+  ) {
+    assert.notEqual(snapshot.context.implFamily, snapshot.context.reviewFamily);
+  }
+}
+
+testEffect(
+  "jobLeaseMachine matches real DO/SQLite queue across lease expiry, reclaim, review rounds, and maxAttempts/maxRounds invariants",
+  () =>
+    Effect.gen(function* () {
+      const { coverage: coverCoverage } = yield* runTestPaths(jobLeaseMachine, {
+        cover: {
+          requirements: {
+            "advance review round then block at maxRounds": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "START",
+              ({ event, snapshot }) =>
+                event.type === "REPORT" &&
+                event.outcome === "changes_requested" &&
+                snapshot.context.round === 2 &&
+                snapshot.value === "queued",
+              ({ event }) => event.type === "CLAIM",
+              ({ event, snapshot }) =>
+                event.type === "REPORT" &&
+                event.outcome === "changes_requested" &&
+                snapshot.value === "blocked",
+            ],
+            "claim start and finish": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "START",
+              ({ event }) =>
+                event.type === "REPORT" && event.outcome === "done",
+            ],
+            "exhaust maxAttempts via quota_limit": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) =>
+                event.type === "REPORT" && event.outcome === "quota_limit",
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) =>
+                event.type === "REPORT" && event.outcome === "quota_limit",
+              ({ event }) => event.type === "CLAIM",
+              ({ event, snapshot }) =>
+                event.type === "REPORT" &&
+                event.outcome === "quota_limit" &&
+                snapshot.value === "failed",
+            ],
+            "exhaust maxAttempts via running lease expiry": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "START",
+              ({ event }) => event.type === "EXPIRE_LEASE",
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "EXPIRE_LEASE",
+              ({ event }) => event.type === "CLAIM",
+              ({ event, snapshot }) =>
+                event.type === "EXPIRE_LEASE" && snapshot.value === "failed",
+            ],
+            "expire handshake lease then reclaim and open PR": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "EXPIRE_LEASE",
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) =>
+                event.type === "REPORT" && event.outcome === "pr_opened",
+            ],
+            "recover after expiry and review round increment": [
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) => event.type === "EXPIRE_LEASE",
+              ({ event }) => event.type === "CLAIM",
+              ({ event }) =>
+                event.type === "REPORT" &&
+                event.outcome === "changes_requested",
+              ({ event }) => event.type === "CLAIM",
+              ({ event, snapshot }) =>
+                event.type === "REPORT" &&
+                event.outcome === "approved" &&
+                snapshot.value === "done",
+            ],
+          },
+        },
+        events: COVER_EVENTS,
+        input: QUEUED_INPUT,
+        invariant: assertJobLeaseInvariants,
+        samples: 1,
+        sut: createJobLeaseSut({ initialStatus: "queued" }),
+      });
+
+      assertTestCoverage(coverCoverage, {
+        requirements: 1,
+        sutComparisons: 1,
+      });
+
+      const { coverage: edgeCoverage } = yield* runTestPaths(jobLeaseMachine, {
+        cases: ALL_EDGE_CASES,
+        input: QUEUED_INPUT,
+        invariant: assertJobLeaseInvariants,
+        sut: createJobLeaseSut({ initialStatus: "queued" }),
+      });
+
+      assertTestCoverage(edgeCoverage, {
+        states: 1,
+        sutComparisons: 1,
+      });
+    })
+);
+
+testEffect(
+  "real DO/SQLite queue rejects unhandled claim, expire, report, and approve operations as no-ops",
+  () =>
+    Effect.gen(function* () {
+      const { coverage } = yield* runTestPaths(jobLeaseMachine, {
+        cases: {
+          APPROVE: [{}],
+          CLAIM: [
+            {
+              claimToken: "model-tok",
+              implFamily: "anthropic",
+              reviewFamily: "openai",
+            },
+          ],
+          EXPIRE_LEASE: [{}],
+          HYDRATE_STATUS: [],
+          REPORT: [
+            { outcome: "quota_limit" as const },
+            { outcome: "changes_requested" as const },
+            { outcome: "pr_opened" as const },
+            { outcome: "automerged" as const },
+            { outcome: "released" as const },
+            { outcome: "done" as const },
+            { outcome: "blocked" as const },
+            { outcome: "failed" as const },
+          ],
+          RETRY_SKILLS: [],
+          START: [{}],
+        },
+        checkUnhandled: {
+          APPROVE: true,
+          CLAIM: true,
+          EXPIRE_LEASE: true,
+          REPORT: true,
+          START: ({ snapshot }) => snapshot.value !== "running",
+        },
+        input: QUEUED_INPUT,
+        sut: createJobLeaseSut({ initialStatus: "queued" }),
+      });
+
+      assertTestCoverage(coverage, { sutComparisons: 1 });
+    })
+);
+
+testEffect(
+  "stale claimToken and same-family reports are rejected via checkUnhandled in every active and reclaimed state",
+  () =>
+    Effect.gen(function* () {
+      const protocolSut = createEffectSut(leaseAdversarialProtocolModel, {
+        create: () =>
+          Effect.gen(function* () {
+            const harness = yield* createQueueHarness({
+              initialStatus: "queued",
+            }).pipe(Effect.orDie);
+            return {
+              read: () => harness.read(),
+              send: (event) => {
+                switch (event.type) {
+                  case "CLAIM": {
+                    return harness.claim();
+                  }
+                  case "EXPIRE_LEASE": {
+                    return harness.expireLease();
+                  }
+                  case "REPORT_CHANGES": {
+                    return harness.report("changes_requested");
+                  }
+                  case "REPORT_DONE": {
+                    return harness.report("done");
+                  }
+                  case "REPORT_SAME_FAMILY": {
+                    return harness.reportWithSameFamily();
+                  }
+                  case "REPORT_STALE_TOKEN": {
+                    return harness.reportWithStaleToken();
+                  }
+                  case "START": {
+                    return harness.startRunning();
+                  }
+                  default: {
+                    const exhaustive: never = event;
+                    return Effect.die(
+                      new Error(`Unhandled event: ${String(exhaustive)}`)
+                    );
+                  }
+                }
+              },
+            };
+          }),
+        layer: makeQueueHarnessLayer,
+        projectModel: (snapshot): ObservedLedgerState => ({
+          attempts: snapshot.context.attempts,
+          hasClaimToken: snapshot.context.hasClaimToken,
+          hasDistinctFamilies: true,
+          round: snapshot.context.round,
+          status: decodeJobStatus(snapshot.value),
+        }),
+      });
+
+      const { coverage } = yield* runTestPaths(leaseAdversarialProtocolModel, {
+        checkUnhandled: {
+          CLAIM: true,
+          REPORT_DONE: true,
+          REPORT_SAME_FAMILY: true,
+          REPORT_STALE_TOKEN: true,
+        },
+        input: {},
+        sut: protocolSut,
+      });
+
+      assertTestCoverage(coverage, { sutComparisons: 1 });
+    })
+);
+
+testEffect(
+  "external issue approval gate blocks claims before approval and refuses re-approval once attempts > 0",
+  () =>
+    Effect.gen(function* () {
+      const gateSut = createEffectSut(externalApprovalGateModel, {
+        create: () =>
+          Effect.gen(function* () {
+            const harness = yield* createQueueHarness({
+              externalUnapproved: true,
+              initialStatus: "needs_review",
+            }).pipe(Effect.orDie);
+            return {
+              read: () => harness.read(),
+              send: (event) => {
+                switch (event.type) {
+                  case "APPROVE": {
+                    return harness.approve();
+                  }
+                  case "CLAIM": {
+                    return harness.claim();
+                  }
+                  case "REPORT_PR_OPENED": {
+                    return harness.report("pr_opened");
+                  }
+                  default: {
+                    const exhaustive: never = event;
+                    return Effect.die(
+                      new Error(`Unhandled event: ${String(exhaustive)}`)
+                    );
+                  }
+                }
+              },
+            };
+          }),
+        layer: makeQueueHarnessLayer,
+        projectModel: (snapshot): ObservedLedgerState => ({
+          attempts: snapshot.context.attempts,
+          hasClaimToken: snapshot.context.hasClaimToken,
+          hasDistinctFamilies: true,
+          round: snapshot.context.round,
+          status: gateStatusFromState(decodeGateState(snapshot.value)),
+        }),
+      });
+
+      const { coverage } = yield* runTestPaths(externalApprovalGateModel, {
+        checkUnhandled: {
+          APPROVE: true,
+          CLAIM: true,
+          REPORT_PR_OPENED: true,
+        },
+        input: {},
+        sut: gateSut,
+      });
+
+      assertTestCoverage(coverage, {
+        stateNodes: 1,
+        sutComparisons: 1,
+        transitions: 1,
+      });
+    })
+);

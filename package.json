@@ -23,6 +23,7 @@
     "@oxlint/plugins": "catalog:",
     "@types/node": "catalog:",
     "@xstate/effect": "catalog:",
+    "@xstate/test": "catalog:",
     "capnweb": "catalog:",
     "effect": "catalog:",
     "lefthook": "catalog:",
