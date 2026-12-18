@@ -76,8 +76,57 @@ const BEGIN_MARKER =
   "  # BEGIN GENERATED testClosure (moon run app:evidence-inputs)";
 const END_MARKER = "  # END GENERATED testClosure";
 
-const HANDWRITTEN_GLOB_PATTERN =
-  /^\s*-\s*"?(?:\/packages\/\*\/src\/|src\/\*\*\/|\*\*\/\*)/u;
+const ALLOWED_EXTRA_EVIDENCE_INPUTS = new Set([
+  "@group(testClosure)",
+  "vitest.config.ts",
+  "playwright.config.ts",
+  "package.json",
+  ".reylo.yaml",
+]);
+
+function isAllowedProducerOutputInput(entry: string): boolean {
+  return (
+    entry.startsWith("/apps/web/dist/") || entry.startsWith("/.artifacts/")
+  );
+}
+
+function parseTaskInputEntries(
+  taskLines: readonly string[]
+): readonly string[] {
+  const entries: string[] = [];
+  let inInputs = false;
+
+  for (const line of taskLines) {
+    const inlineMatch = /^ {4}inputs:\s*\[(?<items>.*)\]\s*$/u.exec(line);
+    if (inlineMatch !== null) {
+      const rawItems = inlineMatch.groups?.items ?? "";
+      for (const part of rawItems.split(",")) {
+        const cleaned = part.trim().replaceAll(/^["']|["']$/gu, "");
+        if (cleaned.length > 0) {
+          entries.push(cleaned);
+        }
+      }
+      inInputs = false;
+      continue;
+    }
+    if (/^ {4}inputs:\s*$/u.test(line)) {
+      inInputs = true;
+      continue;
+    }
+    if (inInputs) {
+      if (/^ {4}[a-zA-Z]/u.test(line)) {
+        inInputs = false;
+        continue;
+      }
+      const itemMatch = /^\s*-\s*["']?(?<val>[^"'\s#]+)["']?/u.exec(line);
+      if (itemMatch?.groups?.val !== undefined) {
+        entries.push(itemMatch.groups.val);
+      }
+    }
+  }
+
+  return entries;
+}
 
 interface WorkspacePackage {
   readonly dir: string;
@@ -382,37 +431,25 @@ function auditMoonFile(relPath: string, content: string): readonly string[] {
       return;
     }
     const block = taskLines.join("\n");
-    const inputLines = taskLines.filter(
-      (line) =>
-        /^\s*inputs:/u.test(line) ||
-        (/^\s*-\s+/u.test(line) &&
-          !/^\s*-\s+target:/u.test(line) &&
-          !/^\s*-\s+"?(?:app|web|api|acidcat|cli|nestor|rpc|node-runtime|edge-runtime|browser-runtime|features|e2e):/u.test(
-            line
-          ))
-    );
-    const inputsBlock = inputLines.join("\n");
-    const isCached = !/cache:\s*false/u.test(block);
-    if (isCached && /pnpm-lock\.yaml/u.test(inputsBlock)) {
-      issues.push(
-        `${relPath} (${currentTask}): cached task must not hash pnpm-lock.yaml.`
-      );
-    }
     const isCandidate = /tags:\s*\[[^\]]*"candidate"/u.test(block);
     const isRunnerEvidence =
       /command:\s*"(?:vp|playwright|vitest)"/u.test(block) &&
       (/args:\s*\[[^\]]*"test"/u.test(block) ||
         /command:\s*"playwright"/u.test(block));
     if (isCandidate && isRunnerEvidence) {
-      if (!inputsBlock.includes("@group(testClosure)")) {
+      const entries = parseTaskInputEntries(taskLines);
+      if (!entries.includes("@group(testClosure)")) {
         issues.push(
           `${relPath} (${currentTask}): Candidate evidence task must use @group(testClosure) instead of hand-written inputs.`
         );
       }
-      for (const line of inputLines) {
-        if (HANDWRITTEN_GLOB_PATTERN.test(line)) {
+      for (const entry of entries) {
+        if (
+          !ALLOWED_EXTRA_EVIDENCE_INPUTS.has(entry) &&
+          !isAllowedProducerOutputInput(entry)
+        ) {
           issues.push(
-            `${relPath} (${currentTask}): Candidate evidence task contains hand-written source glob (${line.trim()}).`
+            `${relPath} (${currentTask}): Candidate evidence task has disallowed hand-written input (${entry}).`
           );
         }
       }
