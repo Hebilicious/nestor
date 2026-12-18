@@ -59,3 +59,21 @@ tasks:
     args: ["specs/NestorQueue.tla"]
     toolchains: ["system"]
     inputs: ["specs/*.tla", "specs/*.cfg"]
+
+  check-model-sync:
+    description: "Fail when core NestorDO lease files drift from the verified digests in verify-nestor-queue."
+    command: "nu"
+    args: ["tools/check-model-sync.nu"]
+    toolchains: ["system"]
+    options:
+      runFromWorkspaceRoot: true
+    inputs:
+      - "src/job-lease.machine.ts"
+      - "src/queue.ts"
+      - "src/sql/mark_job_claimed.sql"
+      - "src/sql/update_ledger_job_report.sql"
+      - "src/sql/requeue_expired_leases.sql"
+      - "src/sql/fail_expired_leases.sql"
+      - "src/sql/approve_external_issue_job.sql"
+      - "/.agents/skills/verify-nestor-queue/SKILL.md"
+      - "/tools/check-model-sync.nu"

@@ -15,4 +15,4 @@ pre-commit:
 pre-push:
   commands:
     verify:
-      run: moon run :lint :typecheck
+      run: moon run :lint :typecheck nestor:check-model-sync

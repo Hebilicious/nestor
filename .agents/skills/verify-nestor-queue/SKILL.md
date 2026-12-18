@@ -24,6 +24,18 @@ If a change touches any file or symbol below, run this check before handing off:
 | `packages/nestor/src/sql/requeue_expired_leases.sql` & `fail_expired_leases.sql` | Atomic expired-lease recovery split by `attempts < max_attempts` | `ExpireLease` |
 | `packages/nestor/src/sql/approve_external_issue_job.sql` | Atomic `needs_review` → `queued` owner approval for external issues | `ApproveExternalIssue` |
 
+### Verified lease digests
+
+Checked automatically by `moon run nestor:check-model-sync` (`tools/check-model-sync.nu`) in `app:verify` and `lefthook` `pre-push`. Update these SHA-256 hashes (computed via `open --raw <file> | hash sha256` in Nushell) only after confirming `NestorQueue.tla` matches the updated code:
+
+- `packages/nestor/src/job-lease.machine.ts`: `b8bf3a0a684eebe24b648f787f003bf74f80fed71206de5e2bbe938fe8f993bf`
+- `packages/nestor/src/queue.ts`: `6b039ab402871f30b2ba08fb383c4311f9cfa9e61adf71e820cc13521413e92c`
+- `packages/nestor/src/sql/mark_job_claimed.sql`: `1bd2147df842853e4456fb98bd6c97a41d407756219dce01e6f1a649d67346d3`
+- `packages/nestor/src/sql/update_ledger_job_report.sql`: `05c36c4b79796cba81059efb4675c4f6bf9b8af4874bc8ddc29dc6277b3a7e4c`
+- `packages/nestor/src/sql/requeue_expired_leases.sql`: `bce12c2c5e7a7e56656e8642cbdec7546509e3b366f5a39549b1968e71551202`
+- `packages/nestor/src/sql/fail_expired_leases.sql`: `8c3ad5f2d2a55f0e77e107c60da549fd77c2eea4ebc1fa17fe4b30378a520083`
+- `packages/nestor/src/sql/approve_external_issue_job.sql`: `818893cbca849e0cfd331ced8a8bc0941706960111ae796a95538034dbdd6da6`
+
 ## Properties and harms
 
 | Invariant | Promise | Harm if broken |
@@ -59,5 +71,5 @@ If a change touches any file or symbol below, run this check before handing off:
    Replay every step of the counterexample against the real TypeScript and SQL files listed in the table above:
    - If a step in the trace is blocked by a guard in the real code, the failure is a modeling error — fix `NestorQueue.tla` to reflect that guard, document why, and rerun.
    - If every step in the trace can execute in the real code, it is a real bug — report the step-by-step trace in the code's words and the invariant harm, and wait for user authorization before changing product code; never weaken an invariant to make the check pass.
-5. **Confirm intended behavior changes and update the sync commit.**
-   When an intentional change updates `NestorQueue.tla` (or adds a new invariant), prove the updated check can still fail by temporarily breaking the corresponding guard in the real code and model, confirming `moon run nestor:model-check` fails, and then reverting the scratch break. Once `moon run nestor:model-check` passes cleanly on the real code, update `Last synced commit` above to the verified commit.
+5. **Confirm intended behavior changes and update the sync record.**
+   When an intentional change updates `NestorQueue.tla` (or adds a new invariant), prove the updated check can still fail by temporarily breaking the corresponding guard in the real code and model, confirming `moon run nestor:model-check` fails, and then reverting the scratch break. Once `moon run nestor:model-check` passes cleanly on the real code, update the verified SHA-256 digests and `Last synced commit` above, then confirm `moon run nestor:check-model-sync` passes.

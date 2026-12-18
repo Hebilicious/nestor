@@ -53,6 +53,7 @@ tasks:
       - "cli:build"
       - "nestor:db-lint"
       - "nestor:model-check"
+      - "nestor:check-model-sync"
       - "nestor:test"
       - "edge-runtime:test"
       - "node-runtime:test"
