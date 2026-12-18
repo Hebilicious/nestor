@@ -40,6 +40,10 @@ export default defineConfig({
       ],
       rules: { "anti-slop/no-module-level-mutable-state": "off" },
     },
+    {
+      files: ["**/*.model.ts"],
+      rules: { "anti-slop-effect/require-machine-files": "off" },
+    },
   ],
   rules: {
     "anti-slop-effect/no-application-bypass": "error",

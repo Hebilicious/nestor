@@ -14,9 +14,8 @@ import type {
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
-import { setupEffect } from "@xstate/effect";
 import { assertTestCoverage } from "@xstate/test/paths";
-import { Deferred, Effect, Exit, Fiber, Layer, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
 import { activeProject } from "../../../features/support/project-inventory.ts";
@@ -29,21 +28,24 @@ import {
   LaptopOrchestratorPort,
   QuotaLimitErrorSchema,
 } from "./orchestrator-adapter.ts";
+import { pullDaemonMachine } from "./pull-daemon.machine.ts";
 import {
-  decodePullDaemonState,
-  pullDaemonMachine,
-} from "./pull-daemon.machine.ts";
-import type { PullDaemonState } from "./pull-daemon.machine.ts";
+  BASE_BACKOFF_MS,
+  DAEMON_INPUT,
+  DRAIN_DELAY_MS,
+  MAX_BACKOFF_MS,
+  POLL_INTERVAL_MS,
+  daemonStopResumeModel,
+  projectPullDaemonSnapshot,
+  projectStopResumeSnapshot,
+} from "./pull-daemon.model.ts";
+import type { ObservedDaemonState } from "./pull-daemon.model.ts";
 import { runPullDaemon } from "./pull-daemon.ts";
 import type {
   PullDaemonResult,
   PullDaemonTelemetryEvent,
 } from "./pull-daemon.ts";
 
-const POLL_INTERVAL_MS = 30_000;
-const BASE_BACKOFF_MS = 5000;
-const MAX_BACKOFF_MS = 20_000;
-const DRAIN_DELAY_MS = 1000;
 const MAX_SLEEP_OBSERVE_TURNS = 256;
 
 function unusedMethod() {
@@ -100,15 +102,6 @@ type CycleDirective =
       readonly provider: string;
     }
   | { readonly kind: "failed"; readonly errorMessage: string };
-
-interface ObservedDaemonState {
-  readonly completedCycles: number;
-  readonly consecutiveFailures: number;
-  readonly exhaustedProviders: readonly string[];
-  readonly lastError: string | null;
-  readonly nextDelayMs: number;
-  readonly state: PullDaemonState;
-}
 
 interface DaemonHarnessOptions {
   readonly maxCycles: number | null;
@@ -497,24 +490,9 @@ function createPullDaemonSut(options: DaemonHarnessOptions) {
         };
       }),
     layer: () => TestClock.layer(),
-    projectModel: (snapshot): ObservedDaemonState => ({
-      completedCycles: snapshot.context.completedCycles,
-      consecutiveFailures: snapshot.context.consecutiveFailures,
-      exhaustedProviders: snapshot.context.exhaustedProviders,
-      lastError: snapshot.context.lastError,
-      nextDelayMs: snapshot.context.nextDelayMs,
-      state: decodePullDaemonState(snapshot.value),
-    }),
+    projectModel: projectPullDaemonSnapshot,
   });
 }
-
-const DAEMON_INPUT = {
-  baseBackoffMs: BASE_BACKOFF_MS,
-  drainDelayMs: DRAIN_DELAY_MS,
-  initialPollIntervalMs: POLL_INTERVAL_MS,
-  maxBackoffMs: MAX_BACKOFF_MS,
-  maxCycles: null,
-};
 
 testEffect(
   "pullDaemonMachine matches live runPullDaemon fiber across drain bursts, quota failover, exponential backoff, and stop from every state",
@@ -702,92 +680,6 @@ testEffect(
     })
 );
 
-const StopResumeContextSchema = Schema.Struct({
-  consecutiveFailures: Schema.Int,
-  exhaustedCount: Schema.Int,
-  restarts: Schema.Int,
-});
-
-const daemonStopResumeModel = setupEffect({
-  schemas: {
-    context: StopResumeContextSchema,
-    events: {
-      FAIL_CYCLE: Schema.Struct({ type: Schema.Literal("FAIL_CYCLE") }),
-      QUOTA_CYCLE: Schema.Struct({ type: Schema.Literal("QUOTA_CYCLE") }),
-      RESUME: Schema.Struct({ type: Schema.Literal("RESUME") }),
-      STOP: Schema.Struct({ type: Schema.Literal("STOP") }),
-      SUCCEED_IDLE: Schema.Struct({ type: Schema.Literal("SUCCEED_IDLE") }),
-      TIMER_ELAPSED: Schema.Struct({ type: Schema.Literal("TIMER_ELAPSED") }),
-    },
-    input: Schema.Struct({}),
-  },
-}).createMachine({
-  context: () => ({
-    consecutiveFailures: 0,
-    exhaustedCount: 0,
-    restarts: 0,
-  }),
-  id: "daemonStopResume",
-  initial: "polling",
-  states: {
-    backing_off: {
-      on: {
-        STOP: { target: "stopped" },
-        TIMER_ELAPSED: { target: "polling" },
-      },
-    },
-    polling: {
-      on: {
-        FAIL_CYCLE: ({ context }) => ({
-          context: {
-            ...context,
-            consecutiveFailures: context.consecutiveFailures + 1,
-          },
-          target: "backing_off",
-        }),
-        QUOTA_CYCLE: ({ context }) => ({
-          context: {
-            ...context,
-            consecutiveFailures: 0,
-            exhaustedCount: 1,
-          },
-          target: "waiting",
-        }),
-        STOP: { target: "stopped" },
-        SUCCEED_IDLE: ({ context }) => ({
-          context: {
-            ...context,
-            consecutiveFailures: 0,
-            exhaustedCount: 0,
-          },
-          target: "waiting",
-        }),
-      },
-    },
-    stopped: {
-      on: {
-        RESUME: ({ context }) =>
-          context.restarts < 2
-            ? {
-                context: {
-                  consecutiveFailures: 0,
-                  exhaustedCount: 0,
-                  restarts: context.restarts + 1,
-                },
-                target: "polling",
-              }
-            : undefined,
-      },
-    },
-    waiting: {
-      on: {
-        STOP: { target: "stopped" },
-        TIMER_ELAPSED: { target: "polling" },
-      },
-    },
-  },
-});
-
 testEffect(
   "stopping runPullDaemon halts polling on the shared control plane and resuming starts a clean replacement daemon",
   () =>
@@ -853,18 +745,7 @@ testEffect(
             };
           }),
         layer: () => TestClock.layer(),
-        projectModel: (snapshot) => ({
-          consecutiveFailures:
-            snapshot.value === "stopped"
-              ? null
-              : snapshot.context.consecutiveFailures,
-          exhaustedCount:
-            snapshot.value === "stopped"
-              ? null
-              : snapshot.context.exhaustedCount,
-          restarts: snapshot.context.restarts,
-          state: decodePullDaemonState(snapshot.value),
-        }),
+        projectModel: projectStopResumeSnapshot,
       });
 
       const { coverage } = yield* runTestPaths(daemonStopResumeModel, {
