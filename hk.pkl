@@ -6,7 +6,7 @@ hooks {
   ["commit-msg"] {
     steps {
       ["authorship"] {
-        check = "pnpm exec gommage hook --message-file {{commit_msg_file}}"
+        check = "moon run app:authorship-hook -- {{commit_msg_file}}"
       }
     }
   }

@@ -114,6 +114,15 @@ tasks:
     options:
       cache: false
 
+  authorship-hook:
+    description: "Refuse AI attribution in a commit message file passed after -- (used by the commit-msg hook)."
+    command: "gommage"
+    args: ["hook", "--message-file"]
+    inputs: [".gommage.yml"]
+    options:
+      cache: false
+      runInCI: "skip"
+
   authorship-fix:
     description: "Strip AI attribution from the commits of the range passed after --, rewriting them in place."
     command: "gommage"
