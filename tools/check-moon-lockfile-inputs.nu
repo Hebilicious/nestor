@@ -1,5 +1,5 @@
 #!/usr/bin/env nu
-# Fails when any cached Moon task hashes pnpm-lock.yaml in its inputs.
+# Fails when any cached Moon task hashes pnpm-lock.yaml directly or through a fileGroup.
 
 def main [] {
   let files = (
@@ -18,11 +18,46 @@ def main [] {
 
   for file in $files {
     let lines = (open --raw $file | lines)
+    mut lockfile_groups = []
+    mut in_groups = false
+    mut current_group = ""
+
+    for line in $lines {
+      if ($line =~ '^fileGroups:\s*$') {
+        $in_groups = true
+        continue
+      }
+      if $in_groups and ($line =~ '^\S') and not ($line | str starts-with "#") {
+        $in_groups = false
+        $current_group = ""
+        continue
+      }
+      if not $in_groups {
+        continue
+      }
+      let grp_match = ($line | parse -r '^ {2}(?<grp>[a-zA-Z0-9_-]+):')
+      if ($grp_match | is-not-empty) {
+        $current_group = ($grp_match | first | get grp)
+      }
+      if ($current_group != "") and ($line =~ 'pnpm-lock\.yaml') and not ($current_group in $lockfile_groups) {
+        $lockfile_groups = ($lockfile_groups | append $current_group)
+      }
+    }
+
     mut in_tasks = false
     mut current_task = ""
     mut in_inputs = false
     mut is_cached = true
     mut hashes_lockfile = false
+
+    let check_line = {|text: string, groups: list<string>|
+      if ($text =~ 'pnpm-lock\.yaml') {
+        true
+      } else {
+        let refs = ($text | parse -r '@group\((?<grp>[a-zA-Z0-9_-]+)\)' | get grp)
+        $refs | any {|g| $g in $groups }
+      }
+    }
 
     for line in $lines {
       if ($line =~ '^tasks:\s*$') {
@@ -62,7 +97,7 @@ def main [] {
       }
       if ($line =~ '^ {4}inputs:') {
         $in_inputs = true
-        if ($line =~ 'pnpm-lock\.yaml') {
+        if (do $check_line $line $lockfile_groups) {
           $hashes_lockfile = true
         }
         continue
@@ -70,7 +105,7 @@ def main [] {
       if $in_inputs {
         if ($line =~ '^ {4}[a-zA-Z]') {
           $in_inputs = false
-        } else if ($line =~ 'pnpm-lock\.yaml') {
+        } else if (do $check_line $line $lockfile_groups) {
           $hashes_lockfile = true
         }
       }

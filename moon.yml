@@ -69,6 +69,7 @@ tasks:
     inputs:
       - "@group(typescript)"
       - "@group(configs)"
+      - "tools/**/*.ts"
       - "oxlint.config.ts"
       - "tools/check-moon-lockfile-inputs.nu"
       - "moon.yml"
