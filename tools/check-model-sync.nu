@@ -38,12 +38,22 @@ def main [skill_path: string = $SKILL_PATH] {
     | each {|line| $line | parse -r '^- `([^`]+)`: `([0-9a-f]{64})`$' }
     | flatten
   )
+  let duplicate_paths = (
+    $recorded_rows
+    | group-by capture0 --to-table
+    | where {|g| ($g.items | length) > 1 }
+    | get capture0
+  )
   let recorded = (
     $recorded_rows
     | reduce -f {} {|row, acc| $acc | upsert $row.capture0 $row.capture1 }
   )
 
   mut errors = []
+
+  for dup in $duplicate_paths {
+    $errors = ($errors | append $"Duplicate digest entry in ($skill_path): ($dup)")
+  }
 
   for file in $CORE_LEASE_FILES {
     if not ($file | path exists) {
