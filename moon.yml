@@ -44,6 +44,7 @@ tasks:
       - "effect-diagnostics"
       - "check-decisions"
       - "authorship-check"
+      - "hooks-check"
       - "acidcat:catalog-check"
       - "api:typecheck"
       - "web:format-check"
@@ -113,6 +114,15 @@ tasks:
     options:
       cache: false
 
+  authorship-hook:
+    description: "Refuse AI attribution in a commit message file passed after -- (used by the commit-msg hook)."
+    command: "gommage"
+    args: ["hook", "--message-file"]
+    inputs: [".gommage.yml"]
+    options:
+      cache: false
+      runInCI: "skip"
+
   authorship-fix:
     description: "Strip AI attribution from the commits of the range passed after --, rewriting them in place."
     command: "gommage"
@@ -122,11 +132,19 @@ tasks:
       cache: false
       runInCI: "skip"
 
+  hooks-check:
+    description: "Validate hk.pkl."
+    command: "hk"
+    args: ["validate"]
+    toolchains: ["system"]
+    inputs: ["hk.pkl"]
+
   hooks-install:
-    description: "Install the lefthook git hooks for this clone."
-    command: "lefthook"
+    description: "Install the hk git hooks for this clone."
+    command: "hk"
     args: ["install"]
-    inputs: ["lefthook.yml"]
+    toolchains: ["system"]
+    inputs: ["hk.pkl"]
     options:
       cache: false
       runInCI: "skip"

@@ -35,7 +35,7 @@
 - Pin every dependency once in the `catalog` of `pnpm-workspace.yaml`; packages use `catalog:`. TypeScript strict, extend `tsconfig.base.json`. Ask before adding dependencies beyond `heb-stack` + `reylo`.
 - TypeScript only: no JavaScript files, no `any`, no `@ts-ignore`. Vue components use `<script setup vapor lang="ts">` styled with `@hebilicious/cssforge` tokens.
 - `oxlint` lints with Ultracite's presets plus the anti-slop and Effect rules, and `oxfmt` formats with Ultracite's settings; `vize` formats, lints, and type-checks Vue. Do not introduce ESLint or Prettier.
-- Lefthook checks each commit message with `gommage` (no AI attribution), formatting on commit, and lint/types on push. Install with `moon run app:hooks-install`, and fix what it reports instead of bypassing it.
+- `hk` checks each commit message with `gommage` (no AI attribution), formatting on commit, and lint, types, and `nestor:check-model-sync` on push. Install with `moon run app:hooks-install`, and fix what it reports instead of bypassing it.
 
 ## Worktrees, branches, and pull requests
 
