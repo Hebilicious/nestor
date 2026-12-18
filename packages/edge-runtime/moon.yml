@@ -8,6 +8,47 @@ project:
 toolchains:
   default: ["javascript", "node", "pnpm"]
 
+fileGroups:
+  # BEGIN GENERATED testClosure (moon run app:evidence-inputs)
+  testClosure:
+    - "/features/support/effect-test.ts"
+    - "/features/support/mbt.ts"
+    - "/features/support/pending-step-error.ts"
+    - "/features/support/runner.ts"
+    - "/features/support/skipped-step-error.ts"
+    - "/features/support/vitest-adapter.ts"
+    - "/packages/acidcat/src/catalog.ts"
+    - "/packages/acidcat/src/index.ts"
+    - "/packages/acidcat/src/nestor-classifier.ts"
+    - "/packages/acidcat/src/nestor-github.ts"
+    - "/packages/acidcat/src/nestor.ts"
+    - "/packages/acidcat/src/root.ts"
+    - "/packages/nestor/src/automerge-policy.ts"
+    - "/packages/nestor/src/capabilities.ts"
+    - "/packages/nestor/src/classifier-clef.ts"
+    - "/packages/nestor/src/classifier-jev.ts"
+    - "/packages/nestor/src/classifier-questions.ts"
+    - "/packages/nestor/src/classifier.ts"
+    - "/packages/nestor/src/contracts.ts"
+    - "/packages/nestor/src/docs-sync.ts"
+    - "/packages/nestor/src/github-auth.ts"
+    - "/packages/nestor/src/github.ts"
+    - "/packages/nestor/src/index.ts"
+    - "/packages/nestor/src/model-routing.ts"
+    - "/packages/nestor/src/pr-diff.ts"
+    - "/packages/nestor/src/runtime.ts"
+    - "/packages/nestor/src/schedule.ts"
+    - "/packages/nestor/src/seed.ts"
+    - "/packages/nestor/src/service.ts"
+    - "/packages/nestor/src/workspace-discovery.ts"
+    - "src/auth.test.ts"
+    - "src/auth.ts"
+    - "src/github-jwt.test.ts"
+    - "src/github-jwt.ts"
+    - "src/workers-ai.test.ts"
+    - "src/workers-ai.ts"
+  # END GENERATED testClosure
+
 tasks:
   typecheck:
     description: "Type-check the edge runtime package."
@@ -19,4 +60,8 @@ tasks:
     description: "Run edge runtime auth and host tests."
     command: "vp"
     args: ["test", "run"]
-    inputs: ["src/**/*.ts", "vitest.config.ts", "package.json", "/features/support/**/*.ts"]
+    tags: ["candidate"]
+    inputs:
+      - "@group(testClosure)"
+      - "vitest.config.ts"
+      - "package.json"

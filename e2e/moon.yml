@@ -8,6 +8,44 @@ project:
 toolchains:
   default: ["javascript", "node", "pnpm"]
 
+fileGroups:
+  # BEGIN GENERATED testClosure (moon run app:evidence-inputs)
+  testClosure:
+    - "/packages/acidcat/src/catalog.ts"
+    - "/packages/acidcat/src/index.ts"
+    - "/packages/acidcat/src/nestor-classifier.ts"
+    - "/packages/acidcat/src/nestor-github.ts"
+    - "/packages/acidcat/src/nestor.ts"
+    - "/packages/acidcat/src/root.ts"
+    - "/packages/edge-runtime/src/auth.ts"
+    - "/packages/edge-runtime/src/github-jwt.ts"
+    - "/packages/edge-runtime/src/index.ts"
+    - "/packages/edge-runtime/src/workers-ai.ts"
+    - "/packages/nestor/src/automerge-policy.ts"
+    - "/packages/nestor/src/capabilities.ts"
+    - "/packages/nestor/src/classifier-clef.ts"
+    - "/packages/nestor/src/classifier-jev.ts"
+    - "/packages/nestor/src/classifier-questions.ts"
+    - "/packages/nestor/src/classifier.ts"
+    - "/packages/nestor/src/contracts.ts"
+    - "/packages/nestor/src/docs-sync.ts"
+    - "/packages/nestor/src/github-auth.ts"
+    - "/packages/nestor/src/github.ts"
+    - "/packages/nestor/src/index.ts"
+    - "/packages/nestor/src/model-routing.ts"
+    - "/packages/nestor/src/pr-diff.ts"
+    - "/packages/nestor/src/runtime.ts"
+    - "/packages/nestor/src/schedule.ts"
+    - "/packages/nestor/src/seed.ts"
+    - "/packages/nestor/src/service.ts"
+    - "/packages/nestor/src/workspace-discovery.ts"
+    - "/packages/rpc/src/api.ts"
+    - "/packages/rpc/src/server.ts"
+    - "fixture-server.ts"
+    - "nestor.e2e.ts"
+    - "playwright.config.ts"
+  # END GENERATED testClosure
+
 tasks:
   typecheck:
     description: "Type-check the e2e suite."
@@ -23,7 +61,11 @@ tasks:
       - target: "web:build"
         cacheStrategy: "outputs"
       - "browser-install"
-    inputs: ["**/*.ts", "playwright.config.ts", "package.json", "/apps/web/dist/**/*", "/packages/edge-runtime/src/**/*.ts", "/packages/rpc/src/**/*.ts"]
+    tags: ["candidate"]
+    inputs:
+      - "@group(testClosure)"
+      - "package.json"
+      - "/apps/web/dist/**/*"
 
   browser-install:
     description: "Install Chromium for Playwright."

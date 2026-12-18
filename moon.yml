@@ -15,6 +15,7 @@ fileGroups:
     - "packages/*/scripts/**/*.ts"
     - "apps/*/src/**/*.ts"
     - "workers/*/src/**/*.ts"
+    - "workers/*/scripts/**/*.ts"
     - "features/**/*.ts"
     - "e2e/**/*.ts"
     - "*.config.ts"
@@ -45,30 +46,38 @@ tasks:
       - "check-decisions"
       - "authorship-check"
       - "hooks-check"
-      - "acidcat:catalog-check"
+      - "evidence-inputs-check"
+      - "acidcat:#candidate"
       - "api:typecheck"
       - "web:format-check"
       - "web:lint"
       - "web:typecheck"
       - "web:build"
       - "cli:build"
-      - "nestor:db-lint"
-      - "nestor:model-check"
-      - "nestor:check-model-sync"
-      - "nestor:test"
-      - "edge-runtime:test"
-      - "node-runtime:test"
-      - "api:test"
+      - "nestor:#candidate"
+      - "edge-runtime:#candidate"
+      - "node-runtime:#candidate"
+      - "api:#candidate"
       - "features:typecheck"
-      - "features:test"
+      - "features:#candidate"
       - "e2e:typecheck"
-      - "e2e:test"
+      - "e2e:#candidate"
 
   lint:
-    description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings."
-    command: "oxlint"
-    args: ["--type-aware", "--deny-warnings"]
-    inputs: ["@group(typescript)", "@group(configs)", "oxlint.config.ts"]
+    description: "Lint every TypeScript file with Ultracite's rules, the anti-slop rules and the Effect rules, type-aware, denying warnings, and refuse cached Moon tasks hashing pnpm-lock.yaml."
+    script: "oxlint --type-aware --deny-warnings && nu tools/check-moon-lockfile-inputs.nu"
+    inputs:
+      - "@group(typescript)"
+      - "@group(configs)"
+      - "tools/**/*.ts"
+      - "oxlint.config.ts"
+      - "tools/check-moon-lockfile-inputs.nu"
+      - "moon.yml"
+      - "packages/*/moon.yml"
+      - "apps/*/moon.yml"
+      - "workers/*/moon.yml"
+      - "features/moon.yml"
+      - "e2e/moon.yml"
 
   format:
     description: "Format the repository with oxfmt and Ultracite's settings."
@@ -105,6 +114,38 @@ tasks:
     inputs:
       - "context/decisions/*.md"
       - "tools/check-decision-numbers.nu"
+
+  evidence-inputs:
+    description: "Generate runtime import-closure fileGroups in each Candidate evidence project's moon.yml."
+    command: "node"
+    args: ["--no-warnings=ExperimentalWarning", "tools/evidence-inputs.ts"]
+    options:
+      cache: false
+      runInCI: "skip"
+
+  evidence-inputs-check:
+    description: "Fail when any Candidate evidence testClosure is stale or uses hand-written inputs."
+    command: "node"
+    args: ["--no-warnings=ExperimentalWarning", "tools/evidence-inputs.ts", "--check"]
+    inputs:
+      - "tools/evidence-inputs.ts"
+      - "moon.yml"
+      - "packages/*/moon.yml"
+      - "apps/*/moon.yml"
+      - "workers/*/moon.yml"
+      - "features/moon.yml"
+      - "e2e/moon.yml"
+      - "packages/*/package.json"
+      - "apps/*/package.json"
+      - "workers/*/package.json"
+      - "features/package.json"
+      - "e2e/package.json"
+      - "@group(typescript)"
+      - "workers/*/*.ts"
+      - "apps/*/*.ts"
+      - "features/**/*.feature"
+      - "packages/nestor/reylo/schema.sql"
+      - "skills/nestor/SKILL.md"
 
   authorship-check:
     description: "Refuse AI attribution in the commits this branch adds; pass a range after -- to check another."

@@ -23,7 +23,7 @@ hooks {
   ["pre-push"] {
     steps {
       ["verify"] {
-        check = "moon run :lint :typecheck nestor:check-model-sync"
+        check = "moon run :lint :typecheck nestor:check-model-sync app:evidence-inputs-check"
       }
     }
   }
