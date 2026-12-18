@@ -1,6 +1,50 @@
 #!/usr/bin/env nu
 # Fails when any cached Moon task hashes pnpm-lock.yaml directly or through a fileGroup.
 
+def is-lockfile-path [value: string]: nothing -> bool {
+  (not ($value | str starts-with "!")) and ($value =~ '(^|/)pnpm-lock\.yaml$')
+}
+
+def entry-matches-lockfile [entry: any, lockfile_groups: list<string>]: nothing -> bool {
+  let kind = ($entry | describe | str replace -r '<.*' '')
+  if $kind == "string" {
+    if (is-lockfile-path $entry) {
+      true
+    } else {
+      let refs = ($entry | parse -r '@(?:group|files|globs)\((?<grp>[a-zA-Z0-9_-]+)\)' | get grp)
+      $refs | any {|g| $g in $lockfile_groups }
+    }
+  } else if $kind == "record" {
+    let file_val = ($entry | get -o file | default "")
+    let glob_val = ($entry | get -o glob | default "")
+    let group_val = ($entry | get -o group | default "")
+    (is-lockfile-path $file_val) or (is-lockfile-path $glob_val) or ($group_val in $lockfile_groups)
+  } else {
+    false
+  }
+}
+
+def resolve-lockfile-groups [file_groups: record]: nothing -> list<string> {
+  let entries = ($file_groups | transpose name items)
+  mut lockfile_groups = []
+  mut changed = true
+
+  while $changed {
+    $changed = false
+    for grp in $entries {
+      if not ($grp.name in $lockfile_groups) {
+        let items = ($grp.items | default [])
+        if ($items | any {|item| entry-matches-lockfile $item $lockfile_groups }) {
+          $lockfile_groups = ($lockfile_groups | append $grp.name)
+          $changed = true
+        }
+      }
+    }
+  }
+
+  $lockfile_groups
+}
+
 def main [] {
   let files = (
     [
@@ -17,102 +61,20 @@ def main [] {
   mut errors = []
 
   for file in $files {
-    let lines = (open --raw $file | lines)
-    mut lockfile_groups = []
-    mut in_groups = false
-    mut current_group = ""
+    let doc = (open --raw $file | from yaml)
+    let file_groups = ($doc | get -o fileGroups | default {})
+    let lockfile_groups = (resolve-lockfile-groups $file_groups)
+    let tasks = ($doc | get -o tasks | default {})
 
-    for line in $lines {
-      if ($line =~ '^fileGroups:\s*$') {
-        $in_groups = true
+    for task in ($tasks | transpose name cfg) {
+      let cache = ($task.cfg | get -o options.cache | default true)
+      if $cache == false {
         continue
       }
-      if $in_groups and ($line =~ '^\S') and not ($line | str starts-with "#") {
-        $in_groups = false
-        $current_group = ""
-        continue
+      let inputs = ($task.cfg | get -o inputs | default [])
+      if ($inputs | any {|entry| entry-matches-lockfile $entry $lockfile_groups }) {
+        $errors = ($errors | append $"($file) \(($task.name)\): cached task must not hash pnpm-lock.yaml.")
       }
-      if not $in_groups {
-        continue
-      }
-      let grp_match = ($line | parse -r '^ {2}(?<grp>[a-zA-Z0-9_-]+):')
-      if ($grp_match | is-not-empty) {
-        $current_group = ($grp_match | first | get grp)
-      }
-      if ($current_group != "") and ($line =~ 'pnpm-lock\.yaml') and not ($current_group in $lockfile_groups) {
-        $lockfile_groups = ($lockfile_groups | append $current_group)
-      }
-    }
-
-    mut in_tasks = false
-    mut current_task = ""
-    mut in_inputs = false
-    mut is_cached = true
-    mut hashes_lockfile = false
-
-    let check_line = {|text: string, groups: list<string>|
-      if ($text =~ 'pnpm-lock\.yaml') {
-        true
-      } else {
-        let refs = ($text | parse -r '@group\((?<grp>[a-zA-Z0-9_-]+)\)' | get grp)
-        $refs | any {|g| $g in $groups }
-      }
-    }
-
-    for line in $lines {
-      if ($line =~ '^tasks:\s*$') {
-        $in_tasks = true
-        continue
-      }
-      if $in_tasks and ($line =~ '^\S') and not ($line | str starts-with "#") {
-        if ($current_task != "") and $is_cached and $hashes_lockfile {
-          $errors = ($errors | append $"($file) \(($current_task)\): cached task must not hash pnpm-lock.yaml.")
-        }
-        $in_tasks = false
-        $current_task = ""
-        continue
-      }
-      if not $in_tasks {
-        continue
-      }
-
-      let task_match = ($line | parse -r '^ {2}(?<task>[a-z0-9-]+):\s*$')
-      if ($task_match | is-not-empty) {
-        if ($current_task != "") and $is_cached and $hashes_lockfile {
-          $errors = ($errors | append $"($file) \(($current_task)\): cached task must not hash pnpm-lock.yaml.")
-        }
-        $current_task = ($task_match | first | get task)
-        $in_inputs = false
-        $is_cached = true
-        $hashes_lockfile = false
-        continue
-      }
-
-      if $current_task == "" {
-        continue
-      }
-
-      if ($line =~ '^\s*cache:\s*false\b') {
-        $is_cached = false
-      }
-      if ($line =~ '^ {4}inputs:') {
-        $in_inputs = true
-        if (do $check_line $line $lockfile_groups) {
-          $hashes_lockfile = true
-        }
-        continue
-      }
-      if $in_inputs {
-        if ($line =~ '^ {4}[a-zA-Z]') {
-          $in_inputs = false
-        } else if (do $check_line $line $lockfile_groups) {
-          $hashes_lockfile = true
-        }
-      }
-    }
-
-    if ($current_task != "") and $is_cached and $hashes_lockfile {
-      $errors = ($errors | append $"($file) \(($current_task)\): cached task must not hash pnpm-lock.yaml.")
     }
   }
 
