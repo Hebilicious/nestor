@@ -1,121 +1,195 @@
 ------------------------------ MODULE NestorQueue ------------------------------
-\* Models atomic claim/expire/review/round lease invariants (Claim, StartRunning,
-\* ExpireLease, ReportNeedsReview, ReportChangesRequested, ReportDone, ExhaustAttempts).
-\* Alarm scheduling and follow-up review queueing are verified separately in TS tests.
+\* Models atomic NestorDO SQLite job-lease, approval, cross-model assignment,
+\* and retry transitions across:
+\*   - packages/nestor/src/job-lease.machine.ts
+\*   - packages/nestor/src/queue.ts
+\*   - packages/nestor/src/sweep.ts (skills retry, external issue gate, stale batch retire)
+\*   - packages/nestor/src/sql/{mark_job_claimed,update_ledger_job_report,
+\*       requeue_expired_leases,fail_expired_leases,approve_external_issue_job}.sql
 EXTENDS Integers, FiniteSets
 
 CONSTANTS Jobs, Workers, MaxAttempts, MaxRounds
 
 Null == "none"
 Families == {"anthropic", "openai", "google"}
-Statuses == {"queued", "claimed", "running", "needs_review", "done", "blocked", "failed"}
+Statuses == {
+  "queued", "claimed", "running", "needs_review",
+  "done", "blocked", "failed", "automerged", "released"
+}
+ActiveStatuses == {"claimed", "running"}
+TerminalStatuses == {"done", "blocked", "failed", "automerged", "released"}
 
-VARIABLES status, holder, attempts, round, implFam, revFam
+VARIABLES
+  status, external, ownerApproved,
+  holder, claimToken, workerToken, staleReportAccepted,
+  attempts, round, implFam, revFam
 
-vars == <<status, holder, attempts, round, implFam, revFam>>
+vars == <<
+  status, external, ownerApproved,
+  holder, claimToken, workerToken, staleReportAccepted,
+  attempts, round, implFam, revFam
+>>
 
 Init ==
-  /\ status = [j \in Jobs |-> "queued"]
+  /\ external \in [Jobs -> BOOLEAN]
+  /\ ownerApproved = [j \in Jobs |-> ~external[j]]
+  /\ status = [j \in Jobs |-> IF external[j] THEN "needs_review" ELSE "queued"]
   /\ holder = [j \in Jobs |-> Null]
+  /\ claimToken = [j \in Jobs |-> 0]
+  /\ workerToken = [w \in Workers |-> [j \in Jobs |-> 0]]
+  /\ staleReportAccepted = FALSE
   /\ attempts = [j \in Jobs |-> 0]
   /\ round = [j \in Jobs |-> 1]
   /\ implFam = [j \in Jobs |-> Null]
   /\ revFam = [j \in Jobs |-> Null]
 
+\* approveExternalIssueJob (queue.ts) + evaluateJobApproveTransition (job-lease.machine.ts)
+ApproveExternalIssue(j) ==
+  /\ status[j] = "needs_review"
+  /\ external[j]
+  /\ attempts[j] = 0
+  /\ status' = [status EXCEPT ![j] = "queued"]
+  /\ ownerApproved' = [ownerApproved EXCEPT ![j] = TRUE]
+  /\ UNCHANGED <<external, holder, claimToken, workerToken, staleReportAccepted, attempts, round, implFam, revFam>>
+
+\* claimNextJob (queue.ts) + evaluateJobClaimTransition (job-lease.machine.ts) + mark_job_claimed.sql
 Claim(j, w, implF, revF) ==
   /\ status[j] = "queued"
-  /\ holder[j] = Null
+  /\ (~external[j] \/ ownerApproved[j])
   /\ attempts[j] < MaxAttempts
+  /\ round[j] <= MaxRounds
   /\ implF \in Families
   /\ revF \in Families
   /\ implF # revF
-  /\ status' = [status EXCEPT ![j] = "claimed"]
-  /\ holder' = [holder EXCEPT ![j] = w]
-  /\ attempts' = [attempts EXCEPT ![j] = attempts[j] + 1]
-  /\ implFam' = [implFam EXCEPT ![j] = implF]
-  /\ revFam' = [revFam EXCEPT ![j] = revF]
-  /\ UNCHANGED <<round>>
+  /\ LET nextToken == attempts[j] + 1
+     IN /\ status' = [status EXCEPT ![j] = "claimed"]
+        /\ holder' = [holder EXCEPT ![j] = w]
+        /\ claimToken' = [claimToken EXCEPT ![j] = nextToken]
+        /\ workerToken' = [workerToken EXCEPT ![w][j] = nextToken]
+        /\ attempts' = [attempts EXCEPT ![j] = nextToken]
+        /\ implFam' = [implFam EXCEPT ![j] = implF]
+        /\ revFam' = [revFam EXCEPT ![j] = revF]
+  /\ UNCHANGED <<external, ownerApproved, staleReportAccepted, round>>
 
-StartRunning(j) ==
-  /\ status[j] = "claimed"
-  /\ holder[j] # Null
+\* reportJobOutcome(outcome="running") (queue.ts) + job-lease.machine.ts + update_ledger_job_report.sql
+ReportRunning(j, w) ==
+  /\ status[j] \in ActiveStatuses
+  /\ claimToken[j] # 0
+  /\ workerToken[w][j] = claimToken[j]
   /\ status' = [status EXCEPT ![j] = "running"]
-  /\ UNCHANGED <<holder, attempts, round, implFam, revFam>>
+  /\ staleReportAccepted' = (staleReportAccepted \/ (w # holder[j]))
+  /\ UNCHANGED <<external, ownerApproved, holder, claimToken, workerToken, attempts, round, implFam, revFam>>
 
+\* reapExpiredLeasesSync (queue.ts) + requeue_expired_leases.sql + fail_expired_leases.sql
 ExpireLease(j) ==
-  /\ status[j] \in {"claimed", "running"}
-  /\ holder[j] # Null
+  /\ status[j] \in ActiveStatuses
   /\ IF attempts[j] < MaxAttempts
      THEN status' = [status EXCEPT ![j] = "queued"]
      ELSE status' = [status EXCEPT ![j] = "failed"]
   /\ holder' = [holder EXCEPT ![j] = Null]
-  /\ UNCHANGED <<attempts, round, implFam, revFam>>
+  /\ claimToken' = [claimToken EXCEPT ![j] = 0]
+  /\ UNCHANGED <<external, ownerApproved, workerToken, staleReportAccepted, attempts, round, implFam, revFam>>
 
-ReportNeedsReview(j) ==
-  /\ status[j] \in {"claimed", "running"}
-  /\ holder[j] # Null
-  /\ implFam[j] # revFam[j]
-  /\ status' = [status EXCEPT ![j] = "needs_review"]
+\* reportJobOutcome(outcome="quota_limit") (queue.ts) + job-lease.machine.ts
+ReportQuotaLimit(j, w) ==
+  /\ status[j] \in ActiveStatuses
+  /\ claimToken[j] # 0
+  /\ workerToken[w][j] = claimToken[j]
+  /\ IF attempts[j] >= MaxAttempts
+     THEN status' = [status EXCEPT ![j] = "failed"]
+     ELSE status' = [status EXCEPT ![j] = "queued"]
   /\ holder' = [holder EXCEPT ![j] = Null]
-  /\ UNCHANGED <<attempts, round, implFam, revFam>>
+  /\ claimToken' = [claimToken EXCEPT ![j] = 0]
+  /\ staleReportAccepted' = (staleReportAccepted \/ (w # holder[j]))
+  /\ UNCHANGED <<external, ownerApproved, workerToken, attempts, round, implFam, revFam>>
 
-ReportChangesRequested(j) ==
-  /\ status[j] \in {"claimed", "running"}
-  /\ holder[j] # Null
+\* reportJobOutcome(outcome="changes_requested") (queue.ts) + job-lease.machine.ts
+ReportChangesRequested(j, w) ==
+  /\ status[j] \in ActiveStatuses
+  /\ claimToken[j] # 0
+  /\ workerToken[w][j] = claimToken[j]
   /\ IF round[j] >= MaxRounds
      THEN /\ status' = [status EXCEPT ![j] = "blocked"]
           /\ round' = round
-     ELSE /\ status' = [status EXCEPT ![j] = "queued"]
-          /\ round' = [round EXCEPT ![j] = round[j] + 1]
+     ELSE IF attempts[j] >= MaxAttempts
+          THEN /\ status' = [status EXCEPT ![j] = "failed"]
+               /\ round' = round
+          ELSE /\ status' = [status EXCEPT ![j] = "queued"]
+               /\ round' = [round EXCEPT ![j] = round[j] + 1]
   /\ holder' = [holder EXCEPT ![j] = Null]
-  /\ UNCHANGED <<attempts, implFam, revFam>>
+  /\ claimToken' = [claimToken EXCEPT ![j] = 0]
+  /\ staleReportAccepted' = (staleReportAccepted \/ (w # holder[j]))
+  /\ UNCHANGED <<external, ownerApproved, workerToken, attempts, implFam, revFam>>
 
-ReportDone(j) ==
-  /\ status[j] \in {"claimed", "running"}
-  /\ holder[j] # Null
-  /\ status' = [status EXCEPT ![j] = "done"]
+\* reportJobOutcome(outcome="pr_opened" | "needs_review") (queue.ts) + validateReportTarget
+ReportNeedsReview(j, w, nextRevF) ==
+  /\ status[j] \in ActiveStatuses
+  /\ claimToken[j] # 0
+  /\ workerToken[w][j] = claimToken[j]
+  /\ nextRevF \in Families
+  /\ nextRevF # implFam[j]
+  /\ status' = [status EXCEPT ![j] = "needs_review"]
+  /\ revFam' = [revFam EXCEPT ![j] = nextRevF]
   /\ holder' = [holder EXCEPT ![j] = Null]
-  /\ UNCHANGED <<attempts, round, implFam, revFam>>
+  /\ claimToken' = [claimToken EXCEPT ![j] = 0]
+  /\ staleReportAccepted' = (staleReportAccepted \/ (w # holder[j]))
+  /\ UNCHANGED <<external, ownerApproved, workerToken, attempts, round, implFam>>
 
-ExhaustAttempts(j) ==
-  /\ status[j] = "queued"
-  /\ attempts[j] >= MaxAttempts
-  /\ status' = [status EXCEPT ![j] = "failed"]
-  /\ UNCHANGED <<holder, attempts, round, implFam, revFam>>
-
-ReportFailure(j) ==
-  /\ status[j] \in {"claimed", "running"}
-  /\ status' = [status EXCEPT ![j] = "failed"]
+\* reportJobOutcome(outcome="done" | "approved" | "blocked" | "failed" | "automerged" | "released")
+ReportTerminal(j, w, target) ==
+  /\ status[j] \in ActiveStatuses
+  /\ claimToken[j] # 0
+  /\ workerToken[w][j] = claimToken[j]
+  /\ target \in TerminalStatuses
+  /\ status' = [status EXCEPT ![j] = target]
   /\ holder' = [holder EXCEPT ![j] = Null]
-  /\ UNCHANGED <<attempts, round, implFam, revFam>>
+  /\ claimToken' = [claimToken EXCEPT ![j] = 0]
+  /\ staleReportAccepted' = (staleReportAccepted \/ (w # holder[j]))
+  /\ UNCHANGED <<external, ownerApproved, workerToken, attempts, round, implFam, revFam>>
 
+\* enqueueTemplateSyncJobs (sweep.ts) + canRetrySkillsJob (job-lease.machine.ts)
 RetrySkills(j) ==
+  /\ ~external[j]
   /\ status[j] = "failed"
   /\ attempts[j] < MaxAttempts
+  /\ round[j] <= MaxRounds
   /\ status' = [status EXCEPT ![j] = "queued"]
-  /\ UNCHANGED <<holder, attempts, round, implFam, revFam>>
+  /\ UNCHANGED <<external, ownerApproved, holder, claimToken, workerToken, staleReportAccepted, attempts, round, implFam, revFam>>
 
-TerminalStutter ==
-  /\ \A j \in Jobs : status[j] \in {"needs_review", "done", "blocked", "failed"}
+\* retireStaleQueuedRenovateBatchesSync (sweep.ts)
+RetireQueuedRenovateBatch(j) ==
+  /\ ~external[j]
+  /\ status[j] = "queued"
+  /\ status' = [status EXCEPT ![j] = "done"]
+  /\ UNCHANGED <<external, ownerApproved, holder, claimToken, workerToken, staleReportAccepted, attempts, round, implFam, revFam>>
+
+QuiescentStutter ==
+  /\ \A j \in Jobs : status[j] \in (TerminalStatuses \cup {"needs_review"})
   /\ UNCHANGED vars
 
 Next ==
+  \/ \E j \in Jobs : ApproveExternalIssue(j)
   \/ \E j \in Jobs, w \in Workers, iF \in Families, rF \in Families : Claim(j, w, iF, rF)
-  \/ \E j \in Jobs : StartRunning(j)
+  \/ \E j \in Jobs, w \in Workers : ReportRunning(j, w)
   \/ \E j \in Jobs : ExpireLease(j)
-  \/ \E j \in Jobs : ReportNeedsReview(j)
-  \/ \E j \in Jobs : ReportChangesRequested(j)
-  \/ \E j \in Jobs : ReportDone(j)
-  \/ \E j \in Jobs : ExhaustAttempts(j)
-  \/ \E j \in Jobs : ReportFailure(j)
+  \/ \E j \in Jobs, w \in Workers : ReportQuotaLimit(j, w)
+  \/ \E j \in Jobs, w \in Workers : ReportChangesRequested(j, w)
+  \/ \E j \in Jobs, w \in Workers, rF \in Families : ReportNeedsReview(j, w, rF)
+  \/ \E j \in Jobs, w \in Workers, target \in TerminalStatuses : ReportTerminal(j, w, target)
   \/ \E j \in Jobs : RetrySkills(j)
-  \/ TerminalStutter
+  \/ \E j \in Jobs : RetireQueuedRenovateBatch(j)
+  \/ QuiescentStutter
 
 Spec == Init /\ [][Next]_vars
 
 TypeOK ==
   /\ status \in [Jobs -> Statuses]
+  /\ external \in [Jobs -> BOOLEAN]
+  /\ ownerApproved \in [Jobs -> BOOLEAN]
   /\ holder \in [Jobs -> Workers \cup {Null}]
+  /\ claimToken \in [Jobs -> 0..MaxAttempts]
+  /\ workerToken \in [Workers -> [Jobs -> 0..MaxAttempts]]
+  /\ staleReportAccepted \in BOOLEAN
   /\ attempts \in [Jobs -> 0..MaxAttempts]
   /\ round \in [Jobs -> 1..MaxRounds]
   /\ implFam \in [Jobs -> Families \cup {Null}]
@@ -123,7 +197,33 @@ TypeOK ==
 
 ExclusiveClaim ==
   \A j \in Jobs :
-    (status[j] \in {"claimed", "running"}) <=> (holder[j] # Null)
+    (status[j] \in ActiveStatuses) <=> (holder[j] # Null /\ claimToken[j] # 0)
+
+HolderOwnsActiveToken ==
+  \A j \in Jobs :
+    (status[j] \in ActiveStatuses) =>
+      /\ holder[j] \in Workers
+      /\ claimToken[j] # 0
+      /\ workerToken[holder[j]][j] = claimToken[j]
+      /\ \A w \in Workers : w # holder[j] => workerToken[w][j] # claimToken[j]
+
+NoStaleWorkerMutation ==
+  ~staleReportAccepted
+
+NoUnapprovedExternalClaim ==
+  \A j \in Jobs :
+    (external[j] /\ ~ownerApproved[j]) =>
+      /\ status[j] = "needs_review"
+      /\ attempts[j] = 0
+      /\ holder[j] = Null
+      /\ claimToken[j] = 0
+
+QueuedJobClaimable ==
+  \A j \in Jobs :
+    status[j] = "queued" =>
+      /\ attempts[j] < MaxAttempts
+      /\ round[j] <= MaxRounds
+      /\ (~external[j] \/ ownerApproved[j])
 
 BoundedAttempts ==
   \A j \in Jobs : attempts[j] <= MaxAttempts
