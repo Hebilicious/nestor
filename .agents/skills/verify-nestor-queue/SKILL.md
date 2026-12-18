@@ -17,7 +17,7 @@ If a change touches any file or symbol below, run this check before handing off:
 | File | Covered logic | TLA+ actions |
 | --- | --- | --- |
 | `packages/nestor/src/job-lease.machine.ts` | `jobLeaseMachine`, `evaluateJobClaimTransition`, `evaluateJobReportTransition`, `evaluateJobApproveTransition`, `canRetrySkillsJob` | `ApproveExternalIssue`, `Claim`, `ReportRunning`, `ExpireLease`, `ReportQuotaLimit`, `ReportChangesRequested`, `ReportNeedsReview`, `ReportTerminal`, `RetrySkills` |
-| `packages/nestor/src/queue.ts` | `reapExpiredLeasesSync`, `resolveClaimContexts`, `claimNextJob`, `validateReportTarget`, `applyJobReportSync`, `reportJobOutcome`, `approveExternalIssueJob`, `runScheduledLeaseReaper` | `ApproveExternalIssue`, `Claim`, `ReportRunning`, `ExpireLease`, `ReportQuotaLimit`, `ReportChangesRequested`, `ReportNeedsReview`, `ReportTerminal` |
+| `packages/nestor/src/queue.ts` | `reapExpiredLeasesSync`, `resolveClaimContexts`, `claimNextJob`, `validateReportTarget`, `buildReportUpdatePayload`, `applyJobReportSync`, `reportJobOutcome`, `approveExternalIssueJob`, `runScheduledLeaseReaper` | `ApproveExternalIssue`, `Claim`, `ReportRunning`, `ExpireLease`, `ReportQuotaLimit`, `ReportChangesRequested`, `ReportNeedsReview`, `ReportTerminal` |
 | `packages/nestor/src/sweep.ts` | `enqueueTriagedIssues` (external-author `needs_review` gate), `enqueueTemplateSyncJobs` (`canRetrySkillsJob`), `retireStaleQueuedRenovateBatchesSync` | `Init`, `RetrySkills`, `RetireQueuedRenovateBatch` |
 | `packages/nestor/src/sql/mark_job_claimed.sql` | Atomic `queued` → `claimed` lease acquisition and `attempts + 1` | `Claim` |
 | `packages/nestor/src/sql/update_ledger_job_report.sql` | Token-guarded report write (`WHERE id = :id AND claim_token = :expected_claim_token`) | `ReportRunning`, `ReportQuotaLimit`, `ReportChangesRequested`, `ReportNeedsReview`, `ReportTerminal` |
@@ -32,16 +32,16 @@ If a change touches any file or symbol below, run this check before handing off:
 | `HolderOwnsActiveToken` | While a job is active, its current holder owns `claimToken` and no other worker holds that token. | A competing worker passes token validation and hijacks an active lease. |
 | `NoStaleWorkerMutation` | Every accepted report comes from the worker currently holding the lease. | An expired worker overwrites or closes a job after another worker reclaimed it. |
 | `NoUnapprovedExternalClaim` | An unapproved external-author issue stays in `needs_review` with `attempts = 0` and no lease. | Untrusted external issue content executes locally before owner approval. |
-| `QueuedJobClaimable` | Every `queued` job has `attempts < MaxAttempts`, `round <= MaxRounds`, and owner approval if external. | An exhausted or unapproved job sits stuck in `queued`, causing repeated claim rejections. |
+| `QueuedJobClaimable` | Every `queued` job has `attempts < MaxAttempts` and owner approval if external. | An exhausted or unapproved job sits stuck in `queued`, causing repeated claim rejections. |
 | `BoundedAttempts` | `attempts` never exceeds `MaxAttempts`. | Retry loops run without bound and burn model quota. |
 | `BoundedRound` | `round` never exceeds `MaxRounds`. | Review-fix cycles loop indefinitely instead of entering `blocked`. |
-| `CrossModelDistinct` | Whenever both `implFam` and `revFam` are set, they belong to different model families. | A model family reviews its own code, violating Nestor's hard cross-model invariant. |
-| `TypeOK` | Every modeled field stays within its domain of valid statuses, families, tokens, and bounds. | Invalid persisted values corrupt downstream ledger transitions. |
+| `CrossModelDistinct` | Whenever both `implFam` and `revFam` are set, they belong to different model families (including optional `reviewFamily` overrides on every report outcome). | A model family reviews its own code, violating Nestor's hard cross-model invariant. |
+| `TypeOK` | Every modeled field stays within its domain of valid statuses, kinds, families, and non-negative counters. | Invalid persisted values corrupt downstream ledger transitions. |
 
 ## Bounds and scope
 
-- **Checked bounds (`NestorQueue.cfg`):** `Jobs = {"j1"}`, `Workers = {"w1", "w2"}`, `MaxAttempts = 3` (`DEFAULT_MAX_ATTEMPTS`), `MaxRounds = 2` (`DEFAULT_MAX_ROUNDS`), `Families = {"anthropic", "openai", "google"}`. `Init` explores both trusted queued jobs (`external = FALSE`) and unapproved external issues (`external = TRUE`).
-- **Assumptions:** Each Durable Object SQLite transaction (`store.withSyncTx`) executes atomically; `ClaimTokenGenerator` issues a fresh token per claim (modeled as monotonic `attempts + 1`); jobs have independent lease rows.
+- **Checked bounds (`NestorQueue.cfg`):** `Jobs = {"j1"}`, `Workers = {"w1", "w2"}`, `MaxAttempts = 3` (`DEFAULT_MAX_ATTEMPTS`), `MaxRounds = 2` (`DEFAULT_MAX_ROUNDS`), `Families = {"anthropic", "openai", "google"}`, `JobKinds = {"standard", "external_issue", "skills", "renovate"}`. `Init` explores every immutable `jobKind` independently (`external_issue` starts in `needs_review` with `ownerApproved = FALSE`; all other kinds start in `queued`).
+- **Assumptions:** Each Durable Object SQLite transaction (`store.withSyncTx`) executes atomically; `ClaimTokenGenerator` issues a fresh token per claim (modeled as monotonic `attempts + 1`); jobs have independent lease rows; sweep eligibility preconditions (`skillsOnly` + `!activeSameKind` in `enqueueTemplateSyncJobs`, and `!hasInFlightRenovateBatchJob` in `enqueueRenovateBatchJob`) are abstracted to single-job kind/status guards.
 - **Not covered by this model:** SQL query syntax or index coverage (`nestor:db-lint`), real SQLite/DO storage wiring and follow-up review job enqueueing (`nestor:test`), alarm scheduling timing (`schedule.ts`), `resolveSkillsReport` cross-job PR reuse, `confirmAutoMergeOnGitHub` PR observations, and non-queue protocols (`pull-daemon`, project inbox).
 
 ## Workflow
@@ -58,6 +58,6 @@ If a change touches any file or symbol below, run this check before handing off:
 4. **Separate bugs from modeling errors on failure.**
    Replay every step of the counterexample against the real TypeScript and SQL files listed in the table above:
    - If a step in the trace is blocked by a guard in the real code, the failure is a modeling error — fix `NestorQueue.tla` to reflect that guard, document why, and rerun.
-   - If every step in the trace can execute in the real code, it is a real bug — report the step-by-step trace in the code's words and the invariant harm, and fix the product code rather than weakening the invariant.
+   - If every step in the trace can execute in the real code, it is a real bug — report the step-by-step trace in the code's words and the invariant harm, and wait for user authorization before changing product code; never weaken an invariant to make the check pass.
 5. **Confirm intended behavior changes and update the sync commit.**
-   When an intentional change updates `NestorQueue.tla` (or adds a new invariant), prove the updated check can still fail by temporarily removing or breaking the guard in the model/code, confirming `moon run nestor:model-check` fails, and then reverting the scratch break. Once `moon run nestor:model-check` passes cleanly on the real code, update `Last synced commit` above to the verified commit.
+   When an intentional change updates `NestorQueue.tla` (or adds a new invariant), prove the updated check can still fail by temporarily breaking the corresponding guard in the real code and model, confirming `moon run nestor:model-check` fails, and then reverting the scratch break. Once `moon run nestor:model-check` passes cleanly on the real code, update `Last synced commit` above to the verified commit.
