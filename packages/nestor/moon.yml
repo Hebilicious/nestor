@@ -8,6 +8,74 @@ project:
 toolchains:
   default: ["javascript", "node", "pnpm"]
 
+fileGroups:
+  # BEGIN GENERATED testClosure (moon run app:evidence-inputs)
+  testClosure:
+    - "/features/support/effect-test.ts"
+    - "/features/support/mbt.ts"
+    - "/features/support/nestor-skill.ts"
+    - "/features/support/pending-step-error.ts"
+    - "/features/support/runner.ts"
+    - "/features/support/skipped-step-error.ts"
+    - "/features/support/vitest-adapter.ts"
+    - "/packages/acidcat/src/catalog.ts"
+    - "/packages/acidcat/src/index.ts"
+    - "/packages/acidcat/src/root.ts"
+    - "/skills/nestor/SKILL.md"
+    - "reylo/schema.sql"
+    - "src/automerge-policy.test.ts"
+    - "src/automerge-policy.ts"
+    - "src/blueprints.test.ts"
+    - "src/blueprints.ts"
+    - "src/capabilities.ts"
+    - "src/classifier-clef.ts"
+    - "src/classifier-jev.ts"
+    - "src/classifier-ledger.ts"
+    - "src/classifier-questions.ts"
+    - "src/classifier.test.ts"
+    - "src/classifier.ts"
+    - "src/contracts.ts"
+    - "src/control-plane.ts"
+    - "src/digest.ts"
+    - "src/do-storage-fixture.ts"
+    - "src/docs-sync.test.ts"
+    - "src/docs-sync.ts"
+    - "src/github-auth.ts"
+    - "src/github.test.ts"
+    - "src/github.ts"
+    - "src/index.ts"
+    - "src/issue-policy.test.ts"
+    - "src/issue-policy.ts"
+    - "src/job-lease.machine.ts"
+    - "src/job-lease.mbt.test.ts"
+    - "src/job-lease.model.ts"
+    - "src/metrics.test.ts"
+    - "src/metrics.ts"
+    - "src/model-routing.ts"
+    - "src/pr-diff.ts"
+    - "src/queue.test.ts"
+    - "src/queue.ts"
+    - "src/registry-metrics.ts"
+    - "src/release-verify.ts"
+    - "src/renovate-batch.test.ts"
+    - "src/renovate-batch.ts"
+    - "src/schedule.test.ts"
+    - "src/schedule.ts"
+    - "src/schema-sql.ts"
+    - "src/seed.test.ts"
+    - "src/seed.ts"
+    - "src/service.ts"
+    - "src/sql-queries.ts"
+    - "src/sql/generated.ts"
+    - "src/store.test.ts"
+    - "src/store.ts"
+    - "src/sweep.ts"
+    - "src/templates.test.ts"
+    - "src/templates.ts"
+    - "src/tier-safety.test.ts"
+    - "src/workspace-discovery.ts"
+  # END GENERATED testClosure
+
 tasks:
   db-prepare:
     description: "Initialize the local SQLite schema database for reylo static analysis and tests."
@@ -29,6 +97,7 @@ tasks:
     command: "reylo"
     args: ["lint", "src/sql"]
     deps: ["db-prepare"]
+    tags: ["candidate"]
     inputs: ["src/sql/*.sql", ".reylo.yaml", "reylo/schema.sql"]
 
   db-generate:
@@ -51,13 +120,19 @@ tasks:
     command: "vp"
     args: ["test", "run"]
     deps: ["db-generate"]
-    inputs: ["src/**/*.ts", "src/**/*.sql", ".reylo.yaml", "reylo/schema.sql", "vitest.config.ts", "package.json", "/features/support/**/*.ts", "/skills/nestor/SKILL.md"]
+    tags: ["candidate"]
+    inputs:
+      - "@group(testClosure)"
+      - ".reylo.yaml"
+      - "vitest.config.ts"
+      - "package.json"
 
   model-check:
     description: "Verify the Nestor queue and lease state machine model with everystate."
     command: "everystate"
     args: ["specs/NestorQueue.tla"]
     toolchains: ["system"]
+    tags: ["candidate"]
     inputs: ["specs/*.tla", "specs/*.cfg"]
 
   check-model-sync:
@@ -65,6 +140,7 @@ tasks:
     command: "nu"
     args: ["tools/check-model-sync.nu"]
     toolchains: ["system"]
+    tags: ["candidate"]
     options:
       runFromWorkspaceRoot: true
     inputs:

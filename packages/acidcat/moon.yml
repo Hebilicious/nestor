@@ -19,4 +19,5 @@ tasks:
   catalog-check:
     description: "Fail when the committed /acidcat.catalog.json is stale or does not conform strictly."
     script: "node scripts/generate-catalog.ts ../../acidcat.catalog.json --check && acid-cat check --strict ../../acidcat.catalog.json"
+    tags: ["candidate"]
     inputs: ["scripts/generate-catalog.ts", "/acidcat.catalog.json", "/packages/*/src/**/*.ts", "/packages/*/package.json"]
