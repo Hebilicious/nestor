@@ -505,10 +505,13 @@ const RawRepositorySchema = Schema.Struct({
 
 const RawBatchResponseSchema = Schema.Struct({
   data: Schema.optionalKey(
-    Schema.Record(Schema.String, Schema.NullOr(RawRepositorySchema))
+    Schema.NullOr(Schema.Record(Schema.String, Schema.Unknown))
   ),
   errors: Schema.optionalKey(Schema.Array(GraphQlErrorEntrySchema)),
 });
+
+// BOUNDARY: Validate each surviving repository alias after isolating per-repo GraphQL errors.
+const decodeRawRepository = Schema.decodeUnknownEffect(RawRepositorySchema);
 
 const EnableAutoMergeResponseSchema = Schema.Struct({
   data: Schema.optionalKey(
@@ -1487,8 +1490,8 @@ export function githubClientLayer(
                 if (erroredAliases.has(alias)) {
                   continue;
                 }
-                const rawRepo = data[alias];
-                if (rawRepo === undefined || rawRepo === null) {
+                const rawRepoValue = data[alias];
+                if (rawRepoValue === undefined || rawRepoValue === null) {
                   const requestedSlug = chunk[aliasIndex]?.fullName ?? alias;
                   const missingMessage = `GitHub returned no repository for "${requestedSlug}".`;
                   if (!isolatePerRepo) {
@@ -1499,6 +1502,14 @@ export function githubClientLayer(
                   skippedErrors.push(missingMessage);
                   continue;
                 }
+                const rawRepo = yield* decodeRawRepository(rawRepoValue).pipe(
+                  Effect.mapError((cause) =>
+                    upstreamError(
+                      502,
+                      `Failed to decode GitHub repository snapshot for "${chunk[aliasIndex]?.fullName ?? alias}": ${String(cause)}`
+                    )
+                  )
+                );
                 const snapshot = mapRawRepository(rawRepo);
                 const pullRequests = yield* Effect.all(
                   snapshot.pullRequests.map((pr, index) =>
