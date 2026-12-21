@@ -1739,7 +1739,8 @@ function isStalePrObservation(
   row: AgentLedgerRecord,
   repo: string,
   openPrHeads: ReadonlyMap<number, string>,
-  completeOpenPrList: boolean
+  completeOpenPrList: boolean,
+  hasReplacementPrRow: (refNumber: number, headSha: string) => boolean
 ): boolean {
   if (
     row.repo !== repo ||
@@ -1756,7 +1757,10 @@ function isStalePrObservation(
   if (currentHead === undefined) {
     return completeOpenPrList;
   }
-  return row.headSha !== null && row.headSha !== currentHead;
+  if (row.headSha !== null && row.headSha !== currentHead) {
+    return true;
+  }
+  return row.kind === "docs" && hasReplacementPrRow(row.refNumber, currentHead);
 }
 
 function retireStalePrObservations(params: {
@@ -1775,13 +1779,18 @@ function retireStalePrObservations(params: {
       params.snapshot.openPrsCount <= params.snapshot.pullRequests.length;
     const store = yield* NestorStore;
     yield* store.withSyncTx((tx) => {
+      const hasReplacementPrRow = (refNumber: number, headSha: string) =>
+        tx.getLedgerJobByKey(
+          `${params.snapshot.repo}:pr:${String(refNumber)}:${headSha}`
+        ) !== null;
       for (const row of tx.listUnseenDigestJobs()) {
         if (
           isStalePrObservation(
             row,
             params.snapshot.repo,
             openPrHeads,
-            completeOpenPrList
+            completeOpenPrList,
+            hasReplacementPrRow
           )
         ) {
           tx.ackDigestJob(row.id, params.nowIso, params.nowIso);
