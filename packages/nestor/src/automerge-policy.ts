@@ -50,7 +50,7 @@ export type DeterministicPrPolicyOutcome =
   | {
       readonly enqueueClassifier: true;
       readonly enqueueLocalJob: false;
-      readonly kind: "docs" | "renovate" | "pr";
+      readonly kind: "renovate" | "pr";
       readonly outcome: "classify";
       readonly diff: NonNullable<GitHubPullRequestSummary["diff"]>;
       readonly prClass: "renovate_routine" | "renovate_major" | "agent";
@@ -410,7 +410,6 @@ export function evaluatePullRequestPolicy(
   }
 
   const isDocsPr = isDocumentationPr(pr);
-  const kind: "docs" | "pr" = isDocsPr ? "docs" : "pr";
   if (
     isDocsPr &&
     shouldRequireVaporPressBuildCheck(pr, options) &&
@@ -419,7 +418,7 @@ export function evaluatePullRequestPolicy(
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
-      kind: "docs",
+      kind: "pr",
       outcome: "needs_review",
       prClass: "agent",
       reason:
@@ -431,7 +430,7 @@ export function evaluatePullRequestPolicy(
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
-      kind,
+      kind: "pr",
       outcome: "needs_review",
       prClass: "agent",
       reason: options.crossModelReviewApproved
@@ -444,7 +443,7 @@ export function evaluatePullRequestPolicy(
     enqueueClassifier: true,
     diff: pr.diff,
     enqueueLocalJob: false,
-    kind,
+    kind: "pr",
     outcome: "classify",
     prClass: "agent",
     reason: isDocsPr

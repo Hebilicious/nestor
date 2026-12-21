@@ -973,6 +973,75 @@ testEffect(
 );
 
 testEffect(
+  "Briefing filters legacy closed docs PR observations while keeping real docs-sync jobs",
+  () =>
+    Effect.gen(function* () {
+      const repo = "owner/example";
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("Unexpected claim"),
+        digest: {
+          projects: [
+            {
+              blocked: [],
+              pending: [],
+              repo,
+              shipped: [],
+              worthReview: [
+                {
+                  headSha: "7270a8263df8d7af1898e1d83afc65b97c5f4d18",
+                  id: "job-legacy-docs-pr",
+                  implModel: null,
+                  kind: "docs",
+                  orchestratorRef: null,
+                  refNumber: 135,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary:
+                    "PR #135 (agent): Docs PR requires a passing VaporPress site build check before auto-merge.",
+                  updatedAt: "2026-12-16T07:00:00Z",
+                },
+                {
+                  headSha: "merge-commit-99",
+                  id: "job-real-docs-sync",
+                  implModel: null,
+                  kind: "docs",
+                  orchestratorRef: null,
+                  refNumber: 99,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary: `Sync VaporPress docs for ${repo}#99: Update API guide`,
+                  updatedAt: "2026-12-20T07:00:00Z",
+                },
+              ],
+            },
+          ],
+          totalItems: 2,
+        },
+      });
+      const runner = setupRunner({
+        ...configuredRepo,
+        pullRequests: { nodes: [] },
+      });
+      const decisions = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      assert.equal(decisions.length, 1);
+      assert.match(decisions[0]?.key ?? "", /job-real-docs-sync/u);
+      const report = yield* readBriefing(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      assert.match(report, /docs — needs review/u);
+      assert.doesNotMatch(report, /#135/u);
+    })
+);
+
+testEffect(
   "An unavailable GitHub repository cannot masquerade as missing setup",
   () =>
     Effect.gen(function* () {
