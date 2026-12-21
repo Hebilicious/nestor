@@ -259,7 +259,31 @@ const ChecksStateSchema = Schema.Literals([
 
 const GraphQlErrorEntrySchema = Schema.Struct({
   message: Schema.String,
+  path: Schema.optionalKey(
+    Schema.Array(Schema.Union([Schema.String, Schema.Int]))
+  ),
+  type: Schema.optionalKey(Schema.String),
 });
+
+function partitionBatchGraphQlErrors(
+  errors: readonly (typeof GraphQlErrorEntrySchema.Type)[],
+  aliases: readonly string[]
+) {
+  const aliasSet = new Set(aliases);
+  const erroredAliases = new Set<string>();
+  const unattributedMessages: string[] = [];
+  const allMessages: string[] = [];
+  for (const entry of errors) {
+    allMessages.push(entry.message);
+    const root = entry.path?.[0];
+    if (Predicate.isString(root) && aliasSet.has(root)) {
+      erroredAliases.add(root);
+    } else {
+      unattributedMessages.push(entry.message);
+    }
+  }
+  return { allMessages, erroredAliases, unattributedMessages };
+}
 
 const BlobObjectSchema = Schema.Struct({
   text: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -1416,7 +1440,9 @@ export function githubClientLayer(
             for (const repo of repos) {
               parsedRepos.push(yield* splitOwnerRepo(repo));
             }
+            const isolatePerRepo = parsedRepos.length > 1;
             const results: GitHubRepoSnapshot[] = [];
+            const skippedErrors: string[] = [];
             for (
               let start = 0;
               start < parsedRepos.length;
@@ -1435,30 +1461,43 @@ export function githubClientLayer(
                   }),
                 RawBatchResponseSchema
               );
+              let erroredAliases: ReadonlySet<string> = new Set();
               if (
                 responsePayload.errors !== undefined &&
                 responsePayload.errors.length > 0
               ) {
-                return yield* Effect.fail(
-                  upstreamError(
-                    502,
-                    responsePayload.errors
-                      .map((entry) => entry.message)
-                      .join("; ")
-                  )
+                const {
+                  allMessages,
+                  erroredAliases: chunkErroredAliases,
+                  unattributedMessages,
+                } = partitionBatchGraphQlErrors(
+                  responsePayload.errors,
+                  aliases
                 );
+                if (!isolatePerRepo || unattributedMessages.length > 0) {
+                  return yield* Effect.fail(
+                    upstreamError(502, allMessages.join("; "))
+                  );
+                }
+                erroredAliases = chunkErroredAliases;
+                skippedErrors.push(...allMessages);
               }
               const data = responsePayload.data ?? {};
               for (const [aliasIndex, alias] of aliases.entries()) {
+                if (erroredAliases.has(alias)) {
+                  continue;
+                }
                 const rawRepo = data[alias];
                 if (rawRepo === undefined || rawRepo === null) {
                   const requestedSlug = chunk[aliasIndex]?.fullName ?? alias;
-                  return yield* Effect.fail(
-                    upstreamError(
-                      404,
-                      `GitHub returned no repository for "${requestedSlug}".`
-                    )
-                  );
+                  const missingMessage = `GitHub returned no repository for "${requestedSlug}".`;
+                  if (!isolatePerRepo) {
+                    return yield* Effect.fail(
+                      upstreamError(404, missingMessage)
+                    );
+                  }
+                  skippedErrors.push(missingMessage);
+                  continue;
                 }
                 const snapshot = mapRawRepository(rawRepo);
                 const pullRequests = yield* Effect.all(
@@ -1492,6 +1531,11 @@ export function githubClientLayer(
                 );
                 results.push({ ...snapshot, pullRequests });
               }
+            }
+            if (results.length === 0 && skippedErrors.length > 0) {
+              return yield* Effect.fail(
+                upstreamError(502, skippedErrors.join("; "))
+              );
             }
             return results;
           }),

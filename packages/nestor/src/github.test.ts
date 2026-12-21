@@ -994,3 +994,229 @@ testEffect(
       }).pipe(Effect.provide(clientLayer));
     })
 );
+
+function makeMinimalRawRepo(nameWithOwner: string) {
+  return {
+    agentsMd: null,
+    cargoToml: null,
+    ciYaml: null,
+    ciYml: null,
+    defaultBranchRef: { name: "main" },
+    isArchived: false,
+    issues: { nodes: [], totalCount: 0 },
+    jsrJson: null,
+    kazixAppConfigJson: null,
+    kazixJson: null,
+    kazixPkl: null,
+    latestRelease: null,
+    mergedPullRequests: { nodes: [] },
+    moonYml: null,
+    nameWithOwner,
+    nestorSkill: null,
+    oxfmtConfig: null,
+    oxfmtrcJson: null,
+    oxlintConfig: null,
+    oxlintrcJson: null,
+    packageJson: null,
+    pnpmWorkspace: null,
+    pullRequests: { nodes: [], totalCount: 0 },
+    pyprojectToml: null,
+    readmeMd: null,
+    releasePleaseYml: null,
+    releaseYaml: null,
+    releaseYml: null,
+    renovateHiddenJson: null,
+    renovateJson: null,
+    renovateJson5: null,
+    renovatercJson: null,
+    skillsDir: null,
+    stargazerCount: 5,
+  };
+}
+
+testEffect(
+  "fetchRepoSnapshots isolates per-repo GraphQL errors in multi-repo batches while failing loudly on single-repo, unattributed, or total failures",
+  () =>
+    Effect.gen(function* () {
+      const pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      let mode:
+        | "partial_forbidden"
+        | "partial_null"
+        | "single_forbidden"
+        | "unattributed_error"
+        | "all_failed" = "partial_forbidden";
+
+      const mockHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          if (request.url.endsWith("/access_tokens")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  { expires_at: "2099-01-01T00:00:00Z", token: "ghs_batch" },
+                  { status: 201 }
+                )
+              )
+            );
+          }
+          if (request.method === "POST" && request.url.endsWith("/graphql")) {
+            if (mode === "partial_forbidden") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    data: {
+                      r0: makeMinimalRawRepo("Hebilicious/gommage"),
+                      r1: makeMinimalRawRepo("Hebilicious/shelfkit"),
+                    },
+                    errors: [
+                      {
+                        message: "Resource not accessible by integration",
+                        path: [
+                          "r1",
+                          "pullRequests",
+                          "nodes",
+                          0,
+                          "commits",
+                          "nodes",
+                          0,
+                          "commit",
+                          "statusCheckRollup",
+                        ],
+                        type: "FORBIDDEN",
+                      },
+                    ],
+                  })
+                )
+              );
+            }
+            if (mode === "partial_null") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    data: {
+                      r0: makeMinimalRawRepo("Hebilicious/gommage"),
+                      r1: null,
+                    },
+                  })
+                )
+              );
+            }
+            if (mode === "single_forbidden") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    data: {
+                      r0: makeMinimalRawRepo("Hebilicious/shelfkit"),
+                    },
+                    errors: [
+                      {
+                        message: "Resource not accessible by integration",
+                        path: ["r0", "pullRequests"],
+                        type: "FORBIDDEN",
+                      },
+                    ],
+                  })
+                )
+              );
+            }
+            if (mode === "unattributed_error") {
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({
+                    data: {
+                      r0: makeMinimalRawRepo("Hebilicious/gommage"),
+                      r1: makeMinimalRawRepo("Hebilicious/cssforge"),
+                    },
+                    errors: [{ message: "API rate limit exceeded" }],
+                  })
+                )
+              );
+            }
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  data: { r0: null, r1: null },
+                  errors: [
+                    {
+                      message: "Could not resolve r0",
+                      path: ["r0"],
+                    },
+                    {
+                      message: "Could not resolve r1",
+                      path: ["r1"],
+                    },
+                  ],
+                })
+              )
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response("Not found", { status: 404 })
+            )
+          );
+        })
+      );
+
+      const clientLayer = githubClientLayer({
+        apiBaseUrl: "https://api.github.test",
+        appId: "42",
+        installationId: "77",
+        privateKeyPem: pair.privateKey,
+      }).pipe(Layer.provide(Layer.mergeAll(mockHttpLayer, nodeJwtSignerLayer)));
+
+      yield* Effect.gen(function* () {
+        const client = yield* GitHubClient;
+
+        mode = "partial_forbidden";
+        const isolatedForbidden = yield* client.fetchRepoSnapshots([
+          "Hebilicious/gommage",
+          "Hebilicious/shelfkit",
+        ]);
+        assert.deepEqual(
+          isolatedForbidden.map((entry) => entry.repo),
+          ["Hebilicious/gommage"]
+        );
+
+        mode = "partial_null";
+        const isolatedNull = yield* client.fetchRepoSnapshots([
+          "Hebilicious/gommage",
+          "Hebilicious/deleted-repo",
+        ]);
+        assert.deepEqual(
+          isolatedNull.map((entry) => entry.repo),
+          ["Hebilicious/gommage"]
+        );
+
+        mode = "single_forbidden";
+        const singleFailure = yield* client
+          .fetchRepoSnapshots(["Hebilicious/shelfkit"])
+          .pipe(Effect.result);
+        assert.equal(Result.isFailure(singleFailure), true);
+
+        mode = "unattributed_error";
+        const unattributedFailure = yield* client
+          .fetchRepoSnapshots(["Hebilicious/gommage", "Hebilicious/cssforge"])
+          .pipe(Effect.result);
+        assert.equal(Result.isFailure(unattributedFailure), true);
+
+        mode = "all_failed";
+        const allFailed = yield* client
+          .fetchRepoSnapshots(["Hebilicious/a", "Hebilicious/b"])
+          .pipe(Effect.result);
+        assert.equal(Result.isFailure(allFailed), true);
+      }).pipe(Effect.provide(clientLayer));
+    })
+);
