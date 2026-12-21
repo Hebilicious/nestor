@@ -195,7 +195,7 @@ testEffect(
           requiresVaporPressBuildCheck: false,
         }
       );
-      assert.equal(nonVaporPressReadmeOutcome.kind, "docs");
+      assert.equal(nonVaporPressReadmeOutcome.kind, "pr");
       assert.equal(nonVaporPressReadmeOutcome.outcome, "classify");
 
       const docsRepoReadmeBlocked = evaluatePullRequestPolicy(
@@ -205,7 +205,7 @@ testEffect(
           requiresVaporPressBuildCheck: true,
         }
       );
-      assert.equal(docsRepoReadmeBlocked.kind, "docs");
+      assert.equal(docsRepoReadmeBlocked.kind, "pr");
       assert.equal(docsRepoReadmeBlocked.outcome, "needs_review");
 
       const withoutCheck = makeDocsPr({ checkContexts: [] });
@@ -213,7 +213,7 @@ testEffect(
       const blocked = evaluatePullRequestPolicy(withoutCheck, {
         crossModelReviewApproved: true,
       });
-      assert.equal(blocked.kind, "docs");
+      assert.equal(blocked.kind, "pr");
       assert.equal(blocked.outcome, "needs_review");
 
       const failingVaporPress = makeDocsPr({
@@ -240,7 +240,7 @@ testEffect(
       const approved = evaluatePullRequestPolicy(passingVaporPress, {
         crossModelReviewApproved: true,
       });
-      assert.equal(approved.kind, "docs");
+      assert.equal(approved.kind, "pr");
       assert.equal(approved.outcome, "classify");
     })
 );
@@ -527,6 +527,172 @@ testEffect(
           const secondSweep = yield* runMaintenanceSweep({});
           assert.equal(secondSweep.jobsEnqueued, 0);
           assert.equal(docsImpactCalls.length, 3);
+        }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
+    })
+);
+
+testEffect(
+  "sweep retires closed and superseded needs_review PR observations while preserving current PRs, issues, and docs-sync jobs",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const repo = "Hebilicious/vue-query-nuxt";
+        const openPr = makeDocsPr({
+          headRefOid: "head-current-200",
+          number: 200,
+          files: ["src/index.ts"],
+          labels: [],
+          title: "feat: keep open PR",
+        });
+        const snapshot: GitHubRepoSnapshot = {
+          ...makeDocsTestSnapshot(repo),
+          openPrsCount: 1,
+          pullRequests: [openPr],
+        };
+        const githubLayer = Layer.succeed(
+          GitHubClient,
+          GitHubClient.of({
+            addIssueComment: () => Effect.die("Unexpected comment"),
+            addLabels: () => Effect.die("Unexpected labels"),
+            enablePullRequestAutoMerge: () =>
+              Effect.die("Unexpected automerge"),
+            fetchRepoReleases: () =>
+              Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
+            fetchRepoSnapshots: () => Effect.succeed([snapshot]),
+            fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
+          })
+        );
+        const classifierLayer = Layer.succeed(
+          DecisionClassifier,
+          DecisionClassifier.of({
+            classifyDocsImpact: () => Effect.die("Unexpected docs impact"),
+            classifyPr: () => Effect.die("Unexpected classifyPr"),
+            triageIssue: () => Effect.die("Unexpected issue triage"),
+          })
+        );
+        const layer = Layer.mergeAll(
+          nodeSqliteStoreLayer(db),
+          githubLayer,
+          classifierLayer,
+          unconfiguredPackageVersionCheckerLayer,
+          unconfiguredRegistryMetricsLayer,
+          emptyWorkspaceFileFetcherLayer,
+          deterministicTokenGeneratorLayer("retire"),
+          noopAlarmSchedulerLayer
+        );
+
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          yield* store.withSyncTx((tx) => {
+            tx.upsertRepoPolicy({
+              blueprint: "nuxt-module",
+              docsRepo: null,
+              enabled: true,
+              overrides: {},
+              readmeTemplate: null,
+              repo,
+              tier: "maintenance",
+              updatedAt: "2026-12-20T00:00:00Z",
+            });
+            const seedRow = (
+              id: string,
+              idempotencyKey: string,
+              kind: "pr" | "docs" | "issue" | "skills",
+              refNumber: number,
+              headSha: string,
+              summary: string
+            ) => {
+              tx.enqueueLedgerJob({
+                attempts: 0,
+                claimToken: null,
+                claimedUntil: null,
+                classifierJson: null,
+                createdAt: "2026-12-13T00:00:00Z",
+                digestSeenAt: null,
+                headSha,
+                id,
+                idempotencyKey,
+                implFamily: null,
+                implModel: null,
+                kind,
+                orchestrator: null,
+                orchestratorRef: null,
+                refNumber,
+                repo,
+                reviewFamily: null,
+                reviewModel: null,
+                round: 1,
+                shadowDecision: null,
+                status: "needs_review",
+                summary,
+                updatedAt: "2026-12-13T00:00:00Z",
+              });
+            };
+            seedRow(
+              "job-legacy-docs-closed",
+              `${repo}:docs:135:old-sha`,
+              "docs",
+              135,
+              "old-sha",
+              "PR #135 (agent): Docs PR requires a passing VaporPress site build check before auto-merge."
+            );
+            seedRow(
+              "job-skills-closed",
+              `${repo}:skills:135`,
+              "skills",
+              135,
+              "old-sha",
+              "Reconciled skills PR #135 at old-sha"
+            );
+            seedRow(
+              "job-pr-superseded",
+              `${repo}:pr:200:head-old-200`,
+              "pr",
+              200,
+              "head-old-200",
+              "PR #200 (agent): Awaiting completed cross-model review approval before merge."
+            );
+            seedRow(
+              "job-pr-current",
+              `${repo}:pr:200:head-current-200`,
+              "pr",
+              200,
+              "head-current-200",
+              "PR #200 (agent): Awaiting completed cross-model review approval before merge."
+            );
+            seedRow(
+              "job-external-issue",
+              `${repo}:issue:112:main`,
+              "issue",
+              112,
+              "main",
+              "[external-issue] Issue #112 (@user, NONE): Keep open issue"
+            );
+            seedRow(
+              "job-docs-sync",
+              buildDocsSyncIdempotencyKey(repo, repo, 99, "merge-99"),
+              "docs",
+              99,
+              "merge-99",
+              `Sync VaporPress docs for ${repo}#99: Shipped feature`
+            );
+          });
+
+          yield* runMaintenanceSweep({});
+
+          const digest = yield* getProjectDigest({ includeSeen: false });
+          const remainingIds = digest.projects
+            .flatMap((group) => group.worthReview.map((item) => item.id))
+            .toSorted();
+          assert.deepEqual(remainingIds, [
+            "job-docs-sync",
+            "job-external-issue",
+            "job-pr-current",
+          ]);
         }).pipe(Effect.provide(layer));
       } finally {
         db.close();

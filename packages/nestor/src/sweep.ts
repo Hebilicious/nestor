@@ -1727,6 +1727,70 @@ function enqueueTriagedIssues(params: {
  * 5) Execute guarded native `enablePullRequestAutoMerge` only when `mode === "live"` and `!dryRun`
  * 6) Verify published npm package versions for Changesets releases and enqueue open issues
  */
+function isDocsSyncLedgerRow(row: AgentLedgerRecord): boolean {
+  return (
+    row.kind === "docs" &&
+    (row.idempotencyKey.startsWith(`${row.repo}:docs-sync:`) ||
+      row.idempotencyKey.startsWith(`${row.repo}:docs-check:`))
+  );
+}
+
+function isStalePrObservation(
+  row: AgentLedgerRecord,
+  repo: string,
+  openPrHeads: ReadonlyMap<number, string>,
+  completeOpenPrList: boolean
+): boolean {
+  if (
+    row.repo !== repo ||
+    row.status !== "needs_review" ||
+    row.digestSeenAt !== null ||
+    row.kind === "issue" ||
+    isDocsSyncLedgerRow(row) ||
+    row.refNumber === null ||
+    row.refNumber <= 0
+  ) {
+    return false;
+  }
+  const currentHead = openPrHeads.get(row.refNumber);
+  if (currentHead === undefined) {
+    return completeOpenPrList;
+  }
+  return row.headSha !== null && row.headSha !== currentHead;
+}
+
+function retireStalePrObservations(params: {
+  readonly dryRun: boolean;
+  readonly nowIso: string;
+  readonly snapshot: GitHubRepoSnapshot;
+}): Effect.Effect<void, NestorStorageError, NestorStore> {
+  return Effect.gen(function* () {
+    if (params.dryRun) {
+      return;
+    }
+    const openPrHeads = new Map(
+      params.snapshot.pullRequests.map((pr) => [pr.number, pr.headRefOid])
+    );
+    const completeOpenPrList =
+      params.snapshot.openPrsCount <= params.snapshot.pullRequests.length;
+    const store = yield* NestorStore;
+    yield* store.withSyncTx((tx) => {
+      for (const row of tx.listUnseenDigestJobs()) {
+        if (
+          isStalePrObservation(
+            row,
+            params.snapshot.repo,
+            openPrHeads,
+            completeOpenPrList
+          )
+        ) {
+          tx.ackDigestJob(row.id, params.nowIso, params.nowIso);
+        }
+      }
+    });
+  });
+}
+
 function requiresVaporPressDocsCheck(
   policy: RepoPolicyRecord | undefined
 ): boolean {
@@ -1878,6 +1942,12 @@ export function runMaintenanceSweep(
           blockedRenovateItems.push(blockedRenovate);
         }
       }
+
+      yield* retireStalePrObservations({
+        dryRun,
+        nowIso,
+        snapshot: remote,
+      });
 
       yield* enqueueRenovateBatchJob({
         dryRun,

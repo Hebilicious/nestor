@@ -52,9 +52,16 @@ interface OpenRef {
   readonly head: string | null;
 }
 
+function isDocsSyncItem(item: DigestItem): boolean {
+  return (
+    item.kind === "docs" &&
+    !(item.summary !== null && /^PR #\d+/u.test(item.summary))
+  );
+}
+
 function describeJob(item: DigestItem): string {
   const ref =
-    item.refNumber !== null && item.refNumber > 0 && item.kind !== "docs"
+    item.refNumber !== null && item.refNumber > 0 && !isDocsSyncItem(item)
       ? ` #${item.refNumber}`
       : "";
   const reason =
@@ -87,7 +94,7 @@ function currentItems(
     if (
       item.refNumber === null ||
       item.refNumber === 0 ||
-      item.kind === "docs"
+      isDocsSyncItem(item)
     ) {
       return true;
     }
@@ -112,7 +119,7 @@ function formatBriefing(
   const { blocked, review, pending } = currentItems(repo, project, refs);
   const classified = new Set(
     [...blocked, ...review, ...pending]
-      .filter((item) => item.kind !== "docs")
+      .filter((item) => !isDocsSyncItem(item))
       .map((item) => item.refNumber)
   );
   const outstanding = refs.filter(
@@ -371,7 +378,7 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   const threshold = Predicate.isNumber(value) ? value : undefined;
   const titles = new Map(refs.map((ref) => [ref.number, ref.title]));
   const numbers = new Set(
-    items.filter((item) => item.kind !== "docs").map((item) => item.refNumber)
+    items.filter((item) => !isDocsSyncItem(item)).map((item) => item.refNumber)
   );
   const { tooling, facts, baseline } = yield* readBriefingEvidence(
     repo,
@@ -380,7 +387,7 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   const decisions = items.map((item, index) => {
     const ref = item.refNumber;
     const isIssue = item.kind === "issue";
-    const linked = ref !== null && ref > 0 && item.kind !== "docs";
+    const linked = ref !== null && ref > 0 && !isDocsSyncItem(item);
     const details = linked ? facts.get(ref) : undefined;
     const outside =
       details?.pull !== undefined &&
