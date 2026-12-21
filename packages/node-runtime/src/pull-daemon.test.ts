@@ -1092,12 +1092,28 @@ testEffect(
                   summary: "PR #65 (agent): Pull request is still a draft.",
                   updatedAt: "2026-12-21T10:00:00Z",
                 },
+                {
+                  headSha: ownerDraftSha,
+                  id: "job-stale-owner-legacy-docs",
+                  implModel: null,
+                  kind: "docs",
+                  orchestratorRef: null,
+                  refNumber: 65,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary:
+                    "PR #65 (agent): Docs PR requires a passing VaporPress site build check before auto-merge.",
+                  updatedAt: "2026-12-21T10:00:00Z",
+                },
               ],
             },
           ],
-          totalItems: 1,
+          totalItems: 2,
         },
       });
+      const overflowOwnerSha = "e".repeat(40);
       const ownerOnlyRepo = {
         ...configuredRepo,
         pullRequests: {
@@ -1134,6 +1150,20 @@ testEffect(
             title: "feat: scope diagnostics",
             head: { sha: ownerDraftSha },
           },
+          {
+            author_association: "OWNER",
+            base: { repo: { full_name: repo } },
+            labels: [],
+            node_id: "node-166",
+            number: 166,
+            title: "feat: personal PR beyond 100-item GraphQL window",
+            user: { login: "owner", type: "User" },
+            head: {
+              ref: "feat/personal-overflow",
+              repo: { full_name: repo },
+              sha: overflowOwnerSha,
+            },
+          },
         ],
       ]);
       const quietDecisions = yield* readDecisions(repo).pipe(
@@ -1145,7 +1175,7 @@ testEffect(
         Effect.provideService(CommandRunner, ownerOnlyRunner),
         Effect.provide(layer)
       );
-      assert.doesNotMatch(quietReport, /#65|Awaiting classification/u);
+      assert.doesNotMatch(quietReport, /#65|#166|Awaiting classification/u);
 
       const mixedRepo = {
         ...configuredRepo,
@@ -1186,6 +1216,20 @@ testEffect(
             head: { sha: ownerDraftSha },
           },
           {
+            author_association: "OWNER",
+            base: { repo: { full_name: repo } },
+            labels: [],
+            node_id: "node-166",
+            number: 166,
+            title: "feat: personal PR beyond 100-item GraphQL window",
+            user: { login: "owner", type: "User" },
+            head: {
+              ref: "feat/personal-overflow",
+              repo: { full_name: repo },
+              sha: overflowOwnerSha,
+            },
+          },
+          {
             node_id: "node-1",
             number: 1,
             title: "Configure Renovate",
@@ -1200,7 +1244,10 @@ testEffect(
       const mixedLines = mixedDecisions.map((d) => d.line).join("\n");
       assert.match(mixedLines, /"openPrs":1/u);
       assert.match(mixedLines, /Configure Renovate/u);
-      assert.doesNotMatch(mixedLines, /scope diagnostics|"number":65/u);
+      assert.doesNotMatch(
+        mixedLines,
+        /scope diagnostics|personal-overflow|"number":65|"number":166/u
+      );
     })
 );
 

@@ -35,10 +35,31 @@ const OpenPulls = Schema.fromJsonString(
   Schema.Array(
     Schema.Array(
       Schema.Struct({
+        author_association: Schema.optionalKey(Schema.String),
+        base: Schema.optionalKey(
+          Schema.Struct({
+            repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })),
+          })
+        ),
+        labels: Schema.optionalKey(
+          Schema.Array(Schema.Struct({ name: Schema.String }))
+        ),
         number: Schema.Int,
         title: Schema.String,
         node_id: Schema.String,
+        user: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Struct({
+              login: Schema.String,
+              type: Schema.optionalKey(Schema.String),
+            })
+          )
+        ),
         head: Schema.Struct({
+          ref: Schema.optionalKey(Schema.String),
+          repo: Schema.optionalKey(
+            Schema.NullOr(Schema.Struct({ full_name: Schema.String }))
+          ),
           sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
         }),
       })
@@ -46,12 +67,24 @@ const OpenPulls = Schema.fromJsonString(
   )
 );
 
+interface OpenRestPullMeta {
+  readonly authorAssociation: string | null;
+  readonly headRefName: string | null;
+  readonly isCrossRepository: boolean;
+  readonly labels: readonly string[];
+  readonly user: {
+    readonly login: string;
+    readonly type?: string;
+  } | null;
+}
+
 interface OpenRef {
   readonly nodeId: string;
   readonly title: string;
   readonly dashboard: boolean;
   readonly number: number;
   readonly head: string | null;
+  readonly restPull?: OpenRestPullMeta;
 }
 
 function isDocsSyncItem(item: DigestItem): boolean {
@@ -102,9 +135,12 @@ function currentItems(
       return true;
     }
     if (
-      item.kind === "pr" &&
+      (item.kind === "pr" || item.kind === "docs") &&
       item.orchestratorRef === null &&
-      isIgnoredOwnerPr(pulls?.get(item.refNumber))
+      isIgnoredOwnerPr(
+        pulls?.get(item.refNumber),
+        open.get(item.refNumber)?.restPull
+      )
     ) {
       return false;
     }
@@ -135,24 +171,47 @@ interface RepoSetupPull {
   readonly viewerDidAuthor: boolean;
 }
 
-function isIgnoredOwnerPr(pr: RepoSetupPull | undefined): boolean {
-  if (pr === undefined) {
-    return false;
-  }
-  const { bot, ownPR } = authorship(pr);
-  if (!ownPR || bot || pr.isCrossRepository) {
-    return false;
-  }
+function isIgnoredOwnerBranch(
+  headRefName: string,
+  labels: readonly string[]
+): boolean {
   if (
-    pr.headRefName.startsWith("kazix-release/") ||
-    pr.headRefName.startsWith("changeset-release/")
+    headRefName.startsWith("kazix-release/") ||
+    headRefName.startsWith("changeset-release/")
   ) {
     return false;
   }
-  return !isNestorOwnedBranchOrLabel({
-    headRefName: pr.headRefName,
-    labels: pr.labels.nodes.map((node) => node.name),
-  });
+  return !isNestorOwnedBranchOrLabel({ headRefName, labels });
+}
+
+function isIgnoredOwnerPr(
+  pr: RepoSetupPull | undefined,
+  restPull?: OpenRestPullMeta
+): boolean {
+  if (pr !== undefined) {
+    const { bot, ownPR } = authorship(pr);
+    if (!ownPR || bot || pr.isCrossRepository) {
+      return false;
+    }
+    return isIgnoredOwnerBranch(
+      pr.headRefName,
+      pr.labels.nodes.map((node) => node.name)
+    );
+  }
+  if (
+    restPull === undefined ||
+    restPull.headRefName === null ||
+    restPull.isCrossRepository ||
+    restPull.authorAssociation !== "OWNER"
+  ) {
+    return false;
+  }
+  const login = restPull.user?.login ?? "";
+  const isBot = restPull.user?.type === "Bot" || login.endsWith("[bot]");
+  if (isBot) {
+    return false;
+  }
+  return isIgnoredOwnerBranch(restPull.headRefName, restPull.labels);
 }
 
 function formatBriefing(
@@ -171,7 +230,10 @@ function formatBriefing(
     (ref) =>
       !ref.dashboard &&
       !classified.has(ref.number) &&
-      !(ref.head !== null && isIgnoredOwnerPr(pulls?.get(ref.number)))
+      !(
+        ref.head !== null &&
+        isIgnoredOwnerPr(pulls?.get(ref.number), ref.restPull)
+      )
   );
   const lines = [`# Nestor · ${repo}`];
   const actions = [...blocked, ...review].map(describeJob).toSorted();
@@ -299,13 +361,29 @@ const readSnapshot = Effect.fn("Nestor.readSnapshot")(function* (
           number: ref.number,
           head: null,
         })),
-      ...pulls.flat().map((pr) => ({
-        dashboard: false,
-        nodeId: pr.node_id,
-        title: pr.title,
-        number: pr.number,
-        head: pr.head.sha,
-      })),
+      ...pulls.flat().map((pr) => {
+        const baseRepoName = pr.base?.repo?.full_name;
+        const headRepoName = pr.head.repo?.full_name;
+        const isCrossRepository =
+          headRepoName !== undefined &&
+          baseRepoName !== undefined &&
+          headRepoName !== baseRepoName;
+        const restPull: OpenRestPullMeta = {
+          authorAssociation: pr.author_association ?? null,
+          headRefName: pr.head.ref ?? null,
+          isCrossRepository,
+          labels: pr.labels?.map((label) => label.name) ?? [],
+          user: pr.user ?? null,
+        };
+        return {
+          dashboard: false,
+          nodeId: pr.node_id,
+          title: pr.title,
+          number: pr.number,
+          head: pr.head.sha,
+          restPull,
+        };
+      }),
     ],
   };
 });
@@ -495,7 +573,7 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
       !(
         ref.head !== null &&
         !numbers.has(ref.number) &&
-        isIgnoredOwnerPr(pulls.get(ref.number))
+        isIgnoredOwnerPr(pulls.get(ref.number), ref.restPull)
       )
   );
   const openPrs = open.filter((ref) => ref.head !== null).length;

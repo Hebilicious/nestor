@@ -747,6 +747,34 @@ function buildExternalPrObservation(params: {
   };
 }
 
+function isTrackedNestorLedgerRow(row: AgentLedgerRecord): boolean {
+  return (
+    row.refNumber !== null &&
+    row.refNumber > 0 &&
+    row.kind !== "pr" &&
+    row.kind !== "release" &&
+    (row.orchestratorRef !== null || row.kind === "review")
+  );
+}
+
+function collectTrackedNestorPrNumbersByRepo(
+  ledgerRows: readonly AgentLedgerRecord[]
+): ReadonlyMap<string, ReadonlySet<number>> {
+  const byRepo = new Map<string, Set<number>>();
+  for (const row of ledgerRows) {
+    if (!isTrackedNestorLedgerRow(row) || row.refNumber === null) {
+      continue;
+    }
+    let set = byRepo.get(row.repo);
+    if (set === undefined) {
+      set = new Set<number>();
+      byRepo.set(row.repo, set);
+    }
+    set.add(row.refNumber);
+  }
+  return byRepo;
+}
+
 function isTrackedByNestorLedger(
   ledgerRows: readonly AgentLedgerRecord[],
   repo: string,
@@ -756,9 +784,7 @@ function isTrackedByNestorLedger(
     (row) =>
       row.repo === repo &&
       row.refNumber === prNumber &&
-      row.kind !== "pr" &&
-      row.kind !== "release" &&
-      (row.orchestratorRef !== null || row.kind === "review")
+      isTrackedNestorLedgerRow(row)
   );
 }
 
@@ -1952,10 +1978,16 @@ export function runMaintenanceSweep(
       };
     }
 
+    const trackedPrNumbersByRepo = collectTrackedNestorPrNumbersByRepo(
+      initial.ledgerRows
+    );
     const remoteSnapshots = yield* github
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
-        { includeDiffs: input.skillsOnly !== true }
+        {
+          includeDiffs: input.skillsOnly !== true,
+          trackedPrNumbersByRepo,
+        }
       )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 

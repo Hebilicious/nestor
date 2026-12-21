@@ -280,7 +280,10 @@ export function isNestorOwnedBranchOrLabel(pr: {
   return pr.labels.some((label) => label.toLowerCase() === NESTOR_PR_LABEL);
 }
 
-export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
+export function shouldFetchPrDiff(
+  pr: GitHubPullRequestSummary,
+  options?: { readonly trackedByNestorLedger?: boolean }
+): boolean {
   return (
     checkReadyPreconditions(pr) === null &&
     pr.files.length === pr.changedFiles &&
@@ -288,7 +291,9 @@ export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
     !isRenovateSecurityPr(pr) &&
     !isKazixReleasePr(pr) &&
     !isChangesetsReleasePr(pr) &&
-    (isRenovateAuthor(pr.authorLogin) || isNestorOwnedBranchOrLabel(pr))
+    (isRenovateAuthor(pr.authorLogin) ||
+      isNestorOwnedBranchOrLabel(pr) ||
+      options?.trackedByNestorLedger === true)
   );
 }
 

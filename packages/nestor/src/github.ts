@@ -1269,7 +1269,13 @@ export class GitHubClient extends Context.Service<
     >;
     readonly fetchRepoSnapshots: (
       repos: readonly string[],
-      options?: { readonly includeDiffs: boolean }
+      options?: {
+        readonly includeDiffs: boolean;
+        readonly trackedPrNumbersByRepo?: ReadonlyMap<
+          string,
+          ReadonlySet<number>
+        >;
+      }
     ) => Effect.Effect<
       readonly GitHubRepoSnapshot[],
       NestorUpstreamError | NestorValidationError
@@ -1511,10 +1517,15 @@ export function githubClientLayer(
                   )
                 );
                 const snapshot = mapRawRepository(rawRepo);
+                const trackedPrNumbers = options?.trackedPrNumbersByRepo?.get(
+                  snapshot.repo
+                );
                 const pullRequests = yield* Effect.all(
                   snapshot.pullRequests.map((pr, index) =>
                     Effect.gen(function* () {
                       const raw = rawRepo.pullRequests.nodes[index];
+                      const trackedByNestorLedger =
+                        trackedPrNumbers?.has(pr.number) === true;
                       if (
                         options?.includeDiffs !== true ||
                         raw?.baseRefOid === undefined ||
@@ -1524,7 +1535,7 @@ export function githubClientLayer(
                             raw.author.login !== "renovate")) ||
                         raw.reviewThreads.pageInfo?.hasNextPage !== false ||
                         pr.baseRefName !== snapshot.defaultBranch ||
-                        !shouldFetchPrDiff(pr)
+                        !shouldFetchPrDiff(pr, { trackedByNestorLedger })
                       ) {
                         return pr;
                       }
