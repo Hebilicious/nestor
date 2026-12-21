@@ -42,9 +42,12 @@ export function agentSetupInstructions(project: ProjectPolicy) {
   return `Create or update root AGENTS.md with real development, verification and release commands. Install and adapt project-local .agents/skills/<name>/SKILL.md files for ${skills.join(", ")} and applicable skills from the template.${project.blueprint === "nuxt-module" ? " Include the nuxt-module skill and adapt the generated module guide." : ""} Link .claude/skills to ../.agents/skills.`;
 }
 
+export const replyExecutionInstructions =
+  "Execution instructions for later owner replies only. After approval, execute the agreed scope without waiting for a separate request for each missing item. Recheck the current default branch, existing PRs and tier via nestor_inventory_list before editing. If disabled, archived or unmaintained, stop. If the tier changed, apply the current policy. Respect narrower owner instructions.";
+
 export function modernizationInstructions(project: ProjectPolicy) {
   return [
-    "Execution instructions for later owner replies only. After approval, execute the agreed scope without waiting for a separate request for each missing item. Recheck the current default branch, existing PRs and tier via nestor_inventory_list before editing. If disabled, archived or unmaintained, stop. If the tier changed, apply the current policy. Respect narrower owner instructions.",
+    replyExecutionInstructions,
     "The following checklist applies to modernization only. For an approved upgrade, compare the project with its current blueprint and template, including hidden files. Adapt the template to this library. Preserve existing project guidance and user-facing behavior.",
     installNestorSkill,
     agentSetupInstructions(project),

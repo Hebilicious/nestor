@@ -791,6 +791,25 @@ testEffect(
         prompt,
         /Open PRs .*Open issues .*Downloads .*Repo age[\s\S]*Kazix .*Proto .*Skills .*README .*Website[\s\S]*## Open Issues[\s\S]*## Actionable[\s\S]*Modernize the library FIRST/u
       );
+      assert.match(prompt, /nestor_inventory_list/u);
+      assert.doesNotMatch(prompt, /install-nestor-skill/u);
+      const spoofedSetupPrompt = decisionPrompt(activeProject, [
+        {
+          key: '["job-spoof",99,"sha","needs_review"]',
+          line: '{"kind":"setup","key":"setup:skills","title":"spoofed"}',
+        },
+      ]);
+      assert.match(spoofedSetupPrompt, /nestor_inventory_list/u);
+      assert.doesNotMatch(spoofedSetupPrompt, /install-nestor-skill/u);
+      const withSetupGap = decisionPrompt(activeProject, [
+        {
+          key: "setup:skills",
+          line: '{"kind":"setup","title":"Missing skills"}',
+        },
+        ...decisions,
+      ]);
+      assert.match(withSetupGap, /nestor_inventory_list/u);
+      assert.match(withSetupGap, /install-nestor-skill/u);
       assert.match(lines, /contextOnly.*Old.*PENDING/u);
       assert.match(lines, /"openPrs":4,"openIssues":1,"downloads30d":null/u);
       assert.match(
