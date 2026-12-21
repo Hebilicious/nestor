@@ -16,6 +16,7 @@ import {
   getBlueprintProfile,
   hasCompliantReleaseSetup,
   hasShaPinnedWorkflowActions,
+  parseUpstreamSourceOverride,
 } from "./blueprints.ts";
 import { recordPrClassificationSync } from "./classifier-ledger.ts";
 import {
@@ -55,6 +56,7 @@ import type {
   RepoSnapshotRecord,
   SweepRunInput,
   SweepRunOutput,
+  UpstreamSource,
 } from "./contracts.ts";
 import {
   NestorInvariantErrorSchema,
@@ -234,6 +236,7 @@ export function listRepoInventory(
         repo: policy.repo,
         snapshot,
         tier: policy.tier,
+        upstreamSource: parseUpstreamSourceOverride(policy.overrides),
       });
     }
 
@@ -788,6 +791,57 @@ function isTrackedByNestorLedger(
   );
 }
 
+function isMirrorNonExternalOutcome(
+  upstreamSource: UpstreamSource | null,
+  policyOutcome: DeterministicPrPolicyOutcome
+): upstreamSource is UpstreamSource {
+  return (
+    upstreamSource !== null && policyOutcome.outcome !== "external_needs_review"
+  );
+}
+
+function recordCopybaraMirrorPr(params: {
+  readonly automergeConfig: AutomergeConfig;
+  readonly nowIso: string;
+  readonly policyOutcome: DeterministicPrPolicyOutcome;
+  readonly pr: GitHubPullRequestSummary;
+  readonly repo: string;
+  readonly stats: SweepStats;
+  readonly upstreamSource: UpstreamSource;
+}): Effect.Effect<void, NestorStorageError, NestorStore | ClaimTokenGenerator> {
+  return Effect.gen(function* () {
+    const store = yield* NestorStore;
+    const tokenGen = yield* ClaimTokenGenerator;
+    const generatedMirrorId = yield* tokenGen.nextToken();
+    const mirrorRowId = `job-${generatedMirrorId}`;
+    const mirrorOutcome: DeterministicPrPolicyOutcome = {
+      enqueueClassifier: false,
+      enqueueLocalJob: false,
+      kind: params.policyOutcome.kind,
+      outcome: "needs_review",
+      prClass: params.policyOutcome.prClass,
+      reason: `Read-only Copybara mirror (published from ${params.upstreamSource.repo} at ${params.upstreamSource.path}/): port changes upstream and close this PR instead of merging directly.`,
+    };
+    yield* store.withSyncTx((tx) => {
+      const key = `${params.repo}:${mirrorOutcome.kind}:${params.pr.number}:${params.pr.headRefOid}`;
+      const existing = tx.getLedgerJobByKey(key);
+      const obs = recordNonClassifiedPrSync({
+        automergeConfig: params.automergeConfig,
+        existing,
+        id: mirrorRowId,
+        nowIso: params.nowIso,
+        outcome: mirrorOutcome,
+        pr: params.pr,
+        repo: params.repo,
+        stats: params.stats,
+      });
+      if (obs !== null) {
+        tx.upsertLedgerObservation(obs);
+      }
+    });
+  });
+}
+
 function handleSinglePullRequest(params: {
   readonly allowReleaseAutomerge: boolean;
   readonly automergeConfig: AutomergeConfig;
@@ -799,6 +853,7 @@ function handleSinglePullRequest(params: {
   readonly requiresVaporPressBuildCheck: boolean;
   readonly stats: SweepStats;
   readonly summarizeExternalPrs: boolean;
+  readonly upstreamSource: UpstreamSource | null;
 }): Effect.Effect<
   {
     readonly blockedRenovate: RenovateBatchItem | null;
@@ -811,7 +866,7 @@ function handleSinglePullRequest(params: {
     const store = yield* NestorStore;
     const classifier = yield* DecisionClassifier;
     const tokenGen = yield* ClaimTokenGenerator;
-    const { automergeConfig, pr, repo, stats } = params;
+    const { automergeConfig, pr, repo, stats, upstreamSource } = params;
 
     const crossModelReviewApproved = hasApprovedCrossModelReview(
       params.ledgerRows,
@@ -831,6 +886,19 @@ function handleSinglePullRequest(params: {
 
     if (policyOutcome.outcome === "owner_ignored") {
       return { blockedRenovate: null, ownerIgnored: true };
+    }
+
+    if (isMirrorNonExternalOutcome(upstreamSource, policyOutcome)) {
+      yield* recordCopybaraMirrorPr({
+        automergeConfig,
+        nowIso: params.nowIso,
+        policyOutcome,
+        pr,
+        repo,
+        stats,
+        upstreamSource,
+      });
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     if (isBlockedRenovatePr(pr, policyOutcome)) {
@@ -1879,6 +1947,7 @@ function sweepRepositoryPullRequests(params: {
   readonly snapshot: GitHubRepoSnapshot;
   readonly stats: SweepStats;
   readonly summarizeExternalPrs: boolean;
+  readonly upstreamSource: UpstreamSource | null;
 }): Effect.Effect<
   void,
   NestorStorageError | NestorUpstreamError | NestorInvariantError,
@@ -1899,6 +1968,7 @@ function sweepRepositoryPullRequests(params: {
         requiresVaporPressBuildCheck: params.requiresVaporPressBuildCheck,
         stats: params.stats,
         summarizeExternalPrs: params.summarizeExternalPrs,
+        upstreamSource: params.upstreamSource,
       });
       if (result.ownerIgnored) {
         ignoredOwnerPrNumbers.add(pr.number);
@@ -1915,13 +1985,141 @@ function sweepRepositoryPullRequests(params: {
       snapshot: params.snapshot,
     });
 
-    yield* enqueueRenovateBatchJob({
+    if (params.upstreamSource === null) {
+      yield* enqueueRenovateBatchJob({
+        dryRun: params.dryRun,
+        items: blockedRenovateItems,
+        nowIso: params.nowIso,
+        repo: params.snapshot.repo,
+        stats: params.stats,
+      });
+    }
+  });
+}
+
+function sweepDirectRepoPostPrWork(params: {
+  readonly dryRun: boolean;
+  readonly effectiveTier: Exclude<DerivedTier, "archived" | "unmaintained">;
+  readonly nowIso: string;
+  readonly policy: RepoPolicyRecord | undefined;
+  readonly remote: GitHubRepoSnapshot;
+  readonly stats: SweepStats;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  NestorStore | DecisionClassifier | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const canDispatchIssues =
+      params.effectiveTier !== "wip" ||
+      (params.policy !== undefined &&
+        shouldDispatchWipIssues(params.policy.overrides));
+    if (canDispatchIssues) {
+      yield* enqueueTriagedIssues({
+        dryRun: params.dryRun,
+        nowIso: params.nowIso,
+        snapshot: params.remote,
+        stats: params.stats,
+      });
+    }
+    yield* enqueueDocsSyncJobs({
+      docsRepo: params.policy?.docsRepo ?? null,
       dryRun: params.dryRun,
-      items: blockedRenovateItems,
       nowIso: params.nowIso,
-      repo: params.snapshot.repo,
+      snapshot: params.remote,
+      stats: params.stats,
+      tier: params.effectiveTier,
+    });
+  });
+}
+
+function sweepSingleRepository(params: {
+  readonly automergeConfig: AutomergeConfig;
+  readonly dryRun: boolean;
+  readonly ledgerRows: readonly AgentLedgerRecord[];
+  readonly nowIso: string;
+  readonly policy: RepoPolicyRecord | undefined;
+  readonly remote: GitHubRepoSnapshot;
+  readonly skillsOnly: boolean;
+  readonly stats: SweepStats;
+  readonly stored: RepoSnapshotRecord;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  | NestorStore
+  | GitHubClient
+  | DecisionClassifier
+  | PackageVersionChecker
+  | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const { policy, remote, stored } = params;
+    const effectiveTier =
+      policy === undefined
+        ? ("maintenance" as const)
+        : deriveEffectiveTier(policy.tier, remote.isArchived);
+    if (effectiveTier === "unmaintained" || effectiveTier === "archived") {
+      return;
+    }
+
+    const upstreamSource = parseUpstreamSourceOverride(
+      policy?.overrides ?? null
+    );
+    if (upstreamSource === null) {
+      yield* enqueueTemplateSyncJobs({
+        blueprint: policy?.blueprint ?? null,
+        dryRun: params.dryRun,
+        nowIso: params.nowIso,
+        overrides: policy?.overrides ?? null,
+        skillsOnly: params.skillsOnly,
+        snapshot: remote,
+        stats: params.stats,
+        tier: effectiveTier,
+      });
+    }
+    if (params.skillsOnly) {
+      if (!params.dryRun && upstreamSource === null) {
+        yield* reconcileSkillsDelivery(remote, params.ledgerRows, params.stats);
+      }
+      return;
+    }
+
+    const allowReleaseAutomerge =
+      effectiveTier !== "wip" && upstreamSource === null;
+    const requiresVaporPressBuildCheck = requiresVaporPressDocsCheck(policy);
+    const summarizeExternalPrs =
+      policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
+    yield* sweepRepositoryPullRequests({
+      allowReleaseAutomerge,
+      automergeConfig: params.automergeConfig,
+      dryRun: params.dryRun,
+      ledgerRows: params.ledgerRows,
+      nowIso: params.nowIso,
+      requiresVaporPressBuildCheck,
+      snapshot: remote,
+      stats: params.stats,
+      summarizeExternalPrs,
+      upstreamSource,
+    });
+
+    yield* verifyLatestReleaseEffect({
+      latestRelease: remote.latestRelease,
+      nowIso: params.nowIso,
+      packages: stored.packages,
+      repo: remote.repo,
       stats: params.stats,
     });
+
+    if (upstreamSource === null) {
+      yield* sweepDirectRepoPostPrWork({
+        dryRun: params.dryRun,
+        effectiveTier,
+        nowIso: params.nowIso,
+        policy,
+        remote,
+        stats: params.stats,
+      });
+    }
   });
 }
 
@@ -2028,75 +2226,16 @@ export function runMaintenanceSweep(
     };
 
     for (const { remote, stored } of persistedSnapshots) {
-      const policy = targetPolicyByRepo.get(remote.repo);
-      const effectiveTier =
-        policy === undefined
-          ? ("maintenance" as const)
-          : deriveEffectiveTier(policy.tier, remote.isArchived);
-      if (effectiveTier === "unmaintained" || effectiveTier === "archived") {
-        continue;
-      }
-
-      yield* enqueueTemplateSyncJobs({
-        blueprint: policy?.blueprint ?? null,
-        dryRun,
-        nowIso,
-        overrides: policy?.overrides ?? null,
-        skillsOnly: input.skillsOnly === true,
-        snapshot: remote,
-        stats,
-        tier: effectiveTier,
-      });
-      if (input.skillsOnly === true) {
-        if (!dryRun) {
-          yield* reconcileSkillsDelivery(remote, initial.ledgerRows, stats);
-        }
-        continue;
-      }
-
-      const allowReleaseAutomerge = effectiveTier !== "wip";
-      const requiresVaporPressBuildCheck = requiresVaporPressDocsCheck(policy);
-      const summarizeExternalPrs =
-        policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
-      yield* sweepRepositoryPullRequests({
-        allowReleaseAutomerge,
+      yield* sweepSingleRepository({
         automergeConfig: initial.automergeConfig,
         dryRun,
         ledgerRows: initial.ledgerRows,
         nowIso,
-        requiresVaporPressBuildCheck,
-        snapshot: remote,
+        policy: targetPolicyByRepo.get(remote.repo),
+        remote,
+        skillsOnly: input.skillsOnly === true,
         stats,
-        summarizeExternalPrs,
-      });
-
-      yield* verifyLatestReleaseEffect({
-        latestRelease: remote.latestRelease,
-        nowIso,
-        packages: stored.packages,
-        repo: remote.repo,
-        stats,
-      });
-
-      if (
-        effectiveTier !== "wip" ||
-        (policy !== undefined && shouldDispatchWipIssues(policy.overrides))
-      ) {
-        yield* enqueueTriagedIssues({
-          dryRun,
-          nowIso,
-          snapshot: remote,
-          stats,
-        });
-      }
-
-      yield* enqueueDocsSyncJobs({
-        docsRepo: policy?.docsRepo ?? null,
-        dryRun,
-        nowIso,
-        snapshot: remote,
-        stats,
-        tier: effectiveTier,
+        stored,
       });
     }
 

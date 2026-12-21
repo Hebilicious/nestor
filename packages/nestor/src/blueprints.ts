@@ -1,10 +1,15 @@
 import { Option, Schema } from "effect";
 
-import { BlueprintCheckIdSchema, BlueprintKindSchema } from "./contracts.ts";
+import {
+  BlueprintCheckIdSchema,
+  BlueprintKindSchema,
+  UpstreamSourceSchema,
+} from "./contracts.ts";
 import type {
   BlueprintCheckId,
   BlueprintKind,
   ComplianceFlags,
+  UpstreamSource,
 } from "./contracts.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
@@ -33,12 +38,27 @@ export interface PolicyComplianceOverrides {
 const PolicyComplianceOverridesSchema = Schema.Struct({
   skipChecks: Schema.optionalKey(Schema.Array(BlueprintCheckIdSchema)),
   skipCompliance: Schema.optionalKey(Schema.Boolean),
+  upstreamSource: Schema.optionalKey(UpstreamSourceSchema),
 });
 
 // BOUNDARY: Decode repo_policies.overrides_json compliance exemptions with Effect Schema.
 const decodeComplianceOverrides = Schema.decodeUnknownOption(
   PolicyComplianceOverridesSchema
 );
+
+/** Decode optional Copybara mirror metadata (`overrides.upstreamSource`). */
+export function parseUpstreamSourceOverride(
+  overrides: Schema.JsonObject | null | undefined
+): UpstreamSource | null {
+  if (overrides === null || overrides === undefined) {
+    return null;
+  }
+  const parsed = decodeComplianceOverrides(overrides);
+  if (Option.isNone(parsed)) {
+    return null;
+  }
+  return parsed.value.upstreamSource ?? null;
+}
 
 const RENOVATE_PRESET_MARKER = "Hebilicious/renovate-config";
 const USES_LINE_PATTERN = /^\s*(?:-\s*)?uses:\s*['"]?(?<target>[^\s'"#]+)/gmu;
@@ -119,8 +139,15 @@ export function parsePolicyComplianceOverrides(
   if (Option.isNone(parsed)) {
     return { skipChecks: [], skipCompliance: false };
   }
+  const skipChecks = [...(parsed.value.skipChecks ?? [])];
+  if (
+    parsed.value.upstreamSource !== undefined &&
+    !skipChecks.includes("renovate_preset")
+  ) {
+    skipChecks.push("renovate_preset");
+  }
   return {
-    skipChecks: parsed.value.skipChecks ?? [],
+    skipChecks,
     skipCompliance: parsed.value.skipCompliance === true,
   };
 }

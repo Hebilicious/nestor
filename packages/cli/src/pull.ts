@@ -329,7 +329,12 @@ function createPullProgram(): Effect.Effect<
       });
       const deliver = (project: (typeof repos)[number]) =>
         Effect.gen(function* () {
-          const { repo: slug, effectiveTier, blueprint } = project;
+          const {
+            repo: slug,
+            effectiveTier,
+            blueprint,
+            upstreamSource,
+          } = project;
           const decisions = acceptsWork(project)
             ? yield* readDecisions(slug)
             : [];
@@ -344,6 +349,7 @@ function createPullProgram(): Effect.Effect<
             repo: slug,
             effectiveTier,
             blueprint,
+            upstreamSource: upstreamSource ?? null,
             candidates: [...routing.impl, ...routing.review],
             decisions,
             threadId,

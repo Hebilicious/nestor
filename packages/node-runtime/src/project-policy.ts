@@ -6,7 +6,7 @@ import {
 
 export type ProjectPolicy = Pick<
   RepoInventoryEntry,
-  "repo" | "effectiveTier" | "blueprint"
+  "repo" | "effectiveTier" | "blueprint" | "upstreamSource"
 >;
 
 const priorities = {
@@ -23,14 +23,25 @@ export function acceptsWork(project: ProjectPolicy) {
   return priorities[project.effectiveTier] !== null;
 }
 
+function upstreamSourceInstructions(project: ProjectPolicy): string | null {
+  const source = project.upstreamSource;
+  if (source === undefined || source === null) {
+    return null;
+  }
+  const publishSkill = source.publishSkill ?? ".agents/skills/publish/SKILL.md";
+  return `Copybara mirror: ${project.repo} is a read-only published export of ${source.repo} (directory \`${source.path}/\`). Never edit, commit, push, open PRs, enable GitHub auto-merge, or merge directly in ${project.repo} (direct commits stop Copybara). Do all work in ${source.repo} following ${publishSkill} with \`<public>...</public>\` commit text, port any PR changes upstream and close the PR on ${project.repo}, keep Renovate disabled on ${project.repo} (\`{"enabled":false}\`), and manage dependencies in ${source.repo}.`;
+}
+
 export function projectInstructions(project: ProjectPolicy) {
   const profile = getBlueprintProfile(project.blueprint);
+  const mirrorNote = upstreamSourceInstructions(project);
   return [
     "For maintenance work, read the repository’s .agents/skills/nestor/SKILL.md when available. A read-only briefing uses only the supplied evidence.",
     `Nestor tier: ${project.effectiveTier}. ${priorities[project.effectiveTier] ?? "Stats only. No repository changes."}`,
     profile === null
       ? "No assigned blueprint. Follow the project's conventions."
       : `Blueprint: ${profile.blueprint}. ${profile.description} ${profile.templateRepo === null ? "" : `Source: ${profile.templateRepo}.`}`,
+    ...(mirrorNote === null ? [] : [mirrorNote]),
   ].join("\n");
 }
 
@@ -46,8 +57,16 @@ export const replyExecutionInstructions =
   "Execution instructions for later owner replies only. After approval, execute the agreed scope without waiting for a separate request for each missing item. Recheck the current default branch, existing PRs and tier via nestor_inventory_list before editing. If disabled, archived or unmaintained, stop. If the tier changed, apply the current policy. Respect narrower owner instructions.";
 
 export function modernizationInstructions(project: ProjectPolicy) {
+  const source = project.upstreamSource;
+  const mirrorLine =
+    source === undefined || source === null
+      ? []
+      : [
+          `Because ${project.repo} is a Copybara mirror of ${source.repo} (\`${source.path}/\`), apply modernization changes inside ${source.repo} (${source.path}/), keep \`renovate.json\` disabled on the mirror (\`{"enabled":false}\`), keep Kazix \`webhookReleasePr = false\`, and publish through ${source.publishSkill ?? ".agents/skills/publish/SKILL.md"} instead of opening a PR against ${project.repo}.`,
+        ];
   return [
     replyExecutionInstructions,
+    ...mirrorLine,
     "The following checklist applies to modernization only. For an approved upgrade, compare the project with its current blueprint and template, including hidden files. Adapt the template to this library. Preserve existing project guidance and user-facing behavior.",
     installNestorSkill,
     agentSetupInstructions(project),

@@ -2496,6 +2496,7 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
   const state = {
     provider: "claudeAgent",
     evidence: "",
+    expectedRoot: "/fixture/project",
     policy,
     missing: false,
     registered: true,
@@ -2561,12 +2562,12 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
       };
     }
     if (name === "t3_project_create") {
-      assert.equal(args?.workspaceRoot, "/fixture/project");
+      assert.equal(args?.workspaceRoot, state.expectedRoot);
       state.registered = true;
       actions.push("register");
       return {
         content: [],
-        structuredContent: { id: "project", workspaceRoot: "/fixture/project" },
+        structuredContent: { id: "project", workspaceRoot: state.expectedRoot },
       };
     }
     assert.equal(name, "t3_thread_launch");
@@ -2707,9 +2708,43 @@ const inboxFixture = Effect.fn("inboxFixture")(function* () {
         decisions: keys.map((key) => ({ key, line: key + state.evidence })),
       }
     );
+  const deliverMirror = (
+    repo: string,
+    upstreamSource: {
+      readonly kind: "copybara";
+      readonly path: string;
+      readonly publishSkill?: string;
+      readonly repo: string;
+    },
+    ...keys: string[]
+  ) =>
+    deliverBriefing(
+      runner,
+      {
+        baseDir: "/fixture",
+        t3BinPath: "t3",
+        mcpUrl: "http://localhost:9000/mcp",
+        fetch: server.fetchFn,
+      },
+      {
+        candidates: ["claudeAgent", "antigravity", "codex"].map((id) => ({
+          provider: id,
+          model: id,
+          family: id,
+          options: {},
+        })),
+        directory,
+        reposRoot: "/fixture",
+        effectiveTier: state.policy.effectiveTier,
+        blueprint: "rust-cli",
+        repo,
+        upstreamSource,
+        decisions: keys.map((key) => ({ key, line: key + state.evidence })),
+      }
+    );
   const poll = (...keys: string[]) =>
     deliver("owner/project", undefined, ...keys);
-  return { poll, actions, server, deliver, state, errors };
+  return { poll, actions, server, deliver, deliverMirror, state, errors };
 });
 testEffect(
   "Inbox settles on the last removal and wakes once for a returning decision",
@@ -3083,4 +3118,37 @@ testEffect(
       assert.equal(cycle.action, "quota_limit");
       assert.equal(cycle.exhaustedProvider, "claudeAgent");
     })
+);
+
+testEffect(
+  "Copybara upstreamSource routes inbox workspace registration to the source monorepo and includes mirror instructions",
+  () =>
+    Effect.gen(function* () {
+      const { deliverMirror, server, state } = yield* inboxFixture();
+      state.expectedRoot = "/fixture/house";
+      state.registered = false;
+      const result = yield* deliverMirror(
+        "owner/xiaomi-aircon",
+        {
+          kind: "copybara",
+          path: "aircon",
+          publishSkill: ".agents/skills/publish/SKILL.md",
+          repo: "owner/house",
+        },
+        "pr-4"
+      );
+      assert.equal(result, "sent");
+      const projectCreate = server.calls.find(
+        (call) => call.name === "t3_project_create"
+      );
+      assert.equal(projectCreate?.args?.workspaceRoot, "/fixture/house");
+      const threadLaunch = server.calls.find(
+        (call) => call.name === "t3_thread_launch"
+      );
+      assert.equal(threadLaunch?.args?.title, "Nestor · owner/xiaomi-aircon");
+      const send = server.calls.find((call) => call.name === "t3_thread_send");
+      const message = JSON.stringify(send?.args?.message ?? "");
+      assert.match(message, /Copybara mirror.*owner\/house.*aircon\//u);
+      assert.match(message, /<public>\.\.\.<\/public>/u);
+    }).pipe(Effect.scoped)
 );

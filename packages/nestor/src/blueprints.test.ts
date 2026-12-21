@@ -12,6 +12,7 @@ import {
   hasKazixReleaseSetup,
   hasShaPinnedWorkflowActions,
   listBlueprintProfiles,
+  parseUpstreamSourceOverride,
 } from "./blueprints.ts";
 import { GitHubClient } from "./github.ts";
 import type { GitHubRepoFilesSummary, GitHubRepoSnapshot } from "./github.ts";
@@ -484,5 +485,42 @@ testEffect(
       } finally {
         db.close();
       }
+    })
+);
+
+testEffect(
+  "Copybara upstreamSource override parses cleanly and exempts renovate_preset drift on mirrors",
+  () =>
+    Effect.sync(() => {
+      const overrides = {
+        upstreamSource: {
+          kind: "copybara",
+          path: "aircon",
+          publishSkill: ".agents/skills/publish/SKILL.md",
+          repo: "Hebilicious/house",
+        },
+      };
+      const parsed = parseUpstreamSourceOverride(overrides);
+      assert.deepEqual(parsed, {
+        kind: "copybara",
+        path: "aircon",
+        publishSkill: ".agents/skills/publish/SKILL.md",
+        repo: "Hebilicious/house",
+      });
+      assert.equal(parseUpstreamSourceOverride({}), null);
+
+      const mirrorFiles = makeFilesSummary({
+        agentsMdText: "# Agent guide\n[Nestor](.agents/skills/nestor/SKILL.md)",
+        cargoTomlText: '[package]\nname = "aircon"\n',
+        ciWorkflowText:
+          "steps:\n  - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd\n",
+        hasSkillsDir: true,
+        kazixPklText: 'name = "aircon"\nwebhookReleasePr = false\n',
+        renovateConfigText: JSON.stringify({ enabled: false }),
+      });
+      const drift = evaluateBlueprintDrift("rust-cli", mirrorFiles, overrides);
+      assert.equal(drift.hasDrift, false);
+      assert.deepEqual(drift.missingChecks, []);
+      assert.deepEqual(drift.skippedChecks, ["renovate_preset"]);
     })
 );

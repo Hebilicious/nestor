@@ -17,7 +17,7 @@ import {
 } from "./queue.ts";
 import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
 import { NestorStore, nodeSqliteStoreLayer } from "./store.ts";
-import { runMaintenanceSweep } from "./sweep.ts";
+import { listRepoInventory, runMaintenanceSweep } from "./sweep.ts";
 import { emptyWorkspaceFileFetcherLayer } from "./workspace-discovery.ts";
 
 function makeBaseSnapshot(overrides: {
@@ -321,6 +321,188 @@ testEffect(
             ),
             true
           );
+        }).pipe(Effect.provide(layer));
+      } finally {
+        db.close();
+      }
+    })
+);
+
+testEffect(
+  "Copybara upstreamSource mirrors never auto-merge or enqueue direct-mirror jobs and surface upstreamSource in inventory",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      let writeCalls = 0;
+
+      const mirrorRepo = "Hebilicious/xiaomi-aircon";
+      const snapshots = new Map<string, GitHubRepoSnapshot>([
+        [
+          mirrorRepo,
+          makeBaseSnapshot({
+            pullRequests: [
+              {
+                additions: 4,
+                authorAssociation: "NONE",
+                authorLogin: "renovate[bot]",
+                autoMergeEnabled: false,
+                baseRefName: "main",
+                body: "Vulnerability alert update",
+                changedFiles: 1,
+                checkContexts: [],
+                checksState: "SUCCESS",
+                createdAt: "2026-12-21T00:00:00Z",
+                deletions: 4,
+                files: ["Cargo.lock"],
+                hasUnresolvedReviewThreads: false,
+                headRefName: "renovate/crate-tokio-vulnerability",
+                headRefOid: "sec-sha-1",
+                id: "PR_mirror_sec",
+                isCrossRepository: false,
+                isDraft: false,
+                labels: ["security"],
+                mergeStateStatus: "CLEAN",
+                mergeable: "MERGEABLE",
+                number: 4,
+                title: "chore(deps): update rust crate tokio [security]",
+                updatedAt: "2026-12-21T00:00:00Z",
+              },
+              {
+                additions: 12,
+                authorAssociation: "NONE",
+                authorLogin: "app/kazix-app",
+                autoMergeEnabled: false,
+                baseRefName: "main",
+                body: "Release 0.1.2",
+                changedFiles: 2,
+                checkContexts: [],
+                checksState: "SUCCESS",
+                createdAt: "2026-12-21T00:00:00Z",
+                deletions: 2,
+                files: ["crates/aircon/Cargo.toml", "Cargo.lock"],
+                hasUnresolvedReviewThreads: false,
+                headRefName: "kazix-release/main",
+                headRefOid: "rel-sha-2",
+                id: "PR_mirror_rel",
+                isCrossRepository: false,
+                isDraft: false,
+                labels: [],
+                mergeStateStatus: "CLEAN",
+                mergeable: "MERGEABLE",
+                number: 6,
+                title: "Release aircon 0.1.2",
+                updatedAt: "2026-12-21T00:00:00Z",
+              },
+            ],
+            repo: mirrorRepo,
+          }),
+        ],
+      ]);
+
+      const githubLayer = Layer.succeed(
+        GitHubClient,
+        GitHubClient.of({
+          addIssueComment: () => {
+            writeCalls += 1;
+            return Effect.die("Unexpected comment on Copybara mirror");
+          },
+          addLabels: () => {
+            writeCalls += 1;
+            return Effect.die("Unexpected label write on Copybara mirror");
+          },
+          enablePullRequestAutoMerge: () => {
+            writeCalls += 1;
+            return Effect.die("Unexpected auto-merge on Copybara mirror");
+          },
+          fetchRepoReleases: () =>
+            Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
+          fetchRepoSnapshots: (repos) =>
+            Effect.succeed(
+              repos
+                .map((repo) => snapshots.get(repo))
+                .filter(
+                  (entry): entry is GitHubRepoSnapshot => entry !== undefined
+                )
+            ),
+          fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
+        })
+      );
+
+      const classifierLayer = Layer.succeed(
+        DecisionClassifier,
+        DecisionClassifier.of({
+          classifyDocsImpact: () =>
+            Effect.die("Unexpected docs classifier on Copybara mirror"),
+          classifyPr: () =>
+            Effect.die("Unexpected PR classifier on Copybara mirror"),
+          triageIssue: () =>
+            Effect.die("Unexpected issue triage on Copybara mirror"),
+        })
+      );
+
+      const layer = Layer.mergeAll(
+        nodeSqliteStoreLayer(db),
+        githubLayer,
+        classifierLayer,
+        unconfiguredPackageVersionCheckerLayer,
+        unconfiguredRegistryMetricsLayer,
+        emptyWorkspaceFileFetcherLayer,
+        deterministicTokenGeneratorLayer("mirror"),
+        noopAlarmSchedulerLayer
+      );
+
+      try {
+        yield* Effect.gen(function* () {
+          const store = yield* NestorStore;
+          yield* store.withSyncTx((tx) => {
+            tx.upsertRuntimeConfig({
+              key: "automerge",
+              updatedAt: "2026-12-21T00:00:00Z",
+              value: { minConfidence: 0.8, mode: "live" },
+            });
+            tx.upsertRepoPolicy({
+              blueprint: "rust-cli",
+              docsRepo: null,
+              enabled: true,
+              overrides: {
+                upstreamSource: {
+                  kind: "copybara",
+                  path: "aircon",
+                  publishSkill: ".agents/skills/publish/SKILL.md",
+                  repo: "Hebilicious/house",
+                },
+              },
+              readmeTemplate: null,
+              repo: mirrorRepo,
+              tier: "maintenance",
+              updatedAt: "2026-12-21T00:00:00Z",
+            });
+          });
+
+          const inventory = yield* listRepoInventory({ enabledOnly: true });
+          assert.deepEqual(inventory.items[0]?.upstreamSource, {
+            kind: "copybara",
+            path: "aircon",
+            publishSkill: ".agents/skills/publish/SKILL.md",
+            repo: "Hebilicious/house",
+          });
+
+          const sweep = yield* runMaintenanceSweep({});
+          assert.equal(sweep.sweptRepos, 1);
+          assert.equal(sweep.automerged, 0);
+          assert.equal(sweep.jobsEnqueued, 0);
+          assert.equal(sweep.needsReview, 2);
+          assert.equal(writeCalls, 0);
+
+          const ledger = yield* store.withSyncTx((tx) => tx.listLedgerJobs());
+          assert.equal(
+            ledger.some((row) => row.status === "queued"),
+            false
+          );
+          for (const row of ledger) {
+            assert.equal(row.status, "needs_review");
+            assert.match(row.summary ?? "", /Hebilicious\/house.*aircon\//u);
+          }
         }).pipe(Effect.provide(layer));
       } finally {
         db.close();

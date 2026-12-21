@@ -160,12 +160,28 @@ export const INITIAL_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
   {
     blueprint: null,
     enabled: false,
+    overrides: {
+      upstreamSource: {
+        kind: "copybara",
+        path: "hebmedia/kodi-dual-subtitles/addon",
+        publishSkill: ".agents/skills/publish/SKILL.md",
+        repo: "Hebilicious/house",
+      },
+    },
     repo: "Hebilicious/kodi-dual-subtitles",
     tier: "maintenance",
   },
   {
     blueprint: "rust-cli",
     enabled: false,
+    overrides: {
+      upstreamSource: {
+        kind: "copybara",
+        path: "aircon",
+        publishSkill: ".agents/skills/publish/SKILL.md",
+        repo: "Hebilicious/house",
+      },
+    },
     repo: "Hebilicious/xiaomi-aircon",
     tier: "maintenance",
   },

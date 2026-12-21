@@ -30,6 +30,7 @@ export {
   hasShaPinnedWorkflowActions,
   listBlueprintProfiles,
   parsePolicyComplianceOverrides,
+  parseUpstreamSourceOverride,
 } from "@nestor/nestor/blueprints";
 export type {
   BlueprintCheckId,

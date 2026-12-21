@@ -1359,6 +1359,19 @@ const notifyInbox = Effect.fn("Nestor.notifyInbox")(function* (
   };
 });
 
+function resolveInboxWorkspaceRepo(inbox: ProjectInbox): string {
+  return inbox.upstreamSource?.repo ?? inbox.repo;
+}
+
+function resolveInboxWorkspaceRoot(inbox: ProjectInbox): string | null {
+  const workspaceRepo = resolveInboxWorkspaceRepo(inbox);
+  if (inbox.repo.startsWith("-") || workspaceRepo.startsWith("-")) {
+    return null;
+  }
+  const local = resolveLocalRepoPath(inbox.reposRoot, workspaceRepo);
+  return local === null ? null : path.resolve(local);
+}
+
 const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
   runner: CommandRunner["Service"],
   session: InitializedT3McpSession,
@@ -1389,7 +1402,12 @@ const routeInbox = Effect.fn("Nestor.routeInbox")(function* (
       snapshot
     );
   }
-  const projectId = yield* ensureProject(runner, session, inbox.repo, root);
+  const projectId = yield* ensureProject(
+    runner,
+    session,
+    resolveInboxWorkspaceRepo(inbox),
+    root
+  );
   if (
     snapshot === null ||
     (snapshot.thread.runtimeMode === inboxMode &&
@@ -1481,11 +1499,10 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
   config: T3McpClientConfig,
   inbox: ProjectInbox
 ) {
-  const local = resolveLocalRepoPath(inbox.reposRoot, inbox.repo);
-  if (local === null || inbox.repo.startsWith("-")) {
+  const root = resolveInboxWorkspaceRoot(inbox);
+  if (root === null) {
     return yield* Effect.fail(adapterError("Invalid GitHub repository."));
   }
-  const root = path.resolve(local);
   const file = path.join(
     inbox.directory,
     `${inboxId([inbox.repo.toLowerCase()])}.json`
