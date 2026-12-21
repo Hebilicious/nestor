@@ -8,7 +8,7 @@ const query = `query RepositorySetup($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     description createdAt stargazerCount homepageUrl
     pullRequests(first:100,states:OPEN,orderBy:{field:UPDATED_AT,direction:DESC}) {
-      nodes {number author {login __typename} viewerDidAuthor authorAssociation createdAt updatedAt isCrossRepository
+      nodes {number headRefName labels(first:15){nodes{name}} author {login __typename} viewerDidAuthor authorAssociation createdAt updatedAt isCrossRepository
         commits(last:1){nodes{commit{oid statusCheckRollup{state}}}}
       }
     }
@@ -41,6 +41,10 @@ const Repository = Schema.Struct({
     nodes: Schema.Array(
       Schema.Struct({
         number: Schema.Int,
+        headRefName: Schema.String,
+        labels: Schema.Struct({
+          nodes: Schema.Array(Schema.Struct({ name: Schema.String })),
+        }),
         author: Schema.NullOr(
           Schema.Struct({ login: Schema.String, __typename: Schema.String })
         ),

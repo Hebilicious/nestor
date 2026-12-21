@@ -747,6 +747,47 @@ function buildExternalPrObservation(params: {
   };
 }
 
+function isTrackedNestorLedgerRow(row: AgentLedgerRecord): boolean {
+  return (
+    row.refNumber !== null &&
+    row.refNumber > 0 &&
+    row.kind !== "pr" &&
+    row.kind !== "release" &&
+    (row.orchestratorRef !== null || row.kind === "review")
+  );
+}
+
+function collectTrackedNestorPrNumbersByRepo(
+  ledgerRows: readonly AgentLedgerRecord[]
+): ReadonlyMap<string, ReadonlySet<number>> {
+  const byRepo = new Map<string, Set<number>>();
+  for (const row of ledgerRows) {
+    if (!isTrackedNestorLedgerRow(row) || row.refNumber === null) {
+      continue;
+    }
+    let set = byRepo.get(row.repo);
+    if (set === undefined) {
+      set = new Set<number>();
+      byRepo.set(row.repo, set);
+    }
+    set.add(row.refNumber);
+  }
+  return byRepo;
+}
+
+function isTrackedByNestorLedger(
+  ledgerRows: readonly AgentLedgerRecord[],
+  repo: string,
+  prNumber: number
+): boolean {
+  return ledgerRows.some(
+    (row) =>
+      row.repo === repo &&
+      row.refNumber === prNumber &&
+      isTrackedNestorLedgerRow(row)
+  );
+}
+
 function handleSinglePullRequest(params: {
   readonly allowReleaseAutomerge: boolean;
   readonly automergeConfig: AutomergeConfig;
@@ -759,7 +800,10 @@ function handleSinglePullRequest(params: {
   readonly stats: SweepStats;
   readonly summarizeExternalPrs: boolean;
 }): Effect.Effect<
-  RenovateBatchItem | null,
+  {
+    readonly blockedRenovate: RenovateBatchItem | null;
+    readonly ownerIgnored: boolean;
+  },
   NestorStorageError | NestorUpstreamError | NestorInvariantError,
   NestorStore | GitHubClient | DecisionClassifier | ClaimTokenGenerator
 > {
@@ -774,13 +818,26 @@ function handleSinglePullRequest(params: {
       repo,
       pr
     );
+    const trackedByNestorLedger = isTrackedByNestorLedger(
+      params.ledgerRows,
+      repo,
+      pr.number
+    );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
       crossModelReviewApproved,
       requiresVaporPressBuildCheck: params.requiresVaporPressBuildCheck,
+      trackedByNestorLedger,
     });
 
+    if (policyOutcome.outcome === "owner_ignored") {
+      return { blockedRenovate: null, ownerIgnored: true };
+    }
+
     if (isBlockedRenovatePr(pr, policyOutcome)) {
-      return toRenovateBatchItem(pr, policyOutcome);
+      return {
+        blockedRenovate: toRenovateBatchItem(pr, policyOutcome),
+        ownerIgnored: false,
+      };
     }
 
     const generatedId = yield* tokenGen.nextToken();
@@ -801,7 +858,7 @@ function handleSinglePullRequest(params: {
           repo,
           stats,
         });
-        return null;
+        return { blockedRenovate: null, ownerIgnored: false };
       }
       const effectiveOutcome: DeterministicPrPolicyOutcome =
         params.allowReleaseAutomerge
@@ -831,7 +888,7 @@ function handleSinglePullRequest(params: {
           tx.upsertLedgerObservation(shadowObs);
         }
       });
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     if (policyOutcome.outcome === "external_needs_review") {
@@ -894,7 +951,7 @@ function handleSinglePullRequest(params: {
         tx.upsertLedgerObservation(observation);
       });
       stats.needsReview += 1;
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     const recordOutcome = (outcome: DeterministicPrPolicyOutcome) =>
@@ -917,7 +974,7 @@ function handleSinglePullRequest(params: {
       });
     if (!policyOutcome.enqueueClassifier) {
       yield* recordOutcome(policyOutcome);
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     const { diff } = policyOutcome;
@@ -950,7 +1007,7 @@ function handleSinglePullRequest(params: {
         outcome: "needs_review",
         reason: "Classification unavailable for this revision.",
       });
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
     const classification = verdict.success;
     const idempotencyKey = `${repo}:${policyOutcome.kind}:${pr.number}:${pr.headRefOid}`;
@@ -975,7 +1032,7 @@ function handleSinglePullRequest(params: {
 
     if (recorded.gate.mode === "shadow") {
       stats.shadowLogged += 1;
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     if (recorded.gate.shouldEnableAutoMerge) {
@@ -991,11 +1048,11 @@ function handleSinglePullRequest(params: {
         repo,
         stats,
       });
-      return null;
+      return { blockedRenovate: null, ownerIgnored: false };
     }
 
     stats.needsReview += 1;
-    return null;
+    return { blockedRenovate: null, ownerIgnored: false };
   });
 }
 
@@ -1739,6 +1796,7 @@ function isStalePrObservation(
   row: AgentLedgerRecord,
   repo: string,
   openPrHeads: ReadonlyMap<number, string>,
+  ignoredOwnerPrNumbers: ReadonlySet<number>,
   completeOpenPrList: boolean,
   hasReplacementPrRow: (refNumber: number, headSha: string) => boolean
 ): boolean {
@@ -1753,6 +1811,9 @@ function isStalePrObservation(
   ) {
     return false;
   }
+  if (ignoredOwnerPrNumbers.has(row.refNumber)) {
+    return true;
+  }
   const currentHead = openPrHeads.get(row.refNumber);
   if (currentHead === undefined) {
     return completeOpenPrList;
@@ -1765,6 +1826,7 @@ function isStalePrObservation(
 
 function retireStalePrObservations(params: {
   readonly dryRun: boolean;
+  readonly ignoredOwnerPrNumbers: ReadonlySet<number>;
   readonly nowIso: string;
   readonly snapshot: GitHubRepoSnapshot;
 }): Effect.Effect<void, NestorStorageError, NestorStore> {
@@ -1789,6 +1851,7 @@ function retireStalePrObservations(params: {
             row,
             params.snapshot.repo,
             openPrHeads,
+            params.ignoredOwnerPrNumbers,
             completeOpenPrList,
             hasReplacementPrRow
           )
@@ -1804,6 +1867,62 @@ function requiresVaporPressDocsCheck(
   policy: RepoPolicyRecord | undefined
 ): boolean {
   return policy !== undefined && policy.docsRepo !== null;
+}
+
+function sweepRepositoryPullRequests(params: {
+  readonly allowReleaseAutomerge: boolean;
+  readonly automergeConfig: AutomergeConfig;
+  readonly dryRun: boolean;
+  readonly ledgerRows: readonly AgentLedgerRecord[];
+  readonly nowIso: string;
+  readonly requiresVaporPressBuildCheck: boolean;
+  readonly snapshot: GitHubRepoSnapshot;
+  readonly stats: SweepStats;
+  readonly summarizeExternalPrs: boolean;
+}): Effect.Effect<
+  void,
+  NestorStorageError | NestorUpstreamError | NestorInvariantError,
+  NestorStore | GitHubClient | DecisionClassifier | ClaimTokenGenerator
+> {
+  return Effect.gen(function* () {
+    const blockedRenovateItems: RenovateBatchItem[] = [];
+    const ignoredOwnerPrNumbers = new Set<number>();
+    for (const pr of params.snapshot.pullRequests) {
+      const result = yield* handleSinglePullRequest({
+        allowReleaseAutomerge: params.allowReleaseAutomerge,
+        automergeConfig: params.automergeConfig,
+        dryRun: params.dryRun,
+        ledgerRows: params.ledgerRows,
+        nowIso: params.nowIso,
+        pr,
+        repo: params.snapshot.repo,
+        requiresVaporPressBuildCheck: params.requiresVaporPressBuildCheck,
+        stats: params.stats,
+        summarizeExternalPrs: params.summarizeExternalPrs,
+      });
+      if (result.ownerIgnored) {
+        ignoredOwnerPrNumbers.add(pr.number);
+      }
+      if (result.blockedRenovate !== null) {
+        blockedRenovateItems.push(result.blockedRenovate);
+      }
+    }
+
+    yield* retireStalePrObservations({
+      dryRun: params.dryRun,
+      ignoredOwnerPrNumbers,
+      nowIso: params.nowIso,
+      snapshot: params.snapshot,
+    });
+
+    yield* enqueueRenovateBatchJob({
+      dryRun: params.dryRun,
+      items: blockedRenovateItems,
+      nowIso: params.nowIso,
+      repo: params.snapshot.repo,
+      stats: params.stats,
+    });
+  });
 }
 
 export function runMaintenanceSweep(
@@ -1859,10 +1978,16 @@ export function runMaintenanceSweep(
       };
     }
 
+    const trackedPrNumbersByRepo = collectTrackedNestorPrNumbersByRepo(
+      initial.ledgerRows
+    );
     const remoteSnapshots = yield* github
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
-        { includeDiffs: input.skillsOnly !== true }
+        {
+          includeDiffs: input.skillsOnly !== true,
+          trackedPrNumbersByRepo,
+        }
       )
       .pipe(Effect.mapError(toInvariantOrUpstream));
 
@@ -1933,37 +2058,16 @@ export function runMaintenanceSweep(
       const requiresVaporPressBuildCheck = requiresVaporPressDocsCheck(policy);
       const summarizeExternalPrs =
         policy !== undefined && shouldSummarizeExternalPrs(policy.overrides);
-      const blockedRenovateItems: RenovateBatchItem[] = [];
-      for (const pr of remote.pullRequests) {
-        const blockedRenovate = yield* handleSinglePullRequest({
-          allowReleaseAutomerge,
-          automergeConfig: initial.automergeConfig,
-          dryRun,
-          ledgerRows: initial.ledgerRows,
-          nowIso,
-          pr,
-          repo: remote.repo,
-          requiresVaporPressBuildCheck,
-          stats,
-          summarizeExternalPrs,
-        });
-        if (blockedRenovate !== null) {
-          blockedRenovateItems.push(blockedRenovate);
-        }
-      }
-
-      yield* retireStalePrObservations({
+      yield* sweepRepositoryPullRequests({
+        allowReleaseAutomerge,
+        automergeConfig: initial.automergeConfig,
         dryRun,
+        ledgerRows: initial.ledgerRows,
         nowIso,
+        requiresVaporPressBuildCheck,
         snapshot: remote,
-      });
-
-      yield* enqueueRenovateBatchJob({
-        dryRun,
-        items: blockedRenovateItems,
-        nowIso,
-        repo: remote.repo,
         stats,
+        summarizeExternalPrs,
       });
 
       yield* verifyLatestReleaseEffect({

@@ -1232,3 +1232,159 @@ testEffect(
       }).pipe(Effect.provide(clientLayer));
     })
 );
+
+function makeOwnerPrNode(
+  number: number,
+  headRefName: string,
+  headRefOid: string
+) {
+  return {
+    additions: 2,
+    author: { __typename: "User", login: "Hebilicious" },
+    authorAssociation: "OWNER",
+    autoMergeRequest: null,
+    baseRefName: "main",
+    baseRefOid: "base000000000000000000000000000000000000",
+    body: "Maintenance PR",
+    changedFiles: 1,
+    commits: {
+      nodes: [
+        {
+          commit: {
+            statusCheckRollup: {
+              contexts: { nodes: [] },
+              state: "SUCCESS",
+            },
+          },
+        },
+      ],
+    },
+    createdAt: "2026-12-20T00:00:00Z",
+    deletions: 1,
+    files: { nodes: [{ path: "src/index.ts" }] },
+    headRefName,
+    headRefOid,
+    id: `PR_${String(number)}`,
+    isCrossRepository: false,
+    isDraft: false,
+    labels: { nodes: [] },
+    mergeStateStatus: "CLEAN",
+    mergeable: "MERGEABLE",
+    number,
+    reviewThreads: { nodes: [], pageInfo: { hasNextPage: false } },
+    title: `PR #${String(number)}`,
+    updatedAt: "2026-12-20T01:00:00Z",
+  };
+}
+
+testEffect(
+  "fetchRepoSnapshots fetches diffs for ledger-tracked non-nestor PRs while skipping untracked owner feature PRs",
+  () =>
+    Effect.gen(function* () {
+      const pair = generateKeyPairSync("rsa", {
+        modulusLength: 2048,
+        privateKeyEncoding: { format: "pem", type: "pkcs8" },
+        publicKeyEncoding: { format: "pem", type: "spki" },
+      });
+
+      const compareUrls: string[] = [];
+      const mockHttpLayer = Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          if (request.url.endsWith("/access_tokens")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json(
+                  { expires_at: "2099-01-01T00:00:00Z", token: "ghs_diff" },
+                  { status: 201 }
+                )
+              )
+            );
+          }
+          if (request.method === "POST" && request.url.endsWith("/graphql")) {
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  data: {
+                    r0: {
+                      ...makeMinimalRawRepo("Hebilicious/gommage"),
+                      pullRequests: {
+                        nodes: [
+                          makeOwnerPrNode(
+                            25,
+                            "chore/legacy-ledger-pr",
+                            "ledgerhead111111111111111111111111111111"
+                          ),
+                          makeOwnerPrNode(
+                            64,
+                            "feat/owner-feature",
+                            "ownerhead2222222222222222222222222222222"
+                          ),
+                        ],
+                        totalCount: 2,
+                      },
+                    },
+                  },
+                })
+              )
+            );
+          }
+          if (request.url.includes("/compare/")) {
+            compareUrls.push(request.url);
+            return Effect.succeed(
+              HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  files: [
+                    {
+                      additions: 2,
+                      deletions: 1,
+                      filename: "src/index.ts",
+                      patch: "-old\n+new\n+line",
+                      status: "modified",
+                    },
+                  ],
+                })
+              )
+            );
+          }
+          return Effect.succeed(
+            HttpClientResponse.fromWeb(
+              request,
+              new Response("Not found", { status: 404 })
+            )
+          );
+        })
+      );
+
+      const clientLayer = githubClientLayer({
+        apiBaseUrl: "https://api.github.test",
+        appId: "42",
+        installationId: "77",
+        privateKeyPem: pair.privateKey,
+      }).pipe(Layer.provide(Layer.mergeAll(mockHttpLayer, nodeJwtSignerLayer)));
+
+      yield* Effect.gen(function* () {
+        const client = yield* GitHubClient;
+        const snapshots = yield* client.fetchRepoSnapshots(
+          ["Hebilicious/gommage"],
+          {
+            includeDiffs: true,
+            trackedPrNumbersByRepo: new Map([
+              ["Hebilicious/gommage", new Set([25])],
+            ]),
+          }
+        );
+        assert.equal(compareUrls.length, 1);
+        assert.match(compareUrls[0] ?? "", /ledgerhead111/u);
+        const prs = snapshots[0]?.pullRequests ?? [];
+        assert.equal(
+          prs.find((pr) => pr.number === 25)?.diff?.head,
+          "ledgerhead111111111111111111111111111111"
+        );
+        assert.equal(prs.find((pr) => pr.number === 64)?.diff, undefined);
+      }).pipe(Effect.provide(clientLayer));
+    })
+);

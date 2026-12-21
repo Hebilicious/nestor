@@ -1,5 +1,6 @@
 import { NestorControlPlane } from "@nestor/acidcat/nestor";
 import type { DigestItem, ProjectDigestGroup } from "@nestor/acidcat/nestor";
+import { isNestorOwnedBranchOrLabel } from "@nestor/acidcat/nestor-control-plane";
 import { DateTime, Effect, Option, Predicate, Schema } from "effect";
 
 import { authorship, readBriefingEvidence } from "./briefing-evidence.ts";
@@ -34,10 +35,31 @@ const OpenPulls = Schema.fromJsonString(
   Schema.Array(
     Schema.Array(
       Schema.Struct({
+        author_association: Schema.optionalKey(Schema.String),
+        base: Schema.optionalKey(
+          Schema.Struct({
+            repo: Schema.NullOr(Schema.Struct({ full_name: Schema.String })),
+          })
+        ),
+        labels: Schema.optionalKey(
+          Schema.Array(Schema.Struct({ name: Schema.String }))
+        ),
         number: Schema.Int,
         title: Schema.String,
         node_id: Schema.String,
+        user: Schema.optionalKey(
+          Schema.NullOr(
+            Schema.Struct({
+              login: Schema.String,
+              type: Schema.optionalKey(Schema.String),
+            })
+          )
+        ),
         head: Schema.Struct({
+          ref: Schema.optionalKey(Schema.String),
+          repo: Schema.optionalKey(
+            Schema.NullOr(Schema.Struct({ full_name: Schema.String }))
+          ),
           sha: Schema.String.check(Schema.isPattern(/^[a-f0-9]{40}$/u)),
         }),
       })
@@ -45,12 +67,24 @@ const OpenPulls = Schema.fromJsonString(
   )
 );
 
+interface OpenRestPullMeta {
+  readonly authorAssociation: string | null;
+  readonly headRefName: string | null;
+  readonly isCrossRepository: boolean;
+  readonly labels: readonly string[];
+  readonly user: {
+    readonly login: string;
+    readonly type?: string;
+  } | null;
+}
+
 interface OpenRef {
   readonly nodeId: string;
   readonly title: string;
   readonly dashboard: boolean;
   readonly number: number;
   readonly head: string | null;
+  readonly restPull?: OpenRestPullMeta;
 }
 
 function isDocsSyncItem(item: DigestItem): boolean {
@@ -85,7 +119,8 @@ const expandBatch = (item: DigestItem): readonly DigestItem[] =>
 function currentItems(
   repo: string,
   project: ProjectDigestGroup | undefined,
-  refs: readonly OpenRef[]
+  refs: readonly OpenRef[],
+  pulls?: ReadonlyMap<number, RepoSetupPull>
 ) {
   const open = new Map(refs.map((ref) => [ref.number, ref]));
   const current = (item: DigestItem) => {
@@ -98,6 +133,16 @@ function currentItems(
       isDocsSyncItem(item)
     ) {
       return true;
+    }
+    if (
+      (item.kind === "pr" || item.kind === "docs") &&
+      item.orchestratorRef === null &&
+      isIgnoredOwnerPr(
+        pulls?.get(item.refNumber),
+        open.get(item.refNumber)?.restPull
+      )
+    ) {
+      return false;
     }
     const ref = open.get(item.refNumber);
     return (
@@ -112,19 +157,83 @@ function currentItems(
   return { blocked, review, pending };
 }
 
+interface RepoSetupPull {
+  readonly author: {
+    readonly login: string;
+    readonly __typename: string;
+  } | null;
+  readonly authorAssociation: string;
+  readonly headRefName: string;
+  readonly isCrossRepository: boolean;
+  readonly labels: {
+    readonly nodes: readonly { readonly name: string }[];
+  };
+  readonly viewerDidAuthor: boolean;
+}
+
+function isIgnoredOwnerBranch(
+  headRefName: string,
+  labels: readonly string[]
+): boolean {
+  if (
+    headRefName.startsWith("kazix-release/") ||
+    headRefName.startsWith("changeset-release/")
+  ) {
+    return false;
+  }
+  return !isNestorOwnedBranchOrLabel({ headRefName, labels });
+}
+
+function isIgnoredOwnerPr(
+  pr: RepoSetupPull | undefined,
+  restPull?: OpenRestPullMeta
+): boolean {
+  if (pr !== undefined) {
+    const { bot, ownPR } = authorship(pr);
+    if (!ownPR || bot || pr.isCrossRepository) {
+      return false;
+    }
+    return isIgnoredOwnerBranch(
+      pr.headRefName,
+      pr.labels.nodes.map((node) => node.name)
+    );
+  }
+  if (
+    restPull === undefined ||
+    restPull.headRefName === null ||
+    restPull.isCrossRepository ||
+    restPull.authorAssociation !== "OWNER"
+  ) {
+    return false;
+  }
+  const login = restPull.user?.login ?? "";
+  const isBot = restPull.user?.type === "Bot" || login.endsWith("[bot]");
+  if (isBot) {
+    return false;
+  }
+  return isIgnoredOwnerBranch(restPull.headRefName, restPull.labels);
+}
+
 function formatBriefing(
   repo: string,
   project: ProjectDigestGroup | undefined,
-  refs: readonly OpenRef[]
+  refs: readonly OpenRef[],
+  pulls?: ReadonlyMap<number, RepoSetupPull>
 ) {
-  const { blocked, review, pending } = currentItems(repo, project, refs);
+  const { blocked, review, pending } = currentItems(repo, project, refs, pulls);
   const classified = new Set(
     [...blocked, ...review, ...pending]
       .filter((item) => !isDocsSyncItem(item))
       .map((item) => item.refNumber)
   );
   const outstanding = refs.filter(
-    (ref) => !ref.dashboard && !classified.has(ref.number)
+    (ref) =>
+      !ref.dashboard &&
+      !classified.has(ref.number) &&
+      !(
+        ref.head !== null &&
+        isIgnoredOwnerPr(pulls?.get(ref.number), ref.restPull)
+      )
   );
   const lines = [`# Nestor · ${repo}`];
   const actions = [...blocked, ...review].map(describeJob).toSorted();
@@ -252,13 +361,29 @@ const readSnapshot = Effect.fn("Nestor.readSnapshot")(function* (
           number: ref.number,
           head: null,
         })),
-      ...pulls.flat().map((pr) => ({
-        dashboard: false,
-        nodeId: pr.node_id,
-        title: pr.title,
-        number: pr.number,
-        head: pr.head.sha,
-      })),
+      ...pulls.flat().map((pr) => {
+        const baseRepoName = pr.base?.repo?.full_name;
+        const headRepoName = pr.head.repo?.full_name;
+        const isCrossRepository =
+          headRepoName !== undefined &&
+          baseRepoName !== undefined &&
+          headRepoName !== baseRepoName;
+        const restPull: OpenRestPullMeta = {
+          authorAssociation: pr.author_association ?? null,
+          headRefName: pr.head.ref ?? null,
+          isCrossRepository,
+          labels: pr.labels?.map((label) => label.name) ?? [],
+          user: pr.user ?? null,
+        };
+        return {
+          dashboard: false,
+          nodeId: pr.node_id,
+          title: pr.title,
+          number: pr.number,
+          head: pr.head.sha,
+          restPull,
+        };
+      }),
     ],
   };
 });
@@ -267,8 +392,8 @@ export const readBriefing = Effect.fn("Nestor.readBriefing")(function* (
   repo: string
 ) {
   const { project, refs } = yield* readSnapshot(repo, true);
-  const { gaps } = yield* readRepositorySetup(repo);
-  const report = formatBriefing(repo, project, refs);
+  const { gaps, pulls } = yield* readRepositorySetup(repo);
+  const report = formatBriefing(repo, project, refs, pulls);
   if (gaps.length === 0) {
     return report;
   }
@@ -358,7 +483,8 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   repo: string
 ) {
   const { project, refs } = yield* readSnapshot(repo, false);
-  const { blocked, review } = currentItems(repo, project, refs);
+  const { gaps, overview, pulls } = yield* readRepositorySetup(repo);
+  const { blocked, review } = currentItems(repo, project, refs, pulls);
   const items = [
     ...blocked,
     ...review.filter((item) => {
@@ -373,7 +499,6 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
       );
     }),
   ];
-  const { gaps, overview, pulls } = yield* readRepositorySetup(repo);
   const setup = gaps.map(({ key, title }) => ({
     key,
     line: JSON.stringify({ kind: "setup", title }),
@@ -442,7 +567,15 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   const latest = Option.getOrUndefined(metrics)
     ?.repos.find((row) => row.repo === repo)
     ?.series?.at(-1);
-  const open = refs.filter((ref) => !ref.dashboard);
+  const open = refs.filter(
+    (ref) =>
+      !ref.dashboard &&
+      !(
+        ref.head !== null &&
+        !numbers.has(ref.number) &&
+        isIgnoredOwnerPr(pulls.get(ref.number), ref.restPull)
+      )
+  );
   const openPrs = open.filter((ref) => ref.head !== null).length;
   const profile = JSON.stringify({
     ...overview,

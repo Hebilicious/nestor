@@ -103,7 +103,7 @@ function makeDocsPr(
     deletions: 4,
     files: ["docs/getting-started.md", "vaporpress.config.ts"],
     hasUnresolvedReviewThreads: false,
-    headRefName: "docs/vaporpress-sync",
+    headRefName: "nestor/docs-vaporpress-sync",
     headRefOid: "docshead123",
     diff: {
       head: "docshead123",
@@ -556,10 +556,19 @@ testEffect(
           labels: ["docs"],
           title: "docs: update guide",
         });
+        const ownerFeatureDraftPr = makeDocsPr({
+          headRefName: "feat/owner-draft",
+          headRefOid: "head-owner-205",
+          isDraft: true,
+          labels: [],
+          number: 205,
+          files: ["src/feature.ts"],
+          title: "feat: owner personal draft",
+        });
         let snapshot: GitHubRepoSnapshot = {
           ...makeDocsTestSnapshot(repo),
-          openPrsCount: 2,
-          pullRequests: [openPr, openDocsPr],
+          openPrsCount: 3,
+          pullRequests: [openPr, openDocsPr, ownerFeatureDraftPr],
         };
         const githubLayer = Layer.succeed(
           GitHubClient,
@@ -721,6 +730,14 @@ testEffect(
               "done",
               "2026-12-13T00:00:00Z"
             );
+            seedRow(
+              "job-stale-owner-pr",
+              `${repo}:pr:205:head-owner-205`,
+              "pr",
+              205,
+              "head-owner-205",
+              "PR #205 (agent): Pull request is still a draft."
+            );
           });
 
           yield* runMaintenanceSweep({});
@@ -760,6 +777,13 @@ testEffect(
           assert.equal(
             remainingReview.some((item) => item.id === "job-pr-current"),
             true
+          );
+          assert.equal(
+            remainingReview.some(
+              (item) =>
+                item.id === "job-stale-owner-pr" || item.refNumber === 205
+            ),
+            false
           );
           assert.equal(
             remainingReview.some((item) => item.id === "job-external-issue"),
