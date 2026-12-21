@@ -1,10 +1,13 @@
 export {
+  NESTOR_BRANCH_PREFIX,
+  NESTOR_PR_LABEL,
   evaluatePullRequestPolicy,
   isChangesetsReleasePr,
   isExternalContributorPr,
   isHebReleaseAuthor,
   isKazixReleaseAuthor,
   isKazixReleasePr,
+  isNestorOwnedBranchOrLabel,
   isRenovateAuthor,
   isRenovateMajorPr,
   isRenovateSecurityPr,

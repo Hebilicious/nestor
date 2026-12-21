@@ -863,6 +863,8 @@ const configuredRepo = {
     nodes: [
       {
         number: 9,
+        headRefName: "nestor/old-maintenance",
+        labels: { nodes: [] },
         author: { login: "owner", __typename: "User" },
         viewerDidAuthor: false,
         authorAssociation: "OWNER",
@@ -913,6 +915,24 @@ function setupRunner(repository: Schema.Json) {
           args.includes("graphql") ? { data: { repository } } : [[]]
         ),
       }),
+  });
+}
+
+function makePullsRunner(repository: Schema.Json, pullsPayload: Schema.Json) {
+  return CommandRunner.of({
+    run: ({ args }) => {
+      let payload: Schema.Json = [[]];
+      if (args.includes("graphql")) {
+        payload = { data: { repository } };
+      } else if (args.some((arg) => arg.includes("/pulls"))) {
+        payload = pullsPayload;
+      }
+      return Effect.succeed({
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify(payload),
+      });
+    },
   });
 }
 
@@ -1038,6 +1058,149 @@ testEffect(
       );
       assert.match(report, /docs — needs review/u);
       assert.doesNotMatch(report, /#135/u);
+    })
+);
+
+testEffect(
+  "Briefing ignores non-Nestor owner feature PRs and drafts in decisions, contextOnly, and reports",
+  () =>
+    Effect.gen(function* () {
+      const repo = "owner/example";
+      const ownerDraftSha = "c".repeat(40);
+      const renovateSha = "d".repeat(40);
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("Unexpected claim"),
+        digest: {
+          projects: [
+            {
+              blocked: [],
+              pending: [],
+              repo,
+              shipped: [],
+              worthReview: [
+                {
+                  headSha: ownerDraftSha,
+                  id: "job-stale-owner-draft",
+                  implModel: null,
+                  kind: "pr",
+                  orchestratorRef: null,
+                  refNumber: 65,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary: "PR #65 (agent): Pull request is still a draft.",
+                  updatedAt: "2026-12-21T10:00:00Z",
+                },
+              ],
+            },
+          ],
+          totalItems: 1,
+        },
+      });
+      const ownerOnlyRepo = {
+        ...configuredRepo,
+        pullRequests: {
+          nodes: [
+            {
+              number: 65,
+              headRefName: "feat/scope-diagnostics",
+              labels: { nodes: [] },
+              author: { login: "owner", __typename: "User" },
+              viewerDidAuthor: true,
+              authorAssociation: "OWNER",
+              createdAt: "2026-12-01T00:00:00Z",
+              updatedAt: "2026-12-20T00:00:00Z",
+              isCrossRepository: false,
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: ownerDraftSha,
+                      statusCheckRollup: { state: "SUCCESS" },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
+      const ownerOnlyRunner = makePullsRunner(ownerOnlyRepo, [
+        [
+          {
+            node_id: "node-65",
+            number: 65,
+            title: "feat: scope diagnostics",
+            head: { sha: ownerDraftSha },
+          },
+        ],
+      ]);
+      const quietDecisions = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, ownerOnlyRunner),
+        Effect.provide(layer)
+      );
+      assert.deepEqual(quietDecisions, []);
+      const quietReport = yield* readBriefing(repo).pipe(
+        Effect.provideService(CommandRunner, ownerOnlyRunner),
+        Effect.provide(layer)
+      );
+      assert.doesNotMatch(quietReport, /#65|Awaiting classification/u);
+
+      const mixedRepo = {
+        ...configuredRepo,
+        agents: null,
+        pullRequests: {
+          nodes: [
+            ...ownerOnlyRepo.pullRequests.nodes,
+            {
+              number: 1,
+              headRefName: "renovate/configure",
+              labels: { nodes: [] },
+              author: { login: "renovate", __typename: "Bot" },
+              viewerDidAuthor: false,
+              authorAssociation: "NONE",
+              createdAt: "2026-12-01T00:00:00Z",
+              updatedAt: "2026-12-20T00:00:00Z",
+              isCrossRepository: false,
+              commits: {
+                nodes: [
+                  {
+                    commit: {
+                      oid: renovateSha,
+                      statusCheckRollup: { state: "FAILURE" },
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        },
+      };
+      const mixedRunner = makePullsRunner(mixedRepo, [
+        [
+          {
+            node_id: "node-65",
+            number: 65,
+            title: "feat: scope diagnostics",
+            head: { sha: ownerDraftSha },
+          },
+          {
+            node_id: "node-1",
+            number: 1,
+            title: "Configure Renovate",
+            head: { sha: renovateSha },
+          },
+        ],
+      ]);
+      const mixedDecisions = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, mixedRunner),
+        Effect.provide(layer)
+      );
+      const mixedLines = mixedDecisions.map((d) => d.line).join("\n");
+      assert.match(mixedLines, /"openPrs":1/u);
+      assert.match(mixedLines, /Configure Renovate/u);
+      assert.doesNotMatch(mixedLines, /scope diagnostics|"number":65/u);
     })
 );
 

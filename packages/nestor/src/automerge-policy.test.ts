@@ -3,7 +3,10 @@ import assert from "node:assert/strict";
 import { Effect } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
-import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
+import {
+  evaluatePullRequestPolicy,
+  shouldFetchPrDiff,
+} from "./automerge-policy.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 import { completeDiff } from "./pr-diff.ts";
 
@@ -143,6 +146,113 @@ testEffect(
           { ...ready, isCrossRepository: true },
           options
         ).outcome,
+        "external_needs_review"
+      );
+    })
+);
+
+testEffect(
+  "automerge-policy ignores owner feature PRs and drafts unless Nestor-owned via branch, label, or ledger",
+  () =>
+    Effect.sync(() => {
+      const ownerFeaturePr = makeKazixPullRequest({
+        authorAssociation: "OWNER",
+        authorLogin: "Hebilicious",
+        changedFiles: 1,
+        files: ["src/feature.ts"],
+        headRefName: "feat/new-install-ux",
+        headRefOid: "ownerhead123",
+        isDraft: false,
+        labels: [],
+        number: 64,
+        title: "feat: new install ux",
+      });
+      const ownerDraftPr = {
+        ...ownerFeaturePr,
+        headRefName: "wip/scope-diagnostics",
+        isDraft: true,
+        number: 65,
+      };
+      const readyDiff = {
+        additions: 18,
+        deletions: 4,
+        files: ["src/feature.ts"],
+        head: "ownerhead123",
+        patch: "+export const ok = true;",
+      };
+
+      assert.equal(
+        evaluatePullRequestPolicy(ownerFeaturePr, {
+          crossModelReviewApproved: true,
+        }).outcome,
+        "owner_ignored"
+      );
+      assert.equal(
+        evaluatePullRequestPolicy(ownerFeaturePr, {
+          crossModelReviewApproved: true,
+        }).prClass,
+        "owner"
+      );
+      assert.equal(
+        evaluatePullRequestPolicy(ownerDraftPr, {
+          crossModelReviewApproved: false,
+        }).outcome,
+        "owner_ignored"
+      );
+      assert.equal(shouldFetchPrDiff(ownerFeaturePr), false);
+      assert.equal(shouldFetchPrDiff(ownerDraftPr), false);
+
+      const nestorBranchPr = {
+        ...ownerFeaturePr,
+        diff: readyDiff,
+        headRefName: "nestor/skills-sync",
+      };
+      assert.equal(shouldFetchPrDiff(nestorBranchPr), true);
+      assert.equal(
+        evaluatePullRequestPolicy(nestorBranchPr, {
+          crossModelReviewApproved: true,
+        }).outcome,
+        "classify"
+      );
+
+      const nestorLabelPr = {
+        ...ownerFeaturePr,
+        diff: readyDiff,
+        labels: ["nestor"],
+      };
+      assert.equal(shouldFetchPrDiff(nestorLabelPr), true);
+      assert.equal(
+        evaluatePullRequestPolicy(nestorLabelPr, {
+          crossModelReviewApproved: true,
+        }).outcome,
+        "classify"
+      );
+
+      const ledgerTrackedPr = {
+        ...ownerFeaturePr,
+        diff: readyDiff,
+      };
+      assert.equal(
+        evaluatePullRequestPolicy(ledgerTrackedPr, {
+          crossModelReviewApproved: true,
+          trackedByNestorLedger: true,
+        }).outcome,
+        "classify"
+      );
+
+      const spoofedFork = {
+        ...nestorBranchPr,
+        authorAssociation: "NONE",
+        authorLogin: "external-user",
+        isCrossRepository: true,
+        labels: ["nestor"],
+      };
+      assert.equal(shouldFetchPrDiff(spoofedFork), false);
+      assert.equal(
+        evaluatePullRequestPolicy(spoofedFork, {
+          crossModelReviewApproved: true,
+          trackedByNestorLedger: true,
+        }).outcome,
         "external_needs_review"
       );
     })

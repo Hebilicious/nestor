@@ -8,11 +8,15 @@ import type { GitHubPullRequestSummary } from "./github.ts";
 
 export type PullRequestClass =
   | "external"
+  | "owner"
   | "renovate_security"
   | "renovate_major"
   | "renovate_routine"
   | "release"
   | "agent";
+
+export const NESTOR_BRANCH_PREFIX = "nestor/";
+export const NESTOR_PR_LABEL = "nestor";
 
 export type DeterministicPrPolicyOutcome =
   | {
@@ -21,6 +25,14 @@ export type DeterministicPrPolicyOutcome =
       readonly kind: JobKind;
       readonly outcome: "external_needs_review";
       readonly prClass: "external";
+      readonly reason: string;
+    }
+  | {
+      readonly enqueueClassifier: false;
+      readonly enqueueLocalJob: false;
+      readonly kind: "pr";
+      readonly outcome: "owner_ignored";
+      readonly prClass: "owner";
       readonly reason: string;
     }
   | {
@@ -60,6 +72,7 @@ export type DeterministicPrPolicyOutcome =
 export interface PolicyEvaluationOptions {
   readonly crossModelReviewApproved: boolean;
   readonly requiresVaporPressBuildCheck?: boolean;
+  readonly trackedByNestorLedger?: boolean;
 }
 
 const KNOWN_INTERNAL_ACCOUNTS = new Set([
@@ -257,6 +270,16 @@ export function checkReadyPreconditions(
   return null;
 }
 
+export function isNestorOwnedBranchOrLabel(pr: {
+  readonly headRefName: string;
+  readonly labels: readonly string[];
+}): boolean {
+  if (pr.headRefName.toLowerCase().startsWith(NESTOR_BRANCH_PREFIX)) {
+    return true;
+  }
+  return pr.labels.some((label) => label.toLowerCase() === NESTOR_PR_LABEL);
+}
+
 export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
   return (
     checkReadyPreconditions(pr) === null &&
@@ -264,7 +287,8 @@ export function shouldFetchPrDiff(pr: GitHubPullRequestSummary): boolean {
     !isExternalContributorPr(pr) &&
     !isRenovateSecurityPr(pr) &&
     !isKazixReleasePr(pr) &&
-    !isChangesetsReleasePr(pr)
+    !isChangesetsReleasePr(pr) &&
+    (isRenovateAuthor(pr.authorLogin) || isNestorOwnedBranchOrLabel(pr))
   );
 }
 
@@ -395,6 +419,20 @@ export function evaluatePullRequestPolicy(
 
   if (isRenovateAuthor(pr.authorLogin)) {
     return evaluateRenovatePrPolicy(pr);
+  }
+
+  if (
+    !isNestorOwnedBranchOrLabel(pr) &&
+    options.trackedByNestorLedger !== true
+  ) {
+    return {
+      enqueueClassifier: false,
+      enqueueLocalJob: false,
+      kind: "pr",
+      outcome: "owner_ignored",
+      prClass: "owner",
+      reason: "Owner-authored PR outside Nestor maintenance scope (ignored).",
+    };
   }
 
   const preconditionFailure = checkReadyPreconditions(pr);

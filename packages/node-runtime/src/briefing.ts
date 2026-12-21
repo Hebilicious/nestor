@@ -1,5 +1,6 @@
 import { NestorControlPlane } from "@nestor/acidcat/nestor";
 import type { DigestItem, ProjectDigestGroup } from "@nestor/acidcat/nestor";
+import { isNestorOwnedBranchOrLabel } from "@nestor/acidcat/nestor-control-plane";
 import { DateTime, Effect, Option, Predicate, Schema } from "effect";
 
 import { authorship, readBriefingEvidence } from "./briefing-evidence.ts";
@@ -85,7 +86,8 @@ const expandBatch = (item: DigestItem): readonly DigestItem[] =>
 function currentItems(
   repo: string,
   project: ProjectDigestGroup | undefined,
-  refs: readonly OpenRef[]
+  refs: readonly OpenRef[],
+  pulls?: ReadonlyMap<number, RepoSetupPull>
 ) {
   const open = new Map(refs.map((ref) => [ref.number, ref]));
   const current = (item: DigestItem) => {
@@ -98,6 +100,13 @@ function currentItems(
       isDocsSyncItem(item)
     ) {
       return true;
+    }
+    if (
+      item.kind === "pr" &&
+      item.orchestratorRef === null &&
+      isIgnoredOwnerPr(pulls?.get(item.refNumber))
+    ) {
+      return false;
     }
     const ref = open.get(item.refNumber);
     return (
@@ -112,19 +121,57 @@ function currentItems(
   return { blocked, review, pending };
 }
 
+interface RepoSetupPull {
+  readonly author: {
+    readonly login: string;
+    readonly __typename: string;
+  } | null;
+  readonly authorAssociation: string;
+  readonly headRefName: string;
+  readonly isCrossRepository: boolean;
+  readonly labels: {
+    readonly nodes: readonly { readonly name: string }[];
+  };
+  readonly viewerDidAuthor: boolean;
+}
+
+function isIgnoredOwnerPr(pr: RepoSetupPull | undefined): boolean {
+  if (pr === undefined) {
+    return false;
+  }
+  const { bot, ownPR } = authorship(pr);
+  if (!ownPR || bot || pr.isCrossRepository) {
+    return false;
+  }
+  if (
+    pr.headRefName.startsWith("kazix-release/") ||
+    pr.headRefName.startsWith("changeset-release/")
+  ) {
+    return false;
+  }
+  return !isNestorOwnedBranchOrLabel({
+    headRefName: pr.headRefName,
+    labels: pr.labels.nodes.map((node) => node.name),
+  });
+}
+
 function formatBriefing(
   repo: string,
   project: ProjectDigestGroup | undefined,
-  refs: readonly OpenRef[]
+  refs: readonly OpenRef[],
+  pulls?: ReadonlyMap<number, RepoSetupPull>
 ) {
-  const { blocked, review, pending } = currentItems(repo, project, refs);
+  const { blocked, review, pending } = currentItems(repo, project, refs, pulls);
   const classified = new Set(
     [...blocked, ...review, ...pending]
       .filter((item) => !isDocsSyncItem(item))
       .map((item) => item.refNumber)
   );
   const outstanding = refs.filter(
-    (ref) => !ref.dashboard && !classified.has(ref.number)
+    (ref) =>
+      !ref.dashboard &&
+      !classified.has(ref.number) &&
+      !(ref.head !== null && isIgnoredOwnerPr(pulls?.get(ref.number)))
   );
   const lines = [`# Nestor · ${repo}`];
   const actions = [...blocked, ...review].map(describeJob).toSorted();
@@ -267,8 +314,8 @@ export const readBriefing = Effect.fn("Nestor.readBriefing")(function* (
   repo: string
 ) {
   const { project, refs } = yield* readSnapshot(repo, true);
-  const { gaps } = yield* readRepositorySetup(repo);
-  const report = formatBriefing(repo, project, refs);
+  const { gaps, pulls } = yield* readRepositorySetup(repo);
+  const report = formatBriefing(repo, project, refs, pulls);
   if (gaps.length === 0) {
     return report;
   }
@@ -358,7 +405,8 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   repo: string
 ) {
   const { project, refs } = yield* readSnapshot(repo, false);
-  const { blocked, review } = currentItems(repo, project, refs);
+  const { gaps, overview, pulls } = yield* readRepositorySetup(repo);
+  const { blocked, review } = currentItems(repo, project, refs, pulls);
   const items = [
     ...blocked,
     ...review.filter((item) => {
@@ -373,7 +421,6 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
       );
     }),
   ];
-  const { gaps, overview, pulls } = yield* readRepositorySetup(repo);
   const setup = gaps.map(({ key, title }) => ({
     key,
     line: JSON.stringify({ kind: "setup", title }),
@@ -442,7 +489,15 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
   const latest = Option.getOrUndefined(metrics)
     ?.repos.find((row) => row.repo === repo)
     ?.series?.at(-1);
-  const open = refs.filter((ref) => !ref.dashboard);
+  const open = refs.filter(
+    (ref) =>
+      !ref.dashboard &&
+      !(
+        ref.head !== null &&
+        !numbers.has(ref.number) &&
+        isIgnoredOwnerPr(pulls.get(ref.number))
+      )
+  );
   const openPrs = open.filter((ref) => ref.head !== null).length;
   const profile = JSON.stringify({
     ...overview,
