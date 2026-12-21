@@ -1,10 +1,15 @@
 import { Option, Schema } from "effect";
 
-import { BlueprintCheckIdSchema, BlueprintKindSchema } from "./contracts.ts";
+import {
+  BlueprintCheckIdSchema,
+  BlueprintKindSchema,
+  UpstreamSourceSchema,
+} from "./contracts.ts";
 import type {
   BlueprintCheckId,
   BlueprintKind,
   ComplianceFlags,
+  UpstreamSource,
 } from "./contracts.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
@@ -39,6 +44,20 @@ const PolicyComplianceOverridesSchema = Schema.Struct({
 const decodeComplianceOverrides = Schema.decodeUnknownOption(
   PolicyComplianceOverridesSchema
 );
+
+// BOUNDARY: Decode repo_policies.overrides_json.upstreamSource independently so invalid compliance fields cannot disarm Copybara mirror protection.
+const decodeUpstreamSource = Schema.decodeUnknownOption(UpstreamSourceSchema);
+
+/** Decode optional Copybara mirror metadata (`overrides.upstreamSource`). */
+export function parseUpstreamSourceOverride(
+  overrides: Schema.JsonObject | null | undefined
+): UpstreamSource | null {
+  if (overrides === null || overrides === undefined) {
+    return null;
+  }
+  const parsed = decodeUpstreamSource(overrides.upstreamSource);
+  return Option.isSome(parsed) ? parsed.value : null;
+}
 
 const RENOVATE_PRESET_MARKER = "Hebilicious/renovate-config";
 const USES_LINE_PATTERN = /^\s*(?:-\s*)?uses:\s*['"]?(?<target>[^\s'"#]+)/gmu;
@@ -116,12 +135,19 @@ export function parsePolicyComplianceOverrides(
     return { skipChecks: [], skipCompliance: false };
   }
   const parsed = decodeComplianceOverrides(overrides);
-  if (Option.isNone(parsed)) {
-    return { skipChecks: [], skipCompliance: false };
+  const skipChecks = Option.isSome(parsed)
+    ? [...(parsed.value.skipChecks ?? [])]
+    : [];
+  if (
+    parseUpstreamSourceOverride(overrides) !== null &&
+    !skipChecks.includes("renovate_preset")
+  ) {
+    skipChecks.push("renovate_preset");
   }
   return {
-    skipChecks: parsed.value.skipChecks ?? [],
-    skipCompliance: parsed.value.skipCompliance === true,
+    skipChecks,
+    skipCompliance:
+      Option.isSome(parsed) && parsed.value.skipCompliance === true,
   };
 }
 

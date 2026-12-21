@@ -1433,6 +1433,43 @@
                     "unmaintained"
                   ],
                   "type": "string"
+                },
+                "upstreamSource": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "properties": {
+                        "kind": {
+                          "anyOf": [
+                            {
+                              "enum": [
+                                "copybara"
+                              ],
+                              "type": "string"
+                            }
+                          ]
+                        },
+                        "path": {
+                          "type": "string"
+                        },
+                        "publishSkill": {
+                          "type": "string"
+                        },
+                        "repo": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "kind",
+                        "path",
+                        "repo"
+                      ],
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [

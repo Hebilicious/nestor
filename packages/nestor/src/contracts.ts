@@ -189,6 +189,14 @@ export const RepoSnapshotRecordSchema = Schema.Struct({
 });
 export type RepoSnapshotRecord = typeof RepoSnapshotRecordSchema.Type;
 
+export const UpstreamSourceSchema = Schema.Struct({
+  kind: Schema.Literals(["copybara"]),
+  path: Schema.String,
+  publishSkill: Schema.optionalKey(Schema.String),
+  repo: Schema.String,
+});
+export type UpstreamSource = typeof UpstreamSourceSchema.Type;
+
 export const RepoInventoryEntrySchema = Schema.Struct({
   blueprint: Schema.NullOr(BlueprintKindSchema),
   docsRepo: Schema.NullOr(Schema.String),
@@ -198,6 +206,7 @@ export const RepoInventoryEntrySchema = Schema.Struct({
   repo: Schema.String,
   snapshot: Schema.NullOr(RepoSnapshotRecordSchema),
   tier: MaintenanceTierSchema,
+  upstreamSource: Schema.optionalKey(Schema.NullOr(UpstreamSourceSchema)),
 });
 export type RepoInventoryEntry = typeof RepoInventoryEntrySchema.Type;
 
