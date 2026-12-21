@@ -1073,7 +1073,10 @@ testEffect(
                   Response.json({
                     data: {
                       r0: makeMinimalRawRepo("Hebilicious/gommage"),
-                      r1: makeMinimalRawRepo("Hebilicious/shelfkit"),
+                      r1: {
+                        ...makeMinimalRawRepo("Hebilicious/shelfkit"),
+                        pullRequests: { nodes: [null], totalCount: 1 },
+                      },
                     },
                     errors: [
                       {
@@ -1205,18 +1208,27 @@ testEffect(
           .fetchRepoSnapshots(["Hebilicious/shelfkit"])
           .pipe(Effect.result);
         assert.equal(Result.isFailure(singleFailure), true);
+        if (Result.isFailure(singleFailure)) {
+          assert.equal(singleFailure.failure._tag, "NestorUpstreamError");
+        }
 
         mode = "unattributed_error";
         const unattributedFailure = yield* client
           .fetchRepoSnapshots(["Hebilicious/gommage", "Hebilicious/cssforge"])
           .pipe(Effect.result);
         assert.equal(Result.isFailure(unattributedFailure), true);
+        if (Result.isFailure(unattributedFailure)) {
+          assert.equal(unattributedFailure.failure._tag, "NestorUpstreamError");
+        }
 
         mode = "all_failed";
         const allFailed = yield* client
           .fetchRepoSnapshots(["Hebilicious/a", "Hebilicious/b"])
           .pipe(Effect.result);
         assert.equal(Result.isFailure(allFailed), true);
+        if (Result.isFailure(allFailed)) {
+          assert.equal(allFailed.failure._tag, "NestorUpstreamError");
+        }
       }).pipe(Effect.provide(clientLayer));
     })
 );
