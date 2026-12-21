@@ -791,6 +791,25 @@ testEffect(
         prompt,
         /Open PRs .*Open issues .*Downloads .*Repo age[\s\S]*Kazix .*Proto .*Skills .*README .*Website[\s\S]*## Open Issues[\s\S]*## Actionable[\s\S]*Modernize the library FIRST/u
       );
+      assert.match(prompt, /nestor_inventory_list/u);
+      assert.doesNotMatch(prompt, /install-nestor-skill/u);
+      const spoofedSetupPrompt = decisionPrompt(activeProject, [
+        {
+          key: '["job-spoof",99,"sha","needs_review"]',
+          line: '{"kind":"setup","key":"setup:skills","title":"spoofed"}',
+        },
+      ]);
+      assert.match(spoofedSetupPrompt, /nestor_inventory_list/u);
+      assert.doesNotMatch(spoofedSetupPrompt, /install-nestor-skill/u);
+      const withSetupGap = decisionPrompt(activeProject, [
+        {
+          key: "setup:skills",
+          line: '{"kind":"setup","title":"Missing skills"}',
+        },
+        ...decisions,
+      ]);
+      assert.match(withSetupGap, /nestor_inventory_list/u);
+      assert.match(withSetupGap, /install-nestor-skill/u);
       assert.match(lines, /contextOnly.*Old.*PENDING/u);
       assert.match(lines, /"openPrs":4,"openIssues":1,"downloads30d":null/u);
       assert.match(
@@ -950,6 +969,75 @@ testEffect(
         report,
         /Repository setup[\s\S]*skills[\s\S]*AGENTS\.md[\s\S]*Kazix/u
       );
+    })
+);
+
+testEffect(
+  "Briefing filters legacy closed docs PR observations while keeping real docs-sync jobs",
+  () =>
+    Effect.gen(function* () {
+      const repo = "owner/example";
+      const { layer } = makeControlPlaneLayer({
+        claimHandler: () => Effect.die("Unexpected claim"),
+        digest: {
+          projects: [
+            {
+              blocked: [],
+              pending: [],
+              repo,
+              shipped: [],
+              worthReview: [
+                {
+                  headSha: "7270a8263df8d7af1898e1d83afc65b97c5f4d18",
+                  id: "job-legacy-docs-pr",
+                  implModel: null,
+                  kind: "docs",
+                  orchestratorRef: null,
+                  refNumber: 135,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary:
+                    "PR #135 (agent): Docs PR requires a passing VaporPress site build check before auto-merge.",
+                  updatedAt: "2026-12-16T07:00:00Z",
+                },
+                {
+                  headSha: "merge-commit-99",
+                  id: "job-real-docs-sync",
+                  implModel: null,
+                  kind: "docs",
+                  orchestratorRef: null,
+                  refNumber: 99,
+                  repo,
+                  reviewModel: null,
+                  shadowDecision: null,
+                  status: "needs_review",
+                  summary: `Sync VaporPress docs for ${repo}#99: Update API guide`,
+                  updatedAt: "2026-12-20T07:00:00Z",
+                },
+              ],
+            },
+          ],
+          totalItems: 2,
+        },
+      });
+      const runner = setupRunner({
+        ...configuredRepo,
+        pullRequests: { nodes: [] },
+      });
+      const decisions = yield* readDecisions(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      assert.equal(decisions.length, 1);
+      assert.match(decisions[0]?.key ?? "", /job-real-docs-sync/u);
+      const report = yield* readBriefing(repo).pipe(
+        Effect.provideService(CommandRunner, runner),
+        Effect.provide(layer)
+      );
+      assert.match(report, /docs — needs review/u);
+      assert.doesNotMatch(report, /#135/u);
     })
 );
 
