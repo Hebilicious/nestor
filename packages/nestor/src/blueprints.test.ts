@@ -522,5 +522,24 @@ testEffect(
       assert.equal(drift.hasDrift, false);
       assert.deepEqual(drift.missingChecks, []);
       assert.deepEqual(drift.skippedChecks, ["renovate_preset"]);
+
+      // Invalid unrelated compliance override must not disarm upstreamSource parsing or renovate_preset exemption.
+      const malformedSiblingOverrides = {
+        skipChecks: ["unknown_check"],
+        upstreamSource: overrides.upstreamSource,
+      };
+      assert.deepEqual(
+        parseUpstreamSourceOverride(malformedSiblingOverrides),
+        parsed
+      );
+      const driftWithMalformedSibling = evaluateBlueprintDrift(
+        "rust-cli",
+        mirrorFiles,
+        malformedSiblingOverrides
+      );
+      assert.equal(driftWithMalformedSibling.hasDrift, false);
+      assert.deepEqual(driftWithMalformedSibling.skippedChecks, [
+        "renovate_preset",
+      ]);
     })
 );

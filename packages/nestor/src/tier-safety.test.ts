@@ -336,66 +336,117 @@ testEffect(
       let writeCalls = 0;
 
       const mirrorRepo = "Hebilicious/xiaomi-aircon";
+      const baseMirrorSnapshot = makeBaseSnapshot({
+        issues: [
+          {
+            authorAssociation: "OWNER",
+            authorLogin: "Hebilicious",
+            body: "Owner issue that would normally dispatch on an active repo",
+            createdAt: "2026-12-21T00:00:00Z",
+            labels: ["bug"],
+            number: 10,
+            title: "Fix LAN reconnect",
+            updatedAt: "2026-12-21T00:00:00Z",
+          },
+        ],
+        pullRequests: [
+          {
+            additions: 4,
+            authorAssociation: "NONE",
+            authorLogin: "renovate[bot]",
+            autoMergeEnabled: false,
+            baseRefName: "main",
+            body: "Vulnerability alert update",
+            changedFiles: 1,
+            checkContexts: [],
+            checksState: "SUCCESS",
+            createdAt: "2026-12-21T00:00:00Z",
+            deletions: 4,
+            files: ["Cargo.lock"],
+            hasUnresolvedReviewThreads: false,
+            headRefName: "renovate/crate-tokio-vulnerability",
+            headRefOid: "sec-sha-1",
+            id: "PR_mirror_sec",
+            isCrossRepository: false,
+            isDraft: false,
+            labels: ["security"],
+            mergeStateStatus: "CLEAN",
+            mergeable: "MERGEABLE",
+            number: 4,
+            title: "chore(deps): update rust crate tokio [security]",
+            updatedAt: "2026-12-21T00:00:00Z",
+          },
+          {
+            additions: 10,
+            authorAssociation: "NONE",
+            authorLogin: "renovate[bot]",
+            autoMergeEnabled: false,
+            baseRefName: "main",
+            body: "Major crate update",
+            changedFiles: 2,
+            checkContexts: [],
+            checksState: "FAILURE",
+            createdAt: "2026-12-21T00:00:00Z",
+            deletions: 5,
+            files: ["Cargo.toml", "Cargo.lock"],
+            hasUnresolvedReviewThreads: false,
+            headRefName: "renovate/rmcp-3.x",
+            headRefOid: "ren-fail-3",
+            id: "PR_mirror_ren_fail",
+            isCrossRepository: false,
+            isDraft: false,
+            labels: [],
+            mergeStateStatus: "DIRTY",
+            mergeable: "CONFLICTING",
+            number: 5,
+            title: "chore(deps): update rust crate rmcp to v3",
+            updatedAt: "2026-12-21T00:00:00Z",
+          },
+          {
+            additions: 12,
+            authorAssociation: "NONE",
+            authorLogin: "app/kazix-app",
+            autoMergeEnabled: false,
+            baseRefName: "main",
+            body: "Release 0.1.2",
+            changedFiles: 2,
+            checkContexts: [],
+            checksState: "SUCCESS",
+            createdAt: "2026-12-21T00:00:00Z",
+            deletions: 2,
+            files: ["crates/aircon/Cargo.toml", "Cargo.lock"],
+            hasUnresolvedReviewThreads: false,
+            headRefName: "kazix-release/main",
+            headRefOid: "rel-sha-2",
+            id: "PR_mirror_rel",
+            isCrossRepository: false,
+            isDraft: false,
+            labels: [],
+            mergeStateStatus: "CLEAN",
+            mergeable: "MERGEABLE",
+            number: 6,
+            title: "Release aircon 0.1.2",
+            updatedAt: "2026-12-21T00:00:00Z",
+          },
+        ],
+        repo: mirrorRepo,
+      });
       const snapshots = new Map<string, GitHubRepoSnapshot>([
         [
           mirrorRepo,
-          makeBaseSnapshot({
-            pullRequests: [
+          {
+            ...baseMirrorSnapshot,
+            mergedPullRequests: [
               {
-                additions: 4,
-                authorAssociation: "NONE",
-                authorLogin: "renovate[bot]",
-                autoMergeEnabled: false,
-                baseRefName: "main",
-                body: "Vulnerability alert update",
-                changedFiles: 1,
-                checkContexts: [],
-                checksState: "SUCCESS",
-                createdAt: "2026-12-21T00:00:00Z",
-                deletions: 4,
-                files: ["Cargo.lock"],
-                hasUnresolvedReviewThreads: false,
-                headRefName: "renovate/crate-tokio-vulnerability",
-                headRefOid: "sec-sha-1",
-                id: "PR_mirror_sec",
-                isCrossRepository: false,
-                isDraft: false,
-                labels: ["security"],
-                mergeStateStatus: "CLEAN",
-                mergeable: "MERGEABLE",
-                number: 4,
-                title: "chore(deps): update rust crate tokio [security]",
-                updatedAt: "2026-12-21T00:00:00Z",
-              },
-              {
-                additions: 12,
-                authorAssociation: "NONE",
-                authorLogin: "app/kazix-app",
-                autoMergeEnabled: false,
-                baseRefName: "main",
-                body: "Release 0.1.2",
-                changedFiles: 2,
-                checkContexts: [],
-                checksState: "SUCCESS",
-                createdAt: "2026-12-21T00:00:00Z",
-                deletions: 2,
-                files: ["crates/aircon/Cargo.toml", "Cargo.lock"],
-                hasUnresolvedReviewThreads: false,
-                headRefName: "kazix-release/main",
-                headRefOid: "rel-sha-2",
-                id: "PR_mirror_rel",
-                isCrossRepository: false,
-                isDraft: false,
-                labels: [],
-                mergeStateStatus: "CLEAN",
-                mergeable: "MERGEABLE",
-                number: 6,
-                title: "Release aircon 0.1.2",
-                updatedAt: "2026-12-21T00:00:00Z",
+                body: "Adds CLI flag",
+                files: ["crates/aircon/src/main.rs"],
+                mergeCommitOid: "merged-sha-99",
+                mergedAt: "2026-12-21T00:00:00Z",
+                number: 9,
+                title: "feat: add new CLI flag",
               },
             ],
-            repo: mirrorRepo,
-          }),
+          },
         ],
       ]);
 
@@ -462,7 +513,7 @@ testEffect(
             });
             tx.upsertRepoPolicy({
               blueprint: "rust-cli",
-              docsRepo: null,
+              docsRepo: "Hebilicious/xiaomi-aircon-docs",
               enabled: true,
               overrides: {
                 upstreamSource: {
@@ -474,7 +525,7 @@ testEffect(
               },
               readmeTemplate: null,
               repo: mirrorRepo,
-              tier: "maintenance",
+              tier: "active",
               updatedAt: "2026-12-21T00:00:00Z",
             });
           });
@@ -491,7 +542,7 @@ testEffect(
           assert.equal(sweep.sweptRepos, 1);
           assert.equal(sweep.automerged, 0);
           assert.equal(sweep.jobsEnqueued, 0);
-          assert.equal(sweep.needsReview, 2);
+          assert.equal(sweep.needsReview, 3);
           assert.equal(writeCalls, 0);
 
           const ledger = yield* store.withSyncTx((tx) => tx.listLedgerJobs());
