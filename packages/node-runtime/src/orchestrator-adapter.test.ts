@@ -16,7 +16,7 @@ import type {
 } from "@nestor/acidcat/nestor";
 import { edgeMcpResponse, workerAuthConfigFromEnv } from "@nestor/edge-runtime";
 import { authorizeWorkerRequest } from "@nestor/edge-runtime/auth";
-import { Effect, Layer, Predicate, Result } from "effect";
+import { Effect, Layer, Predicate, Result, Schema } from "effect";
 
 import { activeProject } from "../../../features/support/project-inventory.ts";
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
@@ -274,6 +274,103 @@ testEffect(
 
       assert.equal(mock.reports.length, 1);
       assert.equal(mock.reports[0]?.refNumber, 19);
+
+      const listResponse = yield* Effect.promise(
+        async () =>
+          await edgeMcpResponse(
+            new Request("https://nestor.example.com/mcp", {
+              body: JSON.stringify({
+                id: "list-tools",
+                jsonrpc: "2.0",
+                method: "tools/list",
+                params: {
+                  _meta: {
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  },
+                },
+              }),
+              headers: {
+                Accept: "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "tools/list",
+              },
+              method: "POST",
+            }),
+            {
+              identity: { name: "nestor", version: "0.1.0" },
+              origin: "https://nestor.example.com",
+              services: mock.layer,
+            }
+          )
+      );
+      assert.equal(listResponse.status, 200);
+      // BOUNDARY: Decode MCP tools/list response before asserting provider-safe tool names.
+      const listed = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            result: Schema.Struct({
+              tools: Schema.Array(Schema.Struct({ name: Schema.String })),
+            }),
+          })
+        )
+      )(yield* Effect.promise(async () => await listResponse.text()));
+      const toolNames = listed.result.tools.map((entry) => entry.name);
+      assert.equal(toolNames.length, 14);
+      for (const name of toolNames) {
+        assert.match(name, /^[a-zA-Z0-9_-]{1,64}$/u);
+      }
+      assert.ok(toolNames.includes("nestor_inventory_list"));
+      assert.ok(toolNames.includes("nestor_jobs_claim"));
+      assert.equal(toolNames.includes("nestor.inventory.list"), false);
+
+      const dottedCallResponse = yield* Effect.promise(
+        async () =>
+          await edgeMcpResponse(
+            new Request("https://nestor.example.com/mcp", {
+              body: JSON.stringify({
+                id: "dotted-call",
+                jsonrpc: "2.0",
+                method: "tools/call",
+                params: {
+                  _meta: {
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                  },
+                  arguments: { orchestrator: "t3" },
+                  name: "nestor.jobs.claim",
+                },
+              }),
+              headers: {
+                Accept: "application/json, text/event-stream",
+                "Content-Type": "application/json",
+                "MCP-Protocol-Version": "2026-07-28",
+                "Mcp-Method": "tools/call",
+                "Mcp-Name": "nestor.jobs.claim",
+              },
+              method: "POST",
+            }),
+            {
+              identity: { name: "nestor", version: "0.1.0" },
+              origin: "https://nestor.example.com",
+              services: mock.layer,
+            }
+          )
+      );
+      assert.equal(dottedCallResponse.status, 200);
+      // BOUNDARY: Decode MCP error envelope for rejected dotted tool name.
+      const dottedCallEnvelope = yield* Schema.decodeUnknownEffect(
+        Schema.fromJsonString(
+          Schema.Struct({
+            error: Schema.Struct({
+              code: Schema.Int,
+              message: Schema.String,
+            }),
+          })
+        )
+      )(yield* Effect.promise(async () => await dottedCallResponse.text()));
+      assert.equal(dottedCallEnvelope.error.code, -32_602);
     })
 );
 

@@ -20,22 +20,24 @@ import type { NestorApi } from "@nestor/rpc";
 import { newHttpBatchRpcSession } from "capnweb";
 import { Data, Effect, Predicate, Schema } from "effect";
 
-const EXPECTED_CAPABILITY_IDS = [
-  "nestor.inventory.list",
-  "nestor.inventory.sync",
-  "nestor.policy.set",
-  "nestor.metrics.overview",
-  "nestor.metrics.collect",
-  "nestor.compliance.audit",
-  "nestor.sweep.run",
-  "nestor.jobs.approve",
-  "nestor.jobs.claim",
-  "nestor.jobs.report",
-  "nestor.digest.get",
-  "nestor.digest.ack",
-  "nestor.config.get",
-  "nestor.config.set",
+const EXPECTED_MCP_TOOL_NAMES = [
+  "nestor_inventory_list",
+  "nestor_inventory_sync",
+  "nestor_policy_set",
+  "nestor_metrics_overview",
+  "nestor_metrics_collect",
+  "nestor_compliance_audit",
+  "nestor_sweep_run",
+  "nestor_jobs_approve",
+  "nestor_jobs_claim",
+  "nestor_jobs_report",
+  "nestor_digest_get",
+  "nestor_digest_ack",
+  "nestor_config_get",
+  "nestor_config_set",
 ] as const;
+
+const PROVIDER_SAFE_MCP_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/u;
 
 const MCP_PROTOCOL_VERSION = "2026-07-28";
 
@@ -216,11 +218,18 @@ async function verifyHttpAndRpcSurface(
   const advertisedNames = new Set(
     decodedTools.result.tools.map((entry) => entry.name)
   );
-  for (const expectedId of EXPECTED_CAPABILITY_IDS) {
+  for (const name of advertisedNames) {
+    assert.match(
+      name,
+      PROVIDER_SAFE_MCP_TOOL_NAME,
+      `Advertised MCP tool "${name}" violates provider-safe tool name pattern`
+    );
+  }
+  for (const expectedName of EXPECTED_MCP_TOOL_NAMES) {
     assert.equal(
-      advertisedNames.has(expectedId),
+      advertisedNames.has(expectedName),
       true,
-      `Missing expected MCP capability "${expectedId}"`
+      `Missing expected MCP tool "${expectedName}"`
     );
   }
 
