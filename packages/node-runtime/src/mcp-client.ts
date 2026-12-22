@@ -231,13 +231,13 @@ function resolveToolError(
 
 function decodeEnvelopeSuccess<Value>(
   envelope: JsonRpcEnvelope,
-  capabilityId: string,
+  toolName: string,
   outputSchema: Schema.Top & Schema.Codec<Value>
 ): Effect.Effect<Value, NestorError> {
   if (envelope.error !== undefined) {
     return Effect.fail(
       NestorStorageErrorSchema.make({
-        reason: `MCP JSON-RPC error (${capabilityId}): ${envelope.error.message}`,
+        reason: `MCP JSON-RPC error (${toolName}): ${envelope.error.message}`,
       })
     );
   }
@@ -245,7 +245,7 @@ function decodeEnvelopeSuccess<Value>(
   if (result === undefined) {
     return Effect.fail(
       NestorStorageErrorSchema.make({
-        reason: `MCP response missing result for ${capabilityId}.`,
+        reason: `MCP response missing result for ${toolName}.`,
       })
     );
   }
@@ -260,7 +260,7 @@ function decodeEnvelopeSuccess<Value>(
     ).pipe(
       Effect.mapError((cause) =>
         NestorStorageErrorSchema.make({
-          reason: `Invalid ${capabilityId} output: ${String(cause)}`,
+          reason: `Invalid ${toolName} output: ${String(cause)}`,
         })
       )
     );
@@ -272,14 +272,14 @@ function decodeEnvelopeSuccess<Value>(
     ).pipe(
       Effect.mapError((cause) =>
         NestorStorageErrorSchema.make({
-          reason: `Invalid ${capabilityId} text output: ${String(cause)}`,
+          reason: `Invalid ${toolName} text output: ${String(cause)}`,
         })
       )
     );
   }
   return Effect.fail(
     NestorStorageErrorSchema.make({
-      reason: `MCP response carried no output for ${capabilityId}.`,
+      reason: `MCP response carried no output for ${toolName}.`,
     })
   );
 }
@@ -291,7 +291,7 @@ interface McpHttpRawResponse {
 
 function invokeMcpTool<Value>(
   options: RemoteMcpClientOptions,
-  capabilityId: string,
+  toolName: string,
   input: McpToolInput,
   outputSchema: Schema.Top & Schema.Codec<Value>
 ): Effect.Effect<Value, NestorError> {
@@ -300,7 +300,7 @@ function invokeMcpTool<Value>(
   if (!isAllowedMcpEndpoint(endpoint)) {
     return Effect.fail(
       NestorStorageErrorSchema.make({
-        reason: `Refusing insecure non-HTTPS MCP endpoint for ${capabilityId}.`,
+        reason: `Refusing insecure non-HTTPS MCP endpoint for ${toolName}.`,
       })
     );
   }
@@ -308,7 +308,7 @@ function invokeMcpTool<Value>(
   return Effect.tryPromise({
     catch: (cause) =>
       NestorStorageErrorSchema.make({
-        reason: `MCP transport error (${capabilityId}): ${cause instanceof Error ? cause.message : String(cause)}`,
+        reason: `MCP transport error (${toolName}): ${cause instanceof Error ? cause.message : String(cause)}`,
       }),
     try: async (): Promise<McpHttpRawResponse> => {
       const response = await fetchFn(endpoint, {
@@ -322,7 +322,7 @@ function invokeMcpTool<Value>(
               "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
             },
             arguments: input,
-            name: capabilityId,
+            name: toolName,
           },
         }),
         headers: {
@@ -331,7 +331,7 @@ function invokeMcpTool<Value>(
           "Content-Type": "application/json",
           "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
           "Mcp-Method": "tools/call",
-          "Mcp-Name": capabilityId,
+          "Mcp-Name": toolName,
         },
         method: "POST",
       });
@@ -346,20 +346,20 @@ function invokeMcpTool<Value>(
       if (httpStatus < 200 || httpStatus >= 300) {
         return Effect.fail(
           NestorStorageErrorSchema.make({
-            reason: `MCP endpoint returned HTTP ${String(httpStatus)} for ${capabilityId}.`,
+            reason: `MCP endpoint returned HTTP ${String(httpStatus)} for ${toolName}.`,
           })
         );
       }
       return decodeJsonRpcEnvelopeText(bodyText).pipe(
         Effect.mapError((cause) =>
           NestorStorageErrorSchema.make({
-            reason: `Invalid MCP response envelope (${capabilityId}): ${String(cause)}`,
+            reason: `Invalid MCP response envelope (${toolName}): ${String(cause)}`,
           })
         )
       );
     }),
     Effect.flatMap((envelope) =>
-      decodeEnvelopeSuccess(envelope, capabilityId, outputSchema)
+      decodeEnvelopeSuccess(envelope, toolName, outputSchema)
     )
   );
 }
@@ -448,98 +448,98 @@ export function nestorControlPlaneMcpLayer(
       complianceAudit: (input) =>
         invokeMcpTool(
           options,
-          "nestor.compliance.audit",
+          "nestor_compliance_audit",
           input,
           ComplianceAuditOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       configGet: (input) =>
         invokeMcpTool(
           options,
-          "nestor.config.get",
+          "nestor_config_get",
           input,
           ConfigGetOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       configSet: (input) =>
         invokeMcpTool(
           options,
-          "nestor.config.set",
+          "nestor_config_set",
           input,
           ConfigSetOutputSchema
         ).pipe(Effect.mapError(mapPolicyOrConfigError)),
       digestAck: (input) =>
         invokeMcpTool(
           options,
-          "nestor.digest.ack",
+          "nestor_digest_ack",
           input,
           DigestAckOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       digestGet: (input) =>
         invokeMcpTool(
           options,
-          "nestor.digest.get",
+          "nestor_digest_get",
           input,
           DigestGetOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       inventoryList: (input) =>
         invokeMcpTool(
           options,
-          "nestor.inventory.list",
+          "nestor_inventory_list",
           input,
           InventoryListOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       inventorySync: (input) =>
         invokeMcpTool(
           options,
-          "nestor.inventory.sync",
+          "nestor_inventory_sync",
           input,
           InventorySyncOutputSchema
         ).pipe(Effect.mapError(mapUpstreamWriteError)),
       jobsApprove: (input) =>
         invokeMcpTool(
           options,
-          "nestor.jobs.approve",
+          "nestor_jobs_approve",
           input,
           JobsApproveOutputSchema
         ).pipe(Effect.mapError(mapJobsReportError)),
       jobsClaim: (input) =>
         invokeMcpTool(
           options,
-          "nestor.jobs.claim",
+          "nestor_jobs_claim",
           input,
           JobsClaimOutputSchema
         ).pipe(Effect.mapError(mapJobsClaimError)),
       jobsReport: (input) =>
         invokeMcpTool(
           options,
-          "nestor.jobs.report",
+          "nestor_jobs_report",
           input,
           JobsReportOutputSchema
         ).pipe(Effect.mapError(mapJobsReportError)),
       metricsCollect: (input) =>
         invokeMcpTool(
           options,
-          "nestor.metrics.collect",
+          "nestor_metrics_collect",
           input,
           MetricsCollectOutputSchema
         ).pipe(Effect.mapError(mapUpstreamWriteError)),
       metricsOverview: (input) =>
         invokeMcpTool(
           options,
-          "nestor.metrics.overview",
+          "nestor_metrics_overview",
           input,
           MetricsOverviewOutputSchema
         ).pipe(Effect.mapError(storageOnlyError)),
       policySet: (input) =>
         invokeMcpTool(
           options,
-          "nestor.policy.set",
+          "nestor_policy_set",
           input,
           PolicySetOutputSchema
         ).pipe(Effect.mapError(mapPolicyOrConfigError)),
       sweepRun: (input) =>
         invokeMcpTool(
           options,
-          "nestor.sweep.run",
+          "nestor_sweep_run",
           input,
           SweepRunOutputSchema
         ).pipe(Effect.mapError(mapSweepError)),

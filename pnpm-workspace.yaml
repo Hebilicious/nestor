@@ -8,10 +8,10 @@ packages:
 
 # Every dependency is pinned exactly, once, here. Workspace packages name `catalog:` and never a version.
 catalog:
-  "@acid-cat/catalog": 0.27.2
-  "@acid-cat/cli": 0.27.2
-  "@acid-cat/core-effect": 0.27.2
-  "@acid-cat/spec-ts": 0.27.2
+  "@acid-cat/catalog": 0.57.1
+  "@acid-cat/cli": 0.57.1
+  "@acid-cat/core-effect": 0.57.1
+  "@acid-cat/spec-ts": 0.57.1
   "@alchemy.run/cloudflare": 2.0.0-beta.88
   "@cloudflare/workers-types": 5.20261203.1
   "@cucumber/cucumber-expressions": 20.2.0
@@ -58,9 +58,10 @@ permissions:
     skills: false
 
 minimumReleaseAgeExclude:
-  - "@acid-cat/catalog@0.27.2"
-  - "@acid-cat/cli@0.27.2"
-  - "@acid-cat/spec-ts@0.27.2"
+  - "@acid-cat/catalog@0.57.1"
+  - "@acid-cat/cli@0.57.1"
+  - "@acid-cat/core-effect@0.57.1"
+  - "@acid-cat/spec-ts@0.57.1"
   - "@effect/tsgo-darwin-arm64@0.76.0"
   - "@effect/tsgo-darwin-x64@0.76.0"
   - "@effect/tsgo-linux-arm64@0.76.0"
@@ -69,3 +70,4 @@ minimumReleaseAgeExclude:
   - "@effect/tsgo-win32-arm64@0.76.0"
   - "@effect/tsgo-win32-x64@0.76.0"
   - "@effect/tsgo@0.76.0"
+  - "@acid-cat/mcp-handshake@0.57.1"
