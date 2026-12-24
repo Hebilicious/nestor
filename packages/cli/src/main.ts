@@ -25,11 +25,11 @@ const command = Cli.command(app, {
       description: "Show the per-project digest",
     },
     {
-      command: `${BINARY} call nestor.jobs.claim '{"orchestrator":"t3"}'`,
+      command: `${BINARY} callCapability nestor.jobs.claim '{"orchestrator":"t3"}'`,
       description: "Claim the next queued job with JSON input",
     },
     {
-      command: `${BINARY} call nestor.jobs.report '{"id":"job-1","claimToken":"tok","outcome":"pr_opened","refNumber":12}'`,
+      command: `${BINARY} callCapability nestor.jobs.report '{"id":"job-1","claimToken":"tok","outcome":"pr_opened","refNumber":12}'`,
       description: "Report execution progress or completion for a claimed job",
     },
   ])
