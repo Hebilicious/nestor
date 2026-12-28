@@ -125,7 +125,8 @@ function currentItems(
   repo: string,
   project: ProjectDigestGroup | undefined,
   refs: readonly OpenRef[],
-  pulls?: ReadonlyMap<number, RepoSetupPull>
+  pulls?: ReadonlyMap<number, RepoSetupPull>,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ) {
   const open = new Map(refs.map((ref) => [ref.number, ref]));
   const current = (item: DigestItem) => {
@@ -144,7 +145,8 @@ function currentItems(
       item.orchestratorRef === null &&
       isIgnoredOwnerPr(
         pulls?.get(item.refNumber),
-        open.get(item.refNumber)?.restPull
+        open.get(item.refNumber)?.restPull,
+        conventions
       )
     ) {
       return false;
@@ -195,7 +197,8 @@ function isIgnoredOwnerBranch(
 
 function isIgnoredOwnerPr(
   pr: RepoSetupPull | undefined,
-  restPull?: OpenRestPullMeta
+  restPull?: OpenRestPullMeta,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
   if (pr !== undefined) {
     const { bot, ownPR } = authorship(pr);
@@ -204,7 +207,8 @@ function isIgnoredOwnerPr(
     }
     return isIgnoredOwnerBranch(
       pr.headRefName,
-      pr.labels.nodes.map((node) => node.name)
+      pr.labels.nodes.map((node) => node.name),
+      conventions
     );
   }
   if (
@@ -220,16 +224,27 @@ function isIgnoredOwnerPr(
   if (isBot) {
     return false;
   }
-  return isIgnoredOwnerBranch(restPull.headRefName, restPull.labels);
+  return isIgnoredOwnerBranch(
+    restPull.headRefName,
+    restPull.labels,
+    conventions
+  );
 }
 
 function formatBriefing(
   repo: string,
   project: ProjectDigestGroup | undefined,
   refs: readonly OpenRef[],
-  pulls?: ReadonlyMap<number, RepoSetupPull>
+  pulls?: ReadonlyMap<number, RepoSetupPull>,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ) {
-  const { blocked, review, pending } = currentItems(repo, project, refs, pulls);
+  const { blocked, review, pending } = currentItems(
+    repo,
+    project,
+    refs,
+    pulls,
+    conventions
+  );
   const classified = new Set(
     [...blocked, ...review, ...pending]
       .filter((item) => !isDocsSyncItem(item))
@@ -241,7 +256,7 @@ function formatBriefing(
       !classified.has(ref.number) &&
       !(
         ref.head !== null &&
-        isIgnoredOwnerPr(pulls?.get(ref.number), ref.restPull)
+        isIgnoredOwnerPr(pulls?.get(ref.number), ref.restPull, conventions)
       )
   );
   const lines = [`# Nestor · ${repo}`];
@@ -419,7 +434,7 @@ export const readBriefing = Effect.fn("Nestor.readBriefing")(function* (
   const conventions = yield* loadConventions();
   const { project, refs } = yield* readSnapshot(repo, true);
   const { gaps, pulls } = yield* readRepositorySetup(repo, conventions);
-  const report = formatBriefing(repo, project, refs, pulls);
+  const report = formatBriefing(repo, project, refs, pulls, conventions);
   if (gaps.length === 0) {
     return report;
   }
@@ -522,7 +537,13 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
     repo,
     conventions
   );
-  const { blocked, review } = currentItems(repo, project, refs, pulls);
+  const { blocked, review } = currentItems(
+    repo,
+    project,
+    refs,
+    pulls,
+    conventions
+  );
   const items = [
     ...blocked,
     ...review.filter((item) => {
@@ -611,7 +632,7 @@ export const readDecisions = Effect.fn("Nestor.readDecisions")(function* (
       !(
         ref.head !== null &&
         !numbers.has(ref.number) &&
-        isIgnoredOwnerPr(pulls.get(ref.number), ref.restPull)
+        isIgnoredOwnerPr(pulls.get(ref.number), ref.restPull, conventions)
       )
   );
   const openPrs = open.filter((ref) => ref.head !== null).length;

@@ -30,15 +30,18 @@ export class PullRequestInspector extends Context.Service<
   {
     readonly findExistingPrByClientRequestId: (
       repo: string,
-      clientRequestId: string
+      clientRequestId: string,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<ExistingPullRequestRef | null, OrchestratorAdapterError>;
     readonly verifyIssueIsTrustedOwner: (
       repo: string,
-      refNumber: number
+      refNumber: number,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<boolean, OrchestratorAdapterError>;
     readonly verifyPullRequestIsInternal: (
       repo: string,
-      refNumber: number
+      refNumber: number,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<boolean, OrchestratorAdapterError>;
   }
 >()("nestor/PullRequestInspector") {}
@@ -315,7 +318,7 @@ function checkIssueIsTrustedOwner(
 }
 
 /** Shared `PullRequestInspector` over `gh api` REST pull endpoints (never checks out fork/external PRs). */
-export function createGithubCliPullRequestInspectorLayer(
+function createGithubCliPullRequestInspectorLayer(
   conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): Layer.Layer<PullRequestInspector, never, CommandRunner> {
   return Layer.effect(
@@ -324,8 +327,13 @@ export function createGithubCliPullRequestInspectorLayer(
       const runner = yield* CommandRunner;
 
       return PullRequestInspector.of({
-        findExistingPrByClientRequestId: (repo, clientRequestId) =>
+        findExistingPrByClientRequestId: (
+          repo,
+          clientRequestId,
+          overrideConventions
+        ) =>
           Effect.gen(function* () {
+            const activeConventions = overrideConventions ?? conventions;
             const slug = yield* requireRepoSlug(repo);
             const output = yield* runner
               .run({
@@ -364,17 +372,30 @@ export function createGithubCliPullRequestInspectorLayer(
             }
             const result: ExistingPullRequestRef = {
               headSha: matched.head.sha,
-              isExternalContributor: !isInternalRestPr(matched, conventions),
+              isExternalContributor: !isInternalRestPr(
+                matched,
+                activeConventions
+              ),
               number: matched.number,
               threadRef: extractThreadRef(matched.body),
               title: matched.title,
             };
             return result;
           }),
-        verifyIssueIsTrustedOwner: (repo, refNumber) =>
-          checkIssueIsTrustedOwner(runner, repo, refNumber, conventions),
-        verifyPullRequestIsInternal: (repo, refNumber) =>
-          checkPullRequestIsInternal(runner, repo, refNumber, conventions),
+        verifyIssueIsTrustedOwner: (repo, refNumber, overrideConventions) =>
+          checkIssueIsTrustedOwner(
+            runner,
+            repo,
+            refNumber,
+            overrideConventions ?? conventions
+          ),
+        verifyPullRequestIsInternal: (repo, refNumber, overrideConventions) =>
+          checkPullRequestIsInternal(
+            runner,
+            repo,
+            refNumber,
+            overrideConventions ?? conventions
+          ),
       });
     })
   );
@@ -432,8 +453,16 @@ export function laptopOrchestratorFromHarnessLayer(
       );
 
       return LaptopOrchestratorPort.of({
-        findExistingPrByClientRequestId: (repo, clientRequestId) =>
-          prInspector.findExistingPrByClientRequestId(repo, clientRequestId),
+        findExistingPrByClientRequestId: (
+          repo,
+          clientRequestId,
+          overrideConventions
+        ) =>
+          prInspector.findExistingPrByClientRequestId(
+            repo,
+            clientRequestId,
+            overrideConventions
+          ),
         findExistingThreadByClientRequestId: (repo, clientRequestId) =>
           Effect.gen(function* () {
             const repoPath = resolveLocalRepoPath(options.reposRoot, repo);
@@ -541,10 +570,18 @@ export function laptopOrchestratorFromHarnessLayer(
             }
             return outcome;
           }),
-        verifyIssueIsTrustedOwner: (repo, refNumber) =>
-          prInspector.verifyIssueIsTrustedOwner(repo, refNumber),
-        verifyPullRequestIsInternal: (repo, refNumber) =>
-          prInspector.verifyPullRequestIsInternal(repo, refNumber),
+        verifyIssueIsTrustedOwner: (repo, refNumber, overrideConventions) =>
+          prInspector.verifyIssueIsTrustedOwner(
+            repo,
+            refNumber,
+            overrideConventions
+          ),
+        verifyPullRequestIsInternal: (repo, refNumber, overrideConventions) =>
+          prInspector.verifyPullRequestIsInternal(
+            repo,
+            refNumber,
+            overrideConventions
+          ),
       });
     })
   );

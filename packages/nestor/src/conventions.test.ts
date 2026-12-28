@@ -30,7 +30,6 @@ import type {
   GitHubPullRequestSummary,
   GitHubRepoFilesSummary,
 } from "./github.ts";
-import { isTrustedOwnerIssueAuthor } from "./issue-policy.ts";
 import { expectedSkillsForBlueprint } from "./templates.ts";
 
 function makeBaseFiles(
@@ -138,6 +137,7 @@ testEffect(
       const csPr = makeBasePr({
         authorLogin: "github-actions[bot]",
         files: ["package.json", "CHANGELOG.md", ".changeset/fix.md"],
+        changedFiles: 3,
         headRefName: "changeset-release/main",
         title: "Version Packages",
       });
@@ -154,7 +154,89 @@ testEffect(
 );
 
 testEffect(
-  "switching docs tool, renovatePreset, trustedIssueBots, and custom blueprints overrides defaults cleanly",
+  "release authorization rejects issue-only bots, human members, truncated file lists, and honors explicit release overrides",
+  () =>
+    Effect.sync(() => {
+      const issueBotConventions = parseConventionsConfig({
+        release: { tool: "changesets" },
+        trustedIssueBots: ["issue-triage[bot]"],
+      });
+      const issueBotPr = makeBasePr({
+        authorLogin: "issue-triage[bot]",
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "changeset-release/main",
+        title: "Version Packages",
+      });
+      assert.equal(
+        isChangesetsReleasePr(issueBotPr, issueBotConventions),
+        false
+      );
+
+      const collaboratorPr = makeBasePr({
+        authorAssociation: "COLLABORATOR",
+        authorLogin: "alice",
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "changeset-release/main",
+        title: "Version Packages",
+      });
+      assert.equal(
+        isChangesetsReleasePr(collaboratorPr, issueBotConventions),
+        false
+      );
+
+      const truncatedReleasePr = makeBasePr({
+        authorLogin: "github-actions[bot]",
+        changedFiles: 45,
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "changeset-release/main",
+        title: "Version Packages",
+      });
+      const truncatedOutcome = evaluatePullRequestPolicy(truncatedReleasePr, {
+        conventions: issueBotConventions,
+        crossModelReviewApproved: false,
+      });
+      assert.equal(truncatedOutcome.outcome, "needs_review");
+      assert.match(truncatedOutcome.reason, /incomplete/iu);
+
+      const customKazix = parseConventionsConfig({
+        release: {
+          allowLegacyChangesets: false,
+          botLogins: ["acme-release[bot]"],
+          branchPrefixes: ["acme-release/"],
+          tool: "kazix",
+          workflowMarkers: ["acme/release-action"],
+        },
+      });
+      const defaultKazixPr = makeBasePr({
+        authorLogin: "kazix-app[bot]",
+        headRefName: "kazix-release/main",
+      });
+      assert.equal(isConfiguredReleasePr(defaultKazixPr, customKazix), false);
+      const acmeReleasePr = makeBasePr({
+        authorLogin: "acme-release[bot]",
+        headRefName: "acme-release/main",
+      });
+      assert.equal(isConfiguredReleasePr(acmeReleasePr, customKazix), true);
+
+      const defaultWorkflowFiles = makeBaseFiles({
+        releaseWorkflowText: "uses: Hebilicious/kazix@abcdef\n",
+      });
+      assert.equal(
+        hasCompliantReleaseSetup(defaultWorkflowFiles, customKazix),
+        false
+      );
+      const customWorkflowFiles = makeBaseFiles({
+        releaseWorkflowText: "uses: acme/release-action@abcdef\n",
+      });
+      assert.equal(
+        hasCompliantReleaseSetup(customWorkflowFiles, customKazix),
+        true
+      );
+    })
+);
+
+testEffect(
+  "switching docs tool, renovatePreset, and custom blueprints overrides defaults cleanly",
   () =>
     Effect.sync(() => {
       const custom = parseConventionsConfig({
@@ -175,7 +257,6 @@ testEffect(
         docs: { tool: "vitepress" },
         release: { tool: "none" },
         renovatePreset: null,
-        trustedIssueBots: ["acme-bot[bot]"],
       });
 
       assert.equal(isDocsSitePath(".vitepress/config.ts", custom.docs), true);
@@ -193,15 +274,6 @@ testEffect(
 
       assert.equal(hasRenovatePreset(makeBaseFiles(), custom), true);
       assert.equal(hasRenovatePreset(makeBaseFiles()), false);
-
-      assert.equal(
-        isTrustedOwnerIssueAuthor("acme/app", "acme-bot[bot]", "NONE", custom),
-        true
-      );
-      assert.equal(
-        isTrustedOwnerIssueAuthor("acme/app", "acme-bot[bot]", "NONE"),
-        false
-      );
 
       const goProfile = getBlueprintProfile("go-cli", custom);
       assert.equal(goProfile?.templateRepo, "acme/go-cli-template");
