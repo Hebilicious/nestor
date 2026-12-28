@@ -187,7 +187,7 @@ function makeLiveStackLayer(
   configOverrides: Partial<T3CliAdapterConfig> = {}
 ) {
   const harnessLayer = t3CliHarnessLayer({
-    baseDir: "/home/heb/.t3",
+    baseDir: "/workspace/.t3",
     maxWaitMs: 30_000,
     nodeBinary: "/usr/bin/node",
     pollIntervalMs: 1,
@@ -203,7 +203,7 @@ function makeLiveStackLayer(
   });
   const portLayer = laptopOrchestratorFromHarnessLayer({
     defaultBaseBranch: "main",
-    reposRoot: "/home/heb/GitHub",
+    reposRoot: "/workspace/repos",
   }).pipe(
     Layer.provide(
       Layer.mergeAll(harnessLayer, githubCliPullRequestInspectorLayer)
@@ -382,7 +382,7 @@ testEffect(
       assert.equal(startCall.command, "/usr/bin/node");
       assert.equal(startCall.cwd, "/workspace/t3code");
       assert.ok(startCall.args.includes("--base-dir"));
-      assert.ok(startCall.args.includes("/home/heb/.t3"));
+      assert.ok(startCall.args.includes("/workspace/.t3"));
       assert.ok(startCall.args.includes("--worktree"));
       assert.ok(startCall.args.includes("main"));
       assert.ok(startCall.args.includes("--provider"));
@@ -391,7 +391,7 @@ testEffect(
       assert.ok(startCall.args.includes("claude-opus-5-5"));
       assert.ok(startCall.args.includes("--option"));
       assert.ok(startCall.args.includes("effort=medium"));
-      assert.ok(startCall.args.includes("/home/heb/GitHub/gommage"));
+      assert.ok(startCall.args.includes("/workspace/repos/gommage"));
 
       assert.equal(showCalls, 3);
       assert.equal(cp.reports[0]?.outcome, "running");
@@ -640,7 +640,7 @@ testEffect(
         })
       );
       const customPortLayer = laptopOrchestratorFromHarnessLayer({
-        reposRoot: "/home/heb/GitHub",
+        reposRoot: "/workspace/repos",
       }).pipe(
         Layer.provide(
           Layer.mergeAll(customHarnessLayer, githubCliPullRequestInspectorLayer)
@@ -652,7 +652,7 @@ testEffect(
         orchestratorName: "custom-cli",
       }).pipe(Effect.provide(Layer.mergeAll(cpCustom.layer, customPortLayer)));
 
-      assert.deepEqual(launchedCustomRepos, ["/home/heb/GitHub/gommage"]);
+      assert.deepEqual(launchedCustomRepos, ["/workspace/repos/gommage"]);
       assert.equal(customCycle.action, "dispatched");
       if (customCycle.action === "dispatched") {
         assert.equal(customCycle.threadRef, "custom://session-7");
@@ -2210,7 +2210,7 @@ testEffect(
                 {
                   id: "proj-gommage",
                   title: "gommage",
-                  workspaceRoot: "/home/heb/GitHub/gommage",
+                  workspaceRoot: "/workspace/repos/gommage",
                 },
               ],
             },

@@ -378,14 +378,14 @@ testEffect(
 
       const primary = extractGitHubAppConfig({
         GITHUB_API_BASE_URL: "https://ghe.example.com/api/v3",
-        GITHUB_APP_ID: "Iv23lierXRciGQXCgOuJ",
+        GITHUB_APP_ID: "Iv23exampleAppClientId",
         GITHUB_APP_INSTALLATION_ID: "98765",
         GITHUB_APP_PRIVATE_KEY:
           "-----BEGIN PRIVATE KEY-----\\nLINE2\\n-----END PRIVATE KEY-----",
       });
       assert.deepEqual(primary, {
         apiBaseUrl: "https://ghe.example.com/api/v3",
-        appId: "Iv23lierXRciGQXCgOuJ",
+        appId: "Iv23exampleAppClientId",
         installationId: "98765",
         privateKeyPem:
           "-----BEGIN PRIVATE KEY-----\nLINE2\n-----END PRIVATE KEY-----",
@@ -396,11 +396,11 @@ testEffect(
         ASSETS: {},
         GITHUB_API_BASE_URL: undefined,
         GITHUB_APP_INSTALLATION_ID: "98765",
-        RELEASE_APP_CLIENT_ID: "Iv23lierXRciGQXCgOuJ",
+        RELEASE_APP_CLIENT_ID: "Iv23exampleAppClientId",
         RELEASE_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nABC\n",
       });
       assert.deepEqual(fallback, {
-        appId: "Iv23lierXRciGQXCgOuJ",
+        appId: "Iv23exampleAppClientId",
         installationId: "98765",
         privateKeyPem: "-----BEGIN PRIVATE KEY-----\nABC",
       });
