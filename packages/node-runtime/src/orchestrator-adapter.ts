@@ -645,20 +645,14 @@ function dispatchAndReport(
     const configResult = yield* Effect.result(
       cp.configGet({ key: "conventions" })
     );
-    const conventions = (() => {
-      if (Result.isFailure(configResult)) {
-        return DEFAULT_CONVENTIONS_CONFIG;
-      }
-      const value =
-        configResult.success.entries.find(
+    const conventionsValue = Result.isFailure(configResult)
+      ? null
+      : (configResult.success.entries.find(
           (entry) => entry.key === "conventions"
-        )?.value ?? null;
-      try {
-        return parseConventionsConfig(value);
-      } catch {
-        return DEFAULT_CONVENTIONS_CONFIG;
-      }
-    })();
+        )?.value ?? null);
+    const conventions = yield* Effect.try(() =>
+      parseConventionsConfig(conventionsValue)
+    ).pipe(Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG));
     const launchedResult = yield* adapter
       .launchWorktreeThread({
         clientRequestId: job.clientRequestId,

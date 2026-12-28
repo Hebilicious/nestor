@@ -408,11 +408,9 @@ const loadConventions = Effect.fnUntraced(function* () {
   const value =
     response.success.entries.find((entry) => entry.key === "conventions")
       ?.value ?? null;
-  try {
-    return parseConventionsConfig(value);
-  } catch {
-    return DEFAULT_CONVENTIONS_CONFIG;
-  }
+  return yield* Effect.try(() => parseConventionsConfig(value)).pipe(
+    Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG)
+  );
 });
 
 export const readBriefing = Effect.fn("Nestor.readBriefing")(function* (
