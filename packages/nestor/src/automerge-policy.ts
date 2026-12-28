@@ -219,7 +219,7 @@ export function isChangesetsReleasePr(
   }
   const lowerTitle = pr.title.toLowerCase();
   return (
-    conventions.release.branchPrefixes.includes("changeset-release/") &&
+    branchPrefixes.includes("changeset-release/") &&
     (lowerTitle.startsWith("release: version packages") ||
       lowerTitle === "version packages")
   );
