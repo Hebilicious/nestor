@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
@@ -70,11 +69,10 @@ testEffect(
   () =>
     Effect.sync(() => {
       assert.equal(DEFAULT_RUNTIME_CONFIG.automerge.mode, "shadow");
-      const examplePath = path.resolve(
-        import.meta.dirname,
-        "../../../portfolio.example.json"
+      const raw = readFileSync(
+        new URL("../../../portfolio.example.json", import.meta.url),
+        "utf-8"
       );
-      const raw = readFileSync(examplePath, "utf-8");
       const parsed = parsePortfolioSeedJson(raw);
       assert.ok(parsed.repos.length >= 3);
       assert.equal(parsed.config?.automerge?.mode, "shadow");
