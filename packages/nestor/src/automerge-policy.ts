@@ -128,10 +128,7 @@ export function isConfiguredReleaseAuthor(
   if (authorLogin === null) {
     return false;
   }
-  return (
-    hasMatchingLogin(authorLogin, conventions.release.botLogins) ||
-    hasMatchingLogin(authorLogin, conventions.trustedIssueBots)
-  );
+  return hasMatchingLogin(authorLogin, conventions.release.botLogins);
 }
 
 function isKnownInternalAccount(
@@ -144,6 +141,7 @@ function isKnownInternalAccount(
   return (
     isRenovateAuthor(authorLogin) ||
     isConfiguredReleaseAuthor(authorLogin, conventions) ||
+    hasMatchingLogin(authorLogin, conventions.trustedIssueBots) ||
     hasMatchingLogin(authorLogin, conventions.internalAccounts)
   );
 }
@@ -206,19 +204,24 @@ export function isChangesetsReleasePr(
   ) {
     return false;
   }
-  const trustedAuthor =
-    isConfiguredReleaseAuthor(pr.authorLogin, conventions) ||
-    hasMatchingLogin(pr.authorLogin, conventions.internalAccounts) ||
-    (conventions.release.tool === "changesets" &&
-      INTERNAL_ASSOCIATIONS.has(pr.authorAssociation));
-  if (!trustedAuthor) {
+  if (!isConfiguredReleaseAuthor(pr.authorLogin, conventions)) {
     return false;
+  }
+  const branchPrefixes =
+    conventions.release.tool === "changesets"
+      ? conventions.release.branchPrefixes
+      : ["changeset-release/"];
+  const matchesBranch = branchPrefixes.some((prefix) =>
+    pr.headRefName.startsWith(prefix)
+  );
+  if (matchesBranch) {
+    return true;
   }
   const lowerTitle = pr.title.toLowerCase();
   return (
-    lowerTitle.startsWith("release: version packages") ||
-    lowerTitle === "version packages" ||
-    pr.headRefName.startsWith("changeset-release/")
+    conventions.release.branchPrefixes.includes("changeset-release/") &&
+    (lowerTitle.startsWith("release: version packages") ||
+      lowerTitle === "version packages")
   );
 }
 
@@ -226,13 +229,15 @@ export function isKazixReleasePr(
   pr: GitHubPullRequestSummary,
   conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
-  if (pr.isCrossRepository) {
+  if (
+    pr.isCrossRepository ||
+    !isConfiguredReleaseAuthor(pr.authorLogin, conventions)
+  ) {
     return false;
   }
-  const trustedAuthor =
-    isKazixReleaseAuthor(pr.authorLogin) ||
-    isConfiguredReleaseAuthor(pr.authorLogin, conventions);
-  return trustedAuthor && pr.headRefName.startsWith("kazix-release/");
+  return conventions.release.branchPrefixes.some((prefix) =>
+    pr.headRefName.startsWith(prefix)
+  );
 }
 
 export function isConfiguredReleasePr(
@@ -251,10 +256,7 @@ export function isConfiguredReleasePr(
   if (conventions.release.branchPrefixes.length === 0) {
     return false;
   }
-  const trustedAuthor =
-    isConfiguredReleaseAuthor(pr.authorLogin, conventions) ||
-    hasMatchingLogin(pr.authorLogin, conventions.internalAccounts);
-  if (!trustedAuthor) {
+  if (!isConfiguredReleaseAuthor(pr.authorLogin, conventions)) {
     return false;
   }
   return conventions.release.branchPrefixes.some((prefix) =>
@@ -364,6 +366,9 @@ function evaluateReleasePrPolicy(
 ): DeterministicPrPolicyOutcome {
   const preconditionFailure =
     checkReadyPreconditions(pr) ??
+    (pr.files.length === pr.changedFiles
+      ? null
+      : "Pull request file list is incomplete.") ??
     (pr.files.some((path) => path.startsWith(".github/workflows/"))
       ? "Release touches workflow files."
       : null);

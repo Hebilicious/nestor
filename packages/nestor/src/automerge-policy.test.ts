@@ -13,6 +13,11 @@ import { completeDiff } from "./pr-diff.ts";
 function makeKazixPullRequest(
   overrides: Partial<GitHubPullRequestSummary> = {}
 ): GitHubPullRequestSummary {
+  const files = overrides.files ?? [
+    "packages/core/package.json",
+    "packages/core/CHANGELOG.md",
+    ".kazix/notes/add-streaming.json",
+  ];
   return {
     additions: 18,
     authorAssociation: "NONE",
@@ -20,16 +25,12 @@ function makeKazixPullRequest(
     autoMergeEnabled: false,
     baseRefName: "main",
     body: "## Releases\n\n### core (core@0.2.0)",
-    changedFiles: 3,
+    changedFiles: overrides.changedFiles ?? files.length,
     checkContexts: [],
     checksState: "SUCCESS",
     createdAt: "2026-12-09T00:00:00Z",
     deletions: 4,
-    files: [
-      "packages/core/package.json",
-      "packages/core/CHANGELOG.md",
-      ".kazix/notes/add-streaming.json",
-    ],
+    files,
     hasUnresolvedReviewThreads: false,
     headRefName: "kazix-release/main",
     headRefOid: "kazixhead123",

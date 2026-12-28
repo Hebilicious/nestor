@@ -27,7 +27,6 @@ import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
   PullRequestInspector,
-  createGithubCliPullRequestInspectorLayer,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";
@@ -108,7 +107,10 @@ function mockReportedStatus(
   return "done";
 }
 
-function makeControlPlaneMock(initialJob: ClaimedJob | null) {
+function makeControlPlaneMock(
+  initialJob: ClaimedJob | null,
+  configEntries: ConfigGetOutput["entries"] = []
+) {
   let job = initialJob;
   const reports: JobsReportInput[] = [];
 
@@ -117,8 +119,12 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
     NestorControlPlane.of({
       complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
         Effect.succeed({ items: [] }),
-      configGet: (): Effect.Effect<ConfigGetOutput> =>
-        Effect.succeed({ entries: [] }),
+      configGet: (input): Effect.Effect<ConfigGetOutput> =>
+        Effect.succeed({
+          entries: input.key
+            ? configEntries.filter((entry) => entry.key === input.key)
+            : configEntries,
+        }),
       configSet: unusedMethod,
       digestAck: () => Effect.succeed({ acknowledged: 0 }),
       digestGet: (): Effect.Effect<DigestGetOutput> =>
@@ -2371,19 +2377,13 @@ testEffect(
         yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 13),
         false
       );
-      const customInspector = yield* PullRequestInspector.pipe(
-        Effect.provide(
-          createGithubCliPullRequestInspectorLayer(
-            parseConventionsConfig({
-              trustedIssueBots: ["release-app[bot]"],
-            })
-          ).pipe(Layer.provide(fakeRunner.layer))
-        )
-      );
       assert.equal(
-        yield* customInspector.verifyIssueIsTrustedOwner(
+        yield* inspector.verifyIssueIsTrustedOwner(
           "Hebilicious/gommage",
-          13
+          13,
+          parseConventionsConfig({
+            trustedIssueBots: ["release-app[bot]"],
+          })
         ),
         true
       );
@@ -3169,4 +3169,147 @@ testEffect(
       assert.match(message, /Copybara mirror.*owner\/house.*aircon\//u);
       assert.match(message, /<public>\.\.\.<\/public>/u);
     }).pipe(Effect.scoped)
+);
+
+function makeCustomBotPullRunner() {
+  return makeFakeCommandRunner((request) => {
+    if (request.command === "gh") {
+      const endpoint = request.args[1] ?? "";
+      if (endpoint === "repos/Hebilicious/gommage/issues/13") {
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            author_association: "NONE",
+            user: { login: "release-app[bot]" },
+          }),
+        };
+      }
+      if (endpoint === "repos/Hebilicious/gommage/pulls/20") {
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            author_association: "NONE",
+            base: { repo: { full_name: "Hebilicious/gommage" } },
+            body: null,
+            head: {
+              repo: { full_name: "Hebilicious/gommage" },
+              sha: "abc123",
+            },
+            number: 20,
+            title: "Release",
+            user: { login: "acme-release[bot]" },
+          }),
+        };
+      }
+      return { exitCode: 0, stderr: "", stdout: "[]" };
+    }
+    const command = request.args.at(2);
+    if (command === "start") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({ threadId: "t-conv", runId: "r-conv" }),
+      };
+    }
+    if (command === "show") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          error: null,
+          messages: [
+            {
+              role: "assistant",
+              text: "VERDICT: approve\nPR: https://github.com/Hebilicious/gommage/pull/20",
+            },
+          ],
+          thread: {
+            status: "completed",
+            threadId: "t-conv",
+            title: "conv",
+          },
+        }),
+      };
+    }
+    return { exitCode: 0, stderr: "", stdout: "[]" };
+  });
+}
+
+testEffect(
+  "runPullCycle loads conventions from the control plane before laptop issue and PR trust checks",
+  () =>
+    Effect.gen(function* () {
+      const customConventions = {
+        key: "conventions" as const,
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        value: {
+          release: {
+            botLogins: ["acme-release[bot]"],
+            tool: "custom",
+          },
+          trustedIssueBots: ["release-app[bot]"],
+        },
+      };
+
+      const baseJob = makeClaimedJob();
+      const { issueTrust: _omittedIssueTrust, ...jobWithoutIssueTrust } =
+        baseJob;
+      const botIssueJob: ClaimedJob = {
+        ...jobWithoutIssueTrust,
+        id: "job-custom-bot-issue",
+        kind: "issue",
+        refNumber: 13,
+      };
+
+      const botPrReviewJob: ClaimedJob = {
+        ...baseJob,
+        id: "job-custom-bot-pr",
+        kind: "review",
+        refNumber: 20,
+      };
+
+      const blockedIssueCp = makeControlPlaneMock(botIssueJob);
+      const blockedIssue = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(
+            makeCustomBotPullRunner().layer,
+            blockedIssueCp.layer
+          )
+        )
+      );
+      assert.equal(blockedIssue.action, "blocked_untrusted_issue");
+
+      const allowedIssueCp = makeControlPlaneMock(botIssueJob, [
+        customConventions,
+      ]);
+      const allowedIssue = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(
+            makeCustomBotPullRunner().layer,
+            allowedIssueCp.layer
+          )
+        )
+      );
+      assert.equal(allowedIssue.action, "dispatched");
+
+      const blockedPrCp = makeControlPlaneMock(botPrReviewJob);
+      const blockedPr = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(makeCustomBotPullRunner().layer, blockedPrCp.layer)
+        )
+      );
+      assert.equal(blockedPr.action, "blocked_external_pr");
+
+      const allowedPrCp = makeControlPlaneMock(botPrReviewJob, [
+        customConventions,
+      ]);
+      const allowedPr = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(makeCustomBotPullRunner().layer, allowedPrCp.layer)
+        )
+      );
+      assert.equal(allowedPr.action, "dispatched");
+    })
 );
