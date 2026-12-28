@@ -334,20 +334,14 @@ function createPullProgram(): Effect.Effect<
             message: "Invalid inbox model configuration.",
           }),
       });
-      const conventions = (() => {
-        if (Result.isFailure(conventionsResponse)) {
-          return DEFAULT_CONVENTIONS_CONFIG;
-        }
-        const value =
-          conventionsResponse.success.entries.find(
+      const conventionsValue = Result.isFailure(conventionsResponse)
+        ? null
+        : (conventionsResponse.success.entries.find(
             (entry) => entry.key === "conventions"
-          )?.value ?? null;
-        try {
-          return parseConventionsConfig(value);
-        } catch {
-          return DEFAULT_CONVENTIONS_CONFIG;
-        }
-      })();
+          )?.value ?? null);
+      const conventions = yield* Effect.try(() =>
+        parseConventionsConfig(conventionsValue)
+      ).pipe(Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG));
       const deliver = (project: (typeof repos)[number]) =>
         Effect.gen(function* () {
           const {
