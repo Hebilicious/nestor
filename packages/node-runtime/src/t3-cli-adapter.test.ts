@@ -112,6 +112,7 @@ function makeControlPlaneMock(
   options: { readonly failConfigGet?: boolean } = {}
 ) {
   let job = initialJob;
+  let claimCalls = 0;
   const reports: JobsReportInput[] = [];
 
   const layer = Layer.succeed(
@@ -141,6 +142,7 @@ function makeControlPlaneMock(
       jobsApprove: unusedMethod,
       jobsClaim: () =>
         Effect.sync(() => {
+          claimCalls += 1;
           const claimed = job;
           job = null;
           return { job: claimed };
@@ -173,7 +175,7 @@ function makeControlPlaneMock(
     })
   );
 
-  return { layer, reports };
+  return { getClaimCalls: () => claimCalls, layer, reports };
 }
 
 function makeFakeCommandRunner(
@@ -3320,6 +3322,29 @@ testEffect(
         )
       );
       assert.equal(failedConfigError._tag, "NestorStorageError");
+      assert.equal(failingConfigCp.getClaimCalls(), 0);
       assert.equal(failingConfigRunner.calls.length, 0);
+
+      const malformedConfigRunner = makeCustomBotPullRunner();
+      const malformedConfigCp = makeControlPlaneMock(botPrReviewJob, [
+        {
+          key: "conventions",
+          updatedAt: "2026-06-01T00:00:00.000Z",
+          value: { release: { tool: "not-a-valid-tool" } },
+        },
+      ]);
+      const malformedConfigError = yield* Effect.flip(
+        runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(
+            makeLiveStackLayer(
+              malformedConfigRunner.layer,
+              malformedConfigCp.layer
+            )
+          )
+        )
+      );
+      assert.equal(malformedConfigError._tag, "OrchestratorAdapterError");
+      assert.equal(malformedConfigCp.getClaimCalls(), 0);
+      assert.equal(malformedConfigRunner.calls.length, 0);
     })
 );

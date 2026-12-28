@@ -101,8 +101,11 @@ function makeControlPlaneLayer(options: {
     NestorControlPlane.of({
       complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
         Effect.succeed({ items: [] }),
-      configGet: () =>
+      configGet: (input) =>
         Effect.gen(function* () {
+          if (input.key === "conventions") {
+            return { entries: [] };
+          }
           configCalls += 1;
           if (options.getSchedulesValue !== undefined) {
             return yield* options.getSchedulesValue();
