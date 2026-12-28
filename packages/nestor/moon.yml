@@ -21,6 +21,7 @@ fileGroups:
     - "/packages/acidcat/src/catalog.ts"
     - "/packages/acidcat/src/index.ts"
     - "/packages/acidcat/src/root.ts"
+    - "/portfolio.example.json"
     - "/skills/nestor/SKILL.md"
     - "reylo/schema.sql"
     - "src/automerge-policy.test.ts"
@@ -128,7 +129,6 @@ tasks:
       - ".reylo.yaml"
       - "vitest.config.ts"
       - "package.json"
-      - "/portfolio.example.json"
 
   model-check:
     description: "Verify the Nestor queue and lease state machine model with everystate."
