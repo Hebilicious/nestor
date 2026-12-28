@@ -48,7 +48,7 @@ Nestor promotes open-source defaults from the ecosystem — [Kazix](https://gith
 - **Docs tool (`conventions.docs.tool`)**: `"vaporpress"` (default), `"vitepress"`, `"starlight"`, `"docusaurus"`, `"custom"`, or `"none"`.
 - **Renovate preset (`conventions.renovatePreset`)**: `"Hebilicious/renovate-config"` (default), any preset string, or `null` to accept any Renovate config.
 - **Blueprints (`conventions.blueprints`)**: override built-in blueprints or add custom slugs with `templateRepo`, `requiredChecks`, and `expectedSkills`.
-- **Trusted accounts & bots (`conventions.internalAccounts`, `conventions.trustedIssueBots`)**: add organization release or automation bots beyond the repository owner.
+- **Trusted accounts & bots (`conventions.release.botLogins`, `conventions.trustedIssueBots`, `conventions.internalAccounts`)**: authorize dedicated release GitHub Apps separately from trusted issue bots and internal organization accounts. Existing deployments upgrading from a custom release App should add its bot login to `conventions.release.botLogins` (and `conventions.trustedIssueBots` if it opens issues).
 - **Custom prompts (`conventions.prompts`)**: append custom rules via `briefingExtra`, `maintenanceExtra`, `modernizationExtra`, and `reviewExtra`.
 - **Model pools (`runtime_config['models']`)**: configure your own implementation and cross-model review providers and model IDs.
 

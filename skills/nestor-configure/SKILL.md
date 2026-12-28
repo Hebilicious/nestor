@@ -26,7 +26,8 @@ Confirm each choice with the owner in one compact turn, presenting the built-in 
 | `docs.tool` | `"vaporpress"` (`@vaporpress/*`) | `"vitepress"`, `"starlight"`, `"docusaurus"`, `"custom"`, `"none"` |
 | `renovatePreset` | `"Hebilicious/renovate-config"` | `"<owner>/<preset-repo>"`, or `null` (accept any Renovate config) |
 | `blueprints` | `heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli` | Override any default or add custom slugs (`^[a-z0-9][a-z0-9-]*$`) with `templateRepo`, `requiredChecks`, and `expectedSkills` |
-| `internalAccounts` / `trustedIssueBots` | `[]` (repo owner `OWNER` always trusted) | Add org release/automation bot logins (for example `["my-release-app[bot]"]`) |
+| `release.botLogins` | Preset default (`["kazix-app[bot]", "app/kazix-app", "kazix-app"]`) | Override when using a dedicated or legacy release GitHub App; kept strictly separate from issue trust |
+| `internalAccounts` / `trustedIssueBots` | `[]` (repo owner `OWNER` always trusted) | Add internal org accounts or trusted issue-opening bots (does not grant release auto-merge authority) |
 | `skills` | `sourceRepo: "Hebilicious/nestor"` | Point `sourceRepo`, `installCommand`, and `canonical` skill list at the owner's fork or skill set |
 
 When switching `release.tool` or `docs.tool` to a built-in preset, set only the `tool` field unless the owner needs custom `botLogins`, `branchPrefixes`, `allowedBasenames`, `allowedPathPrefixes`, `workflowMarkers`, `pathPrefixes`, or `buildCheckPattern`.
