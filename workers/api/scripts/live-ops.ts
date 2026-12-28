@@ -340,6 +340,7 @@ function requireConfigFromEnv(): Effect.Effect<RemoteMcpConfig, LiveOpsError> {
 function buildSeedOptionsFromFile(
   file: PortfolioSeedFile,
   base: {
+    readonly overwriteConfig?: boolean;
     readonly overwriteExisting: boolean;
     readonly preserveRuntimeConfig?: boolean;
   }
@@ -364,8 +365,11 @@ function runSeedCommand(overwriteExisting: boolean, filePath: string | null) {
       filePath === null ? null : yield* loadPortfolioFile(filePath);
     const options: SeedPortfolioOptions =
       portfolioFile === null
-        ? { overwriteExisting }
-        : buildSeedOptionsFromFile(portfolioFile, { overwriteExisting });
+        ? { overwriteConfig: overwriteExisting, overwriteExisting }
+        : buildSeedOptionsFromFile(portfolioFile, {
+            overwriteConfig: false,
+            overwriteExisting,
+          });
     const result = yield* seedInitialPortfolio(options).pipe(
       Effect.provide(nestorControlPlaneMcpLayer(config)),
       Effect.mapError(toLiveOpsError)
@@ -518,6 +522,7 @@ function runOnboardFleetCommand(
     const outcome = yield* Effect.gen(function* () {
       const seeded = yield* seedInitialPortfolio(
         buildSeedOptionsFromFile(portfolio, {
+          overwriteConfig: false,
           overwriteExisting: true,
           preserveRuntimeConfig: portfolio.config === undefined,
         })

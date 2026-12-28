@@ -65,18 +65,75 @@ function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
 }
 
 testEffect(
-  "DEFAULT_RUNTIME_CONFIG defaults to shadow automerge and portfolio.example.json decodes cleanly",
+  "DEFAULT_RUNTIME_CONFIG defaults to shadow automerge and seeding portfolio.example.json applies supplied config keys while preserving other operator settings",
   () =>
-    Effect.sync(() => {
+    Effect.gen(function* () {
       assert.equal(DEFAULT_RUNTIME_CONFIG.automerge.mode, "shadow");
       const raw = readFileSync(
         new URL("../../../portfolio.example.json", import.meta.url),
         "utf-8"
       );
       const parsed = parsePortfolioSeedJson(raw);
-      assert.ok(parsed.repos.length >= 3);
-      assert.equal(parsed.config?.automerge?.mode, "shadow");
-    })
+
+      yield* seedInitialPortfolio();
+
+      const controlPlane = yield* NestorControlPlane;
+      yield* controlPlane.configSet({
+        key: "schedules",
+        value: {
+          laptopPollIntervalSeconds: 45,
+          leaseReaperMinutes: 10,
+          metricsCollectHourUtc: 6,
+          sweepIntervalMinutes: 30,
+        },
+      });
+      yield* controlPlane.configSet({
+        key: "automerge",
+        value: { minConfidence: 0.95, mode: "live" },
+      });
+
+      assert.ok(parsed.config !== undefined);
+      const applied = yield* seedInitialPortfolio({
+        configOverrides: parsed.config,
+        overwriteConfig: false,
+        overwriteExisting: false,
+        repos: parsed.repos,
+      });
+
+      assert.equal(applied.seededRepos, parsed.repos.length);
+      assert.deepEqual(
+        [...applied.configKeys].toSorted(),
+        Object.keys(parsed.config).toSorted()
+      );
+
+      const automergeAfter = yield* controlPlane.configGet({
+        key: "automerge",
+      });
+      assert.equal(
+        automergeAfter.entries[0]?.value.mode,
+        parsed.config.automerge?.mode
+      );
+
+      const schedulesAfter = yield* controlPlane.configGet({
+        key: "schedules",
+      });
+      assert.equal(schedulesAfter.entries[0]?.value.sweepIntervalMinutes, 30);
+
+      const fleetApply = yield* seedInitialPortfolio({
+        configOverrides: parsed.config,
+        overwriteConfig: false,
+        overwriteExisting: true,
+        repos: parsed.repos,
+      });
+      assert.equal(fleetApply.seededRepos, parsed.repos.length);
+      const schedulesAfterFleet = yield* controlPlane.configGet({
+        key: "schedules",
+      });
+      assert.equal(
+        schedulesAfterFleet.entries[0]?.value.sweepIntervalMinutes,
+        30
+      );
+    }).pipe(Effect.provide(makeInMemoryControlPlaneLayer()))
 );
 
 testEffect(

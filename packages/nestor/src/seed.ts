@@ -88,6 +88,7 @@ export interface SeedPortfolioOptions {
   readonly configOverrides?: Partial<
     Record<RuntimeConfigKey, Schema.JsonObject>
   >;
+  readonly overwriteConfig?: boolean;
   readonly overwriteExisting?: boolean;
   readonly preserveRuntimeConfig?: boolean;
   readonly repos?: readonly PolicySetInput[];
@@ -108,17 +109,43 @@ const RUNTIME_CONFIG_KEYS: readonly RuntimeConfigKey[] = [
   "schedules",
 ];
 
-function resolveRuntimeConfigValue(
+function resolveConfigWriteValue(
   key: RuntimeConfigKey,
-  overrides: SeedPortfolioOptions["configOverrides"]
-): Schema.JsonObject {
-  return overrides?.[key] ?? DEFAULT_RUNTIME_CONFIG[key];
+  existingConfigKeys: ReadonlySet<RuntimeConfigKey>,
+  options: {
+    readonly configOverrides: SeedPortfolioOptions["configOverrides"];
+    readonly overwriteConfig: boolean;
+    readonly preserveRuntimeConfig: boolean;
+  }
+): Schema.JsonObject | null {
+  const explicitOverride = options.configOverrides?.[key];
+  if (explicitOverride !== undefined) {
+    return options.preserveRuntimeConfig ? null : explicitOverride;
+  }
+  if (
+    existingConfigKeys.has(key) &&
+    (options.preserveRuntimeConfig || !options.overwriteConfig)
+  ) {
+    return null;
+  }
+  return DEFAULT_RUNTIME_CONFIG[key];
+}
+
+function resolveOverwriteConfigFlag(options: SeedPortfolioOptions): boolean {
+  if (options.overwriteConfig !== undefined) {
+    return options.overwriteConfig;
+  }
+  return (
+    options.overwriteExisting === true && options.configOverrides === undefined
+  );
 }
 
 /**
  * Synchronously and idempotently seed default runtime config (and optional repo policies)
  * inside an active `SyncStoreTx` (e.g. `NestorDO` cold-start init).
- * Existing entries are preserved unless `overwriteExisting` is true.
+ * Existing repo entries are preserved unless `overwriteExisting` is true.
+ * Explicit `configOverrides` keys apply unless `preserveRuntimeConfig` is true, while
+ * omitted config keys stay untouched unless `overwriteConfig` is true.
  */
 export function seedInitialPortfolioSync(
   tx: SyncStoreTx,
@@ -126,6 +153,7 @@ export function seedInitialPortfolioSync(
   options: SeedPortfolioOptions = {}
 ): SeedPortfolioResult {
   const overwriteExisting = options.overwriteExisting === true;
+  const overwriteConfig = resolveOverwriteConfigFlag(options);
   const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
   const seeds = options.repos ?? [];
   const existingRepos = new Set(tx.listRepoPolicies().map((item) => item.repo));
@@ -156,16 +184,18 @@ export function seedInitialPortfolioSync(
 
   const writtenConfigKeys: RuntimeConfigKey[] = [];
   for (const key of RUNTIME_CONFIG_KEYS) {
-    if (
-      (preserveRuntimeConfig || !overwriteExisting) &&
-      existingConfigKeys.has(key)
-    ) {
+    const value = resolveConfigWriteValue(key, existingConfigKeys, {
+      configOverrides: options.configOverrides,
+      overwriteConfig,
+      preserveRuntimeConfig,
+    });
+    if (value === null) {
       continue;
     }
     tx.upsertRuntimeConfig({
       key,
       updatedAt: nowIso,
-      value: resolveRuntimeConfigValue(key, options.configOverrides),
+      value,
     });
     writtenConfigKeys.push(key);
   }
@@ -185,7 +215,9 @@ export function seedInitialPortfolioSync(
 
 /**
  * Idempotently seed default runtime config and optional repository policies
- * through `NestorControlPlane`. Existing entries are preserved unless `overwriteExisting` is true.
+ * through `NestorControlPlane`. Existing repo entries are preserved unless `overwriteExisting` is true.
+ * Explicit `configOverrides` keys apply unless `preserveRuntimeConfig` is true, while
+ * omitted config keys stay untouched unless `overwriteConfig` is true.
  */
 export function seedInitialPortfolio(
   options: SeedPortfolioOptions = {}
@@ -195,6 +227,7 @@ export function seedInitialPortfolio(
   NestorControlPlane
 > {
   const overwriteExisting = options.overwriteExisting === true;
+  const overwriteConfig = resolveOverwriteConfigFlag(options);
   const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
   const seeds = options.repos ?? [];
   return Effect.gen(function* () {
@@ -223,15 +256,17 @@ export function seedInitialPortfolio(
 
     const writtenConfigKeys: RuntimeConfigKey[] = [];
     for (const key of RUNTIME_CONFIG_KEYS) {
-      if (
-        (preserveRuntimeConfig || !overwriteExisting) &&
-        existingConfigKeys.has(key)
-      ) {
+      const value = resolveConfigWriteValue(key, existingConfigKeys, {
+        configOverrides: options.configOverrides,
+        overwriteConfig,
+        preserveRuntimeConfig,
+      });
+      if (value === null) {
         continue;
       }
       yield* controlPlane.configSet({
         key,
-        value: resolveRuntimeConfigValue(key, options.configOverrides),
+        value,
       });
       writtenConfigKeys.push(key);
     }
