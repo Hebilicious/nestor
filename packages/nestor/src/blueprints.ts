@@ -241,7 +241,19 @@ export function hasCompliantReleaseSetup(
     return true;
   }
   if (release.tool === "kazix") {
-    if (hasKazixReleaseSetup(files)) {
+    if (
+      (files.kazixConfigText !== null &&
+        files.kazixConfigText.trim().length > 0) ||
+      (files.kazixPklText !== null && files.kazixPklText.trim().length > 0)
+    ) {
+      return true;
+    }
+    const workflowText = files.releaseWorkflowText;
+    if (
+      workflowText !== null &&
+      !workflowText.includes("secrets.GITHUB_TOKEN") &&
+      release.workflowMarkers.some((marker) => workflowText.includes(marker))
+    ) {
       return true;
     }
     return release.allowLegacyChangesets && hasHebReleaseWorkflow(files);

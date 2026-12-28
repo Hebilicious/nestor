@@ -18,7 +18,6 @@ export type {
 } from "./command-runner.ts";
 export {
   PullRequestInspector,
-  createGithubCliPullRequestInspectorLayer,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";

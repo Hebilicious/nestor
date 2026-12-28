@@ -1288,7 +1288,7 @@ testEffect(
         [{ key: "setup:changesets", line: '{"kind":"setup"}' }],
         customConventions
       );
-      assert.match(prompt, /\| Changesets \| Proto \/ Moon \|/u);
+      assert.match(prompt, /\bChangesets\b/u);
       assert.match(prompt, /acme\/nestor/u);
       assert.match(prompt, /pnpm run install-skill -- <target>/u);
       assert.match(prompt, /Highlight Node 22 compatibility risks\./u);

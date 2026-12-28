@@ -78,7 +78,8 @@ export class LaptopOrchestratorPort extends Context.Service<
   {
     readonly findExistingPrByClientRequestId: (
       repo: string,
-      clientRequestId: string
+      clientRequestId: string,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<ExistingPullRequestRef | null, OrchestratorAdapterError>;
     readonly findExistingThreadByClientRequestId: (
       repo: string,
@@ -102,11 +103,13 @@ export class LaptopOrchestratorPort extends Context.Service<
     >;
     readonly verifyIssueIsTrustedOwner: (
       repo: string,
-      refNumber: number
+      refNumber: number,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<boolean, OrchestratorAdapterError>;
     readonly verifyPullRequestIsInternal: (
       repo: string,
-      refNumber: number
+      refNumber: number,
+      conventions?: ConventionsConfig
     ) => Effect.Effect<boolean, OrchestratorAdapterError>;
   }
 >()("nestor/LaptopOrchestratorPort") {}
@@ -163,6 +166,7 @@ export function isExternalMarkerPresent(
 function checkIsExternalPrJob(
   job: ClaimedJob,
   adapter: LaptopOrchestratorPort["Service"],
+  conventions: ConventionsConfig,
   override?: (
     job: ClaimedJob
   ) => Effect.Effect<boolean, OrchestratorAdapterError>
@@ -180,7 +184,8 @@ function checkIsExternalPrJob(
     ) {
       const isInternal = yield* adapter.verifyPullRequestIsInternal(
         job.repo,
-        job.refNumber
+        job.refNumber,
+        conventions
       );
       return !isInternal;
     }
@@ -223,7 +228,8 @@ function isExternalIssueMarkerPresent(job: ClaimedJob): boolean {
 
 function checkIsUntrustedIssueJob(
   job: ClaimedJob,
-  adapter: LaptopOrchestratorPort["Service"]
+  adapter: LaptopOrchestratorPort["Service"],
+  conventions: ConventionsConfig
 ): Effect.Effect<boolean, OrchestratorAdapterError> {
   return Effect.gen(function* () {
     if (job.kind !== "issue") {
@@ -243,7 +249,8 @@ function checkIsUntrustedIssueJob(
     }
     const isTrusted = yield* adapter.verifyIssueIsTrustedOwner(
       job.repo,
-      job.refNumber
+      job.refNumber,
+      conventions
     );
     return !isTrusted;
   });
@@ -622,11 +629,27 @@ function reconcileExistingThread(
     );
 }
 
+const loadConventionsForPull = Effect.fnUntraced(function* (
+  cp: NestorControlPlane["Service"]
+) {
+  const configResult = yield* Effect.result(
+    cp.configGet({ key: "conventions" })
+  );
+  const conventionsValue = Result.isFailure(configResult)
+    ? null
+    : (configResult.success.entries.find((entry) => entry.key === "conventions")
+        ?.value ?? null);
+  return yield* Effect.try(() => parseConventionsConfig(conventionsValue)).pipe(
+    Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG)
+  );
+});
+
 function dispatchAndReport(
   cp: NestorControlPlane["Service"],
   adapter: LaptopOrchestratorPort["Service"],
   job: ClaimedJob,
-  model: ModelCandidate
+  model: ModelCandidate,
+  conventions: ConventionsConfig
 ): Effect.Effect<PullCycleResult, NestorError | OrchestratorAdapterError> {
   return Effect.gen(function* () {
     const inventory = yield* cp.inventoryList({ enabledOnly: true });
@@ -642,17 +665,6 @@ function dispatchAndReport(
       );
       return { action: "blocked_policy", jobId: job.id };
     }
-    const configResult = yield* Effect.result(
-      cp.configGet({ key: "conventions" })
-    );
-    const conventionsValue = Result.isFailure(configResult)
-      ? null
-      : (configResult.success.entries.find(
-          (entry) => entry.key === "conventions"
-        )?.value ?? null);
-    const conventions = yield* Effect.try(() =>
-      parseConventionsConfig(conventionsValue)
-    ).pipe(Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG));
     const launchedResult = yield* adapter
       .launchWorktreeThread({
         clientRequestId: job.clientRequestId,
@@ -778,9 +790,11 @@ export function runPullCycle(
         })
       );
     }
+    const conventions = yield* loadConventionsForPull(cp);
     const isExternalPr = yield* checkIsExternalPrJob(
       job,
       adapter,
+      conventions,
       options.isExternalContributorPr
     );
     if (isExternalPr) {
@@ -788,7 +802,11 @@ export function runPullCycle(
       return { action: "blocked_external_pr", jobId: job.id };
     }
 
-    const isUntrustedIssue = yield* checkIsUntrustedIssueJob(job, adapter);
+    const isUntrustedIssue = yield* checkIsUntrustedIssueJob(
+      job,
+      adapter,
+      conventions
+    );
     if (isUntrustedIssue) {
       yield* cp.jobsReport(buildBlockedUntrustedIssueReportInput(job));
       return { action: "blocked_untrusted_issue", jobId: job.id };
@@ -796,7 +814,8 @@ export function runPullCycle(
 
     const existingPr = yield* adapter.findExistingPrByClientRequestId(
       job.repo,
-      job.clientRequestId
+      job.clientRequestId,
+      conventions
     );
     if (existingPr !== null) {
       return yield* reconcileExistingPr(cp, job, existingPr);
@@ -821,6 +840,6 @@ export function runPullCycle(
       return { action: "blocked_no_model", jobId: job.id };
     }
 
-    return yield* dispatchAndReport(cp, adapter, job, model);
+    return yield* dispatchAndReport(cp, adapter, job, model, conventions);
   });
 }
