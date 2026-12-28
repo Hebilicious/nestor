@@ -29,7 +29,7 @@ If a change touches any file or symbol below, run this check before handing off:
 Checked automatically by `moon run nestor:check-model-sync` (`tools/check-model-sync.nu`) in `app:verify` and `hk` `pre-push`. Update these SHA-256 hashes (computed via `open --raw <file> | hash sha256` in Nushell) only after confirming `NestorQueue.tla` matches the updated code:
 
 - `packages/nestor/src/job-lease.machine.ts`: `b8bf3a0a684eebe24b648f787f003bf74f80fed71206de5e2bbe938fe8f993bf`
-- `packages/nestor/src/queue.ts`: `6b039ab402871f30b2ba08fb383c4311f9cfa9e61adf71e820cc13521413e92c`
+- `packages/nestor/src/queue.ts`: `baf1c2e9c0ea96b899cb259e2a7e117cf36c4f9658a8fd4dc442b4181f4a2710`
 - `packages/nestor/src/sql/mark_job_claimed.sql`: `1bd2147df842853e4456fb98bd6c97a41d407756219dce01e6f1a649d67346d3`
 - `packages/nestor/src/sql/update_ledger_job_report.sql`: `05c36c4b79796cba81059efb4675c4f6bf9b8af4874bc8ddc29dc6277b3a7e4c`
 - `packages/nestor/src/sql/requeue_expired_leases.sql`: `bce12c2c5e7a7e56656e8642cbdec7546509e3b366f5a39549b1968e71551202`
