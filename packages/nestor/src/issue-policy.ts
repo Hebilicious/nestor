@@ -1,9 +1,11 @@
 import { Option, Schema } from "effect";
 
-import { isHebReleaseAuthor, isRenovateAuthor } from "./automerge-policy.ts";
+import { isRenovateAuthor } from "./automerge-policy.ts";
 import type { IssueTriageClassification } from "./classifier.ts";
 import type { IssueExecutionProfile, IssueTrustContext } from "./contracts.ts";
 import { IssueTrustContextSchema } from "./contracts.ts";
+import { DEFAULT_CONVENTIONS_CONFIG, hasMatchingLogin } from "./conventions.ts";
+import type { ConventionsConfig } from "./conventions.ts";
 import type { GitHubIssueSummary } from "./github.ts";
 
 export type IssueAuthorPolicyOutcome =
@@ -50,18 +52,19 @@ export function isRenovateDependencyDashboard(
 }
 
 /**
- * Verify both GitHub authorAssociation (`OWNER`) and owner login match (plus `heb-release` bot).
+ * Verify both GitHub authorAssociation (`OWNER`) and owner login match (plus configured trusted issue bots).
  * All other associations (`COLLABORATOR`, `MEMBER`, `CONTRIBUTOR`, `NONE`, or `null`) fail closed as external.
  */
 export function isTrustedOwnerIssueAuthor(
   repo: string,
   authorLogin: string | null,
-  authorAssociation: string
+  authorAssociation: string,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
   if (authorLogin === null) {
     return false;
   }
-  if (isHebReleaseAuthor(authorLogin)) {
+  if (hasMatchingLogin(authorLogin, conventions.trustedIssueBots)) {
     return true;
   }
   const [repoOwner] = repo.split("/");
@@ -75,7 +78,8 @@ export function isTrustedOwnerIssueAuthor(
 /** Classify whether a GitHub issue is ignored (Renovate dashboard), trusted owner work, or untrusted external text. */
 export function evaluateIssueAuthorPolicy(
   repo: string,
-  issue: GitHubIssueSummary
+  issue: GitHubIssueSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): IssueAuthorPolicyOutcome {
   if (isRenovateDependencyDashboard(issue)) {
     return {
@@ -85,7 +89,12 @@ export function evaluateIssueAuthorPolicy(
     };
   }
   if (
-    isTrustedOwnerIssueAuthor(repo, issue.authorLogin, issue.authorAssociation)
+    isTrustedOwnerIssueAuthor(
+      repo,
+      issue.authorLogin,
+      issue.authorAssociation,
+      conventions
+    )
   ) {
     return {
       authorTrust: "owner",

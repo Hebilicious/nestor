@@ -1,4 +1,9 @@
 import type { ClaimedJob, ModelCandidate } from "@nestor/acidcat/nestor";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  hasMatchingLogin,
+} from "@nestor/acidcat/nestor-control-plane";
+import type { ConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Context, Effect, Layer, Ref, Schema } from "effect";
 
 import { CommandRunner } from "./command-runner.ts";
@@ -44,26 +49,11 @@ const INTERNAL_AUTHOR_ASSOCIATIONS = new Set([
   "OWNER",
 ]);
 
-const KNOWN_INTERNAL_BOTS = new Set([
-  "heb-release",
-  "heb-release[bot]",
-  "app/heb-release",
-  "kazix",
-  "kazix[bot]",
-  "app/kazix",
-  "kazix-app",
-  "kazix-app[bot]",
-  "app/kazix-app",
+const RENOVATE_BOT_LOGINS = [
   "renovate",
   "renovate[bot]",
   "app/renovate",
-]);
-
-const KNOWN_TRUSTED_ISSUE_BOTS = new Set([
-  "heb-release",
-  "heb-release[bot]",
-  "app/heb-release",
-]);
+] as const;
 
 const SLUG_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
 
@@ -139,7 +129,10 @@ function parseRepoSlug(repo: string): RepoOwnerName | null {
   return { name, owner };
 }
 
-function isInternalRestPr(pr: typeof GhRestPullRequestSchema.Type): boolean {
+function isInternalRestPr(
+  pr: typeof GhRestPullRequestSchema.Type,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
   if (
     pr.head.repo === null ||
     pr.head.repo.full_name.toLowerCase() !==
@@ -150,18 +143,25 @@ function isInternalRestPr(pr: typeof GhRestPullRequestSchema.Type): boolean {
   if (INTERNAL_AUTHOR_ASSOCIATIONS.has(pr.author_association)) {
     return true;
   }
-  return pr.user !== null && KNOWN_INTERNAL_BOTS.has(pr.user.login);
+  const login = pr.user?.login ?? null;
+  return (
+    hasMatchingLogin(login, RENOVATE_BOT_LOGINS) ||
+    hasMatchingLogin(login, conventions.release.botLogins) ||
+    hasMatchingLogin(login, conventions.trustedIssueBots) ||
+    hasMatchingLogin(login, conventions.internalAccounts)
+  );
 }
 
 function isTrustedOwnerRestIssue(
   owner: string,
-  issue: typeof GhRestIssueSchema.Type
+  issue: typeof GhRestIssueSchema.Type,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
   if (issue.user === null) {
     return false;
   }
   const { login } = issue.user;
-  if (KNOWN_TRUSTED_ISSUE_BOTS.has(login)) {
+  if (hasMatchingLogin(login, conventions.trustedIssueBots)) {
     return true;
   }
   return (
@@ -225,7 +225,8 @@ function requireRepoSlug(
 function checkPullRequestIsInternal(
   runner: CommandRunner["Service"],
   repo: string,
-  refNumber: number
+  refNumber: number,
+  conventions: ConventionsConfig
 ): Effect.Effect<boolean, OrchestratorAdapterError> {
   return Effect.gen(function* () {
     const slug = yield* requireRepoSlug(repo);
@@ -263,14 +264,15 @@ function checkPullRequestIsInternal(
         )
       )
     );
-    return isInternalRestPr(metadata);
+    return isInternalRestPr(metadata, conventions);
   });
 }
 
 function checkIssueIsTrustedOwner(
   runner: CommandRunner["Service"],
   repo: string,
-  refNumber: number
+  refNumber: number,
+  conventions: ConventionsConfig
 ): Effect.Effect<boolean, OrchestratorAdapterError> {
   return Effect.gen(function* () {
     const slug = yield* requireRepoSlug(repo);
@@ -308,75 +310,81 @@ function checkIssueIsTrustedOwner(
         )
       )
     );
-    return isTrustedOwnerRestIssue(slug.owner, metadata);
+    return isTrustedOwnerRestIssue(slug.owner, metadata, conventions);
   });
 }
 
 /** Shared `PullRequestInspector` over `gh api` REST pull endpoints (never checks out fork/external PRs). */
+export function createGithubCliPullRequestInspectorLayer(
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): Layer.Layer<PullRequestInspector, never, CommandRunner> {
+  return Layer.effect(
+    PullRequestInspector,
+    Effect.gen(function* () {
+      const runner = yield* CommandRunner;
+
+      return PullRequestInspector.of({
+        findExistingPrByClientRequestId: (repo, clientRequestId) =>
+          Effect.gen(function* () {
+            const slug = yield* requireRepoSlug(repo);
+            const output = yield* runner
+              .run({
+                args: [
+                  "api",
+                  `repos/${slug.owner}/${slug.name}/pulls?state=all&per_page=50`,
+                ],
+                command: "gh",
+              })
+              .pipe(
+                Effect.mapError((cause) =>
+                  toAdapterError(`gh api pulls list failed for ${repo}`, cause)
+                )
+              );
+            if (output.exitCode !== 0) {
+              return yield* Effect.fail(
+                OrchestratorAdapterErrorSchema.make({
+                  message: `gh api pulls list failed for ${repo} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
+                })
+              );
+            }
+            // BOUNDARY: Untrusted GitHub REST JSON array decoded via Effect Schema before reading PR fields.
+            const items = yield* Schema.decodeUnknownEffect(
+              GhRestPullRequestListJsonSchema
+            )(output.stdout).pipe(
+              Effect.mapError((cause) =>
+                toAdapterError(`Invalid gh api pulls JSON for ${repo}`, cause)
+              )
+            );
+            const correlationTag = buildCorrelationTag(clientRequestId);
+            const matched = items.find((item) =>
+              matchesClientRequest(item, clientRequestId, correlationTag)
+            );
+            if (matched === undefined) {
+              return null;
+            }
+            const result: ExistingPullRequestRef = {
+              headSha: matched.head.sha,
+              isExternalContributor: !isInternalRestPr(matched, conventions),
+              number: matched.number,
+              threadRef: extractThreadRef(matched.body),
+              title: matched.title,
+            };
+            return result;
+          }),
+        verifyIssueIsTrustedOwner: (repo, refNumber) =>
+          checkIssueIsTrustedOwner(runner, repo, refNumber, conventions),
+        verifyPullRequestIsInternal: (repo, refNumber) =>
+          checkPullRequestIsInternal(runner, repo, refNumber, conventions),
+      });
+    })
+  );
+}
+
 export const githubCliPullRequestInspectorLayer: Layer.Layer<
   PullRequestInspector,
   never,
   CommandRunner
-> = Layer.effect(
-  PullRequestInspector,
-  Effect.gen(function* () {
-    const runner = yield* CommandRunner;
-
-    return PullRequestInspector.of({
-      findExistingPrByClientRequestId: (repo, clientRequestId) =>
-        Effect.gen(function* () {
-          const slug = yield* requireRepoSlug(repo);
-          const output = yield* runner
-            .run({
-              args: [
-                "api",
-                `repos/${slug.owner}/${slug.name}/pulls?state=all&per_page=50`,
-              ],
-              command: "gh",
-            })
-            .pipe(
-              Effect.mapError((cause) =>
-                toAdapterError(`gh api pulls list failed for ${repo}`, cause)
-              )
-            );
-          if (output.exitCode !== 0) {
-            return yield* Effect.fail(
-              OrchestratorAdapterErrorSchema.make({
-                message: `gh api pulls list failed for ${repo} (exit ${String(output.exitCode)}): ${output.stderr.trim()}`,
-              })
-            );
-          }
-          // BOUNDARY: Untrusted GitHub REST JSON array decoded via Effect Schema before reading PR fields.
-          const items = yield* Schema.decodeUnknownEffect(
-            GhRestPullRequestListJsonSchema
-          )(output.stdout).pipe(
-            Effect.mapError((cause) =>
-              toAdapterError(`Invalid gh api pulls JSON for ${repo}`, cause)
-            )
-          );
-          const correlationTag = buildCorrelationTag(clientRequestId);
-          const matched = items.find((item) =>
-            matchesClientRequest(item, clientRequestId, correlationTag)
-          );
-          if (matched === undefined) {
-            return null;
-          }
-          const result: ExistingPullRequestRef = {
-            headSha: matched.head.sha,
-            isExternalContributor: !isInternalRestPr(matched),
-            number: matched.number,
-            threadRef: extractThreadRef(matched.body),
-            title: matched.title,
-          };
-          return result;
-        }),
-      verifyIssueIsTrustedOwner: (repo, refNumber) =>
-        checkIssueIsTrustedOwner(runner, repo, refNumber),
-      verifyPullRequestIsInternal: (repo, refNumber) =>
-        checkPullRequestIsInternal(runner, repo, refNumber),
-    });
-  })
-);
+> = createGithubCliPullRequestInspectorLayer();
 
 interface LaunchedSessionContext {
   readonly job: ClaimedJob;

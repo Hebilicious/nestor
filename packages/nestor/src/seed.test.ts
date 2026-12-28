@@ -86,6 +86,7 @@ testEffect(
       assert.deepEqual(firstPass.configKeys, [
         "automerge",
         "classifier",
+        "conventions",
         "models",
         "schedules",
       ]);
@@ -156,7 +157,7 @@ testEffect(
               seedInitialPortfolioSync(tx, "2026-12-09T00:00:00Z")
             );
             assert.equal(first.seededRepos, 29);
-            assert.equal(first.configKeys.length, 4);
+            assert.equal(first.configKeys.length, 5);
 
             yield* s.withSyncTx((tx) => {
               tx.upsertRepoPolicy({

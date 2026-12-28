@@ -63,6 +63,11 @@ import {
   NestorValidationErrorSchema,
 } from "./contracts.ts";
 import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  parseConventionsConfig,
+} from "./conventions.ts";
+import type { ConventionsConfig } from "./conventions.ts";
+import {
   buildDocsCheckIdempotencyKey,
   buildDocsSyncIdempotencyKey,
   isDocsFilePath,
@@ -134,11 +139,17 @@ export function deriveEffectiveTier(
 export function deriveComplianceFlags(
   files: GitHubRepoFilesSummary,
   blueprint: BlueprintKind | null = null,
-  overrides: Schema.JsonObject | null = null
+  overrides: Schema.JsonObject | null = null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): ComplianceFlags {
-  const hebRelease = hasCompliantReleaseSetup(files);
+  const hebRelease = hasCompliantReleaseSetup(files, conventions);
   const shaPinnedActions = hasShaPinnedWorkflowActions(files);
-  const drift = evaluateBlueprintDrift(blueprint, files, overrides);
+  const drift = evaluateBlueprintDrift(
+    blueprint,
+    files,
+    overrides,
+    conventions
+  );
   return {
     blueprintDrift: drift.hasDrift,
     hebRelease,
@@ -181,10 +192,16 @@ function buildSnapshotUpsertInput(
   existingSnapshot: RepoSnapshotRecord | null,
   syncedAt: string,
   blueprint: BlueprintKind | null = null,
-  overrides: Schema.JsonObject | null = null
+  overrides: Schema.JsonObject | null = null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ) {
   return {
-    compliance: deriveComplianceFlags(snapshot.files, blueprint, overrides),
+    compliance: deriveComplianceFlags(
+      snapshot.files,
+      blueprint,
+      overrides,
+      conventions
+    ),
     defaultBranch: snapshot.defaultBranch,
     isArchived: snapshot.isArchived,
     isMoonrepo: snapshot.files.moonWorkspaceText !== null,
@@ -309,6 +326,9 @@ export function auditCompliance(
   return Effect.gen(function* () {
     const store = yield* NestorStore;
     return yield* store.withSyncTx((tx) => {
+      const conventions = parseConventionsConfig(
+        tx.getRuntimeConfig("conventions")?.value ?? null
+      );
       const policies = tx.listRepoPolicies();
       const snapshots = new Map(
         tx.listRepoSnapshots().map((entry) => [entry.repo, entry])
@@ -327,7 +347,8 @@ export function auditCompliance(
         const effectiveCompliance = applyStoredComplianceOverrides(
           snapshot.compliance,
           policy.blueprint,
-          policy.overrides
+          policy.overrides,
+          conventions
         );
         const persisted = tx.upsertRepoSnapshot({
           compliance: effectiveCompliance,
@@ -350,7 +371,7 @@ export function auditCompliance(
           continue;
         }
 
-        const profile = getBlueprintProfile(policy.blueprint);
+        const profile = getBlueprintProfile(policy.blueprint, conventions);
         items.push({
           blueprint: policy.blueprint,
           compliance: persisted.compliance,
@@ -389,23 +410,29 @@ export function syncRepoInventory(
     const github = yield* GitHubClient;
     const syncedAt = yield* nowIsoEffect();
 
-    const policies = yield* store.withSyncTx((tx) => {
+    const initial = yield* store.withSyncTx((tx) => {
+      const conventions = parseConventionsConfig(
+        tx.getRuntimeConfig("conventions")?.value ?? null
+      );
       if (input.repo !== undefined) {
         const single = tx.getRepoPolicy(input.repo);
-        return single === null ? [] : [single];
+        return { conventions, policies: single === null ? [] : [single] };
       }
-      return tx.listRepoPolicies();
+      return { conventions, policies: tx.listRepoPolicies() };
     });
 
-    if (policies.length === 0) {
+    if (initial.policies.length === 0) {
       return { skippedArchived: 0, syncedRepos: 0 };
     }
 
     const snapshots = yield* github.fetchRepoSnapshots(
-      policies.map((entry) => entry.repo)
+      initial.policies.map((entry) => entry.repo),
+      { conventions: initial.conventions }
     );
 
-    const policyByRepo = new Map(policies.map((entry) => [entry.repo, entry]));
+    const policyByRepo = new Map(
+      initial.policies.map((entry) => [entry.repo, entry])
+    );
 
     return yield* store.withSyncTx((tx) => {
       let skippedArchived = 0;
@@ -419,7 +446,8 @@ export function syncRepoInventory(
             existing,
             syncedAt,
             policy?.blueprint ?? null,
-            policy?.overrides ?? null
+            policy?.overrides ?? null,
+            initial.conventions
           )
         );
         if (remote.isArchived) {
@@ -845,6 +873,7 @@ function recordCopybaraMirrorPr(params: {
 function handleSinglePullRequest(params: {
   readonly allowReleaseAutomerge: boolean;
   readonly automergeConfig: AutomergeConfig;
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly ledgerRows: readonly AgentLedgerRecord[];
   readonly nowIso: string;
@@ -866,7 +895,8 @@ function handleSinglePullRequest(params: {
     const store = yield* NestorStore;
     const classifier = yield* DecisionClassifier;
     const tokenGen = yield* ClaimTokenGenerator;
-    const { automergeConfig, pr, repo, stats, upstreamSource } = params;
+    const { automergeConfig, conventions, pr, repo, stats, upstreamSource } =
+      params;
 
     const crossModelReviewApproved = hasApprovedCrossModelReview(
       params.ledgerRows,
@@ -879,6 +909,7 @@ function handleSinglePullRequest(params: {
       pr.number
     );
     const policyOutcome = evaluatePullRequestPolicy(pr, {
+      conventions,
       crossModelReviewApproved,
       requiresVaporPressBuildCheck: params.requiresVaporPressBuildCheck,
       trackedByNestorLedger,
@@ -1190,6 +1221,7 @@ interface PendingTemplateSyncJob {
 function enqueueTemplateSyncJobs(params: {
   readonly skillsOnly: boolean;
   readonly blueprint: BlueprintKind | null;
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly nowIso: string;
   readonly overrides: Schema.JsonObject | null;
@@ -1204,6 +1236,7 @@ function enqueueTemplateSyncJobs(params: {
 
     const drift = detectTemplateSyncDrift({
       blueprint: params.blueprint,
+      conventions: params.conventions,
       files: params.snapshot.files,
       overrides: params.overrides,
       tier: params.tier,
@@ -1356,6 +1389,7 @@ function enqueueTemplateSyncJobs(params: {
 }
 
 function enqueueDocsSyncJobs(params: {
+  readonly conventions: ConventionsConfig;
   readonly docsRepo: string | null;
   readonly dryRun: boolean;
   readonly nowIso: string;
@@ -1370,6 +1404,7 @@ function enqueueDocsSyncJobs(params: {
   return Effect.gen(function* () {
     if (
       params.dryRun ||
+      params.conventions.docs.tool === "none" ||
       params.tier !== "active" ||
       params.snapshot.mergedPullRequests.length === 0
     ) {
@@ -1381,7 +1416,11 @@ function enqueueDocsSyncJobs(params: {
     const classifier = yield* DecisionClassifier;
 
     for (const pr of params.snapshot.mergedPullRequests) {
-      if (pr.files.some(isDocsFilePath)) {
+      if (
+        pr.files.some((filePath) =>
+          isDocsFilePath(filePath, params.conventions.docs)
+        )
+      ) {
         continue;
       }
       const checkKey = buildDocsCheckIdempotencyKey(
@@ -1502,7 +1541,7 @@ function enqueueDocsSyncJobs(params: {
           round: 1,
           shadowDecision: null,
           status: "queued",
-          summary: `Sync VaporPress docs for ${params.snapshot.repo}#${String(pr.number)}: ${pr.title}${areaSuffix}`,
+          summary: `Sync ${params.conventions.docs.label} docs for ${params.snapshot.repo}#${String(pr.number)}: ${pr.title}${areaSuffix}`,
           updatedAt: params.nowIso,
         });
         return true;
@@ -1702,6 +1741,7 @@ function verifyLatestReleaseEffect(params: {
 }
 
 function enqueueTriagedIssues(params: {
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly nowIso: string;
   readonly snapshot: GitHubRepoSnapshot;
@@ -1722,7 +1762,8 @@ function enqueueTriagedIssues(params: {
     for (const issue of params.snapshot.issues) {
       const policyOutcome = evaluateIssueAuthorPolicy(
         params.snapshot.repo,
-        issue
+        issue,
+        params.conventions
       );
       if (policyOutcome.kind === "ignore_bot_dashboard") {
         continue;
@@ -1940,6 +1981,7 @@ function requiresVaporPressDocsCheck(
 function sweepRepositoryPullRequests(params: {
   readonly allowReleaseAutomerge: boolean;
   readonly automergeConfig: AutomergeConfig;
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly ledgerRows: readonly AgentLedgerRecord[];
   readonly nowIso: string;
@@ -1960,6 +2002,7 @@ function sweepRepositoryPullRequests(params: {
       const result = yield* handleSinglePullRequest({
         allowReleaseAutomerge: params.allowReleaseAutomerge,
         automergeConfig: params.automergeConfig,
+        conventions: params.conventions,
         dryRun: params.dryRun,
         ledgerRows: params.ledgerRows,
         nowIso: params.nowIso,
@@ -1998,6 +2041,7 @@ function sweepRepositoryPullRequests(params: {
 }
 
 function sweepDirectRepoPostPrWork(params: {
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly effectiveTier: Exclude<DerivedTier, "archived" | "unmaintained">;
   readonly nowIso: string;
@@ -2016,6 +2060,7 @@ function sweepDirectRepoPostPrWork(params: {
         shouldDispatchWipIssues(params.policy.overrides));
     if (canDispatchIssues) {
       yield* enqueueTriagedIssues({
+        conventions: params.conventions,
         dryRun: params.dryRun,
         nowIso: params.nowIso,
         snapshot: params.remote,
@@ -2023,6 +2068,7 @@ function sweepDirectRepoPostPrWork(params: {
       });
     }
     yield* enqueueDocsSyncJobs({
+      conventions: params.conventions,
       docsRepo: params.policy?.docsRepo ?? null,
       dryRun: params.dryRun,
       nowIso: params.nowIso,
@@ -2035,6 +2081,7 @@ function sweepDirectRepoPostPrWork(params: {
 
 function sweepSingleRepository(params: {
   readonly automergeConfig: AutomergeConfig;
+  readonly conventions: ConventionsConfig;
   readonly dryRun: boolean;
   readonly ledgerRows: readonly AgentLedgerRecord[];
   readonly nowIso: string;
@@ -2068,6 +2115,7 @@ function sweepSingleRepository(params: {
     if (upstreamSource === null) {
       yield* enqueueTemplateSyncJobs({
         blueprint: policy?.blueprint ?? null,
+        conventions: params.conventions,
         dryRun: params.dryRun,
         nowIso: params.nowIso,
         overrides: policy?.overrides ?? null,
@@ -2092,6 +2140,7 @@ function sweepSingleRepository(params: {
     yield* sweepRepositoryPullRequests({
       allowReleaseAutomerge,
       automergeConfig: params.automergeConfig,
+      conventions: params.conventions,
       dryRun: params.dryRun,
       ledgerRows: params.ledgerRows,
       nowIso: params.nowIso,
@@ -2112,6 +2161,7 @@ function sweepSingleRepository(params: {
 
     if (upstreamSource === null) {
       yield* sweepDirectRepoPostPrWork({
+        conventions: params.conventions,
         dryRun: params.dryRun,
         effectiveTier,
         nowIso: params.nowIso,
@@ -2156,11 +2206,20 @@ export function runMaintenanceSweep(
       const automergeConfig = parseAutomergeConfig(
         tx.getRuntimeConfig("automerge")?.value ?? null
       );
+      const conventions = parseConventionsConfig(
+        tx.getRuntimeConfig("conventions")?.value ?? null
+      );
       const targetPolicies = policies.filter(
         (policy) => cachedSnapshots.get(policy.repo)?.isArchived !== true
       );
       const ledgerRows = tx.listLedgerJobs();
-      return { automergeConfig, ledgerRows, recovery, targetPolicies };
+      return {
+        automergeConfig,
+        conventions,
+        ledgerRows,
+        recovery,
+        targetPolicies,
+      };
     });
 
     if (initial.targetPolicies.length === 0) {
@@ -2183,6 +2242,7 @@ export function runMaintenanceSweep(
       .fetchRepoSnapshots(
         initial.targetPolicies.map((entry) => entry.repo),
         {
+          conventions: initial.conventions,
           includeDiffs: input.skillsOnly !== true,
           trackedPrNumbersByRepo,
         }
@@ -2207,7 +2267,8 @@ export function runMaintenanceSweep(
             existing,
             nowIso,
             policy?.blueprint ?? null,
-            policy?.overrides ?? null
+            policy?.overrides ?? null,
+            initial.conventions
           )
         );
         if (!remote.isArchived) {
@@ -2228,6 +2289,7 @@ export function runMaintenanceSweep(
     for (const { remote, stored } of persistedSnapshots) {
       yield* sweepSingleRepository({
         automergeConfig: initial.automergeConfig,
+        conventions: initial.conventions,
         dryRun,
         ledgerRows: initial.ledgerRows,
         nowIso,

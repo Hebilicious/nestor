@@ -1,4 +1,8 @@
-import { hasKazixReleaseSetup } from "@nestor/acidcat/nestor-control-plane";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  hasKazixReleaseSetup,
+} from "@nestor/acidcat/nestor-control-plane";
+import type { ConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Effect, Schema } from "effect";
 
 import { CommandRunner } from "./command-runner.ts";
@@ -99,7 +103,43 @@ const ResponseSchema = Schema.fromJsonString(
   })
 );
 
-function missingSetup(files: typeof Repository.Type) {
+function hasConfiguredReleaseWorkflow(
+  files: typeof Repository.Type,
+  conventions: ConventionsConfig
+): boolean {
+  const { release } = conventions;
+  if (release.tool === "none") {
+    return true;
+  }
+  const workflows = [files.releaseYml, files.releaseYaml, files.releasePlease];
+  if (release.tool === "kazix") {
+    return workflows.some((workflow) =>
+      hasKazixReleaseSetup({
+        kazixConfigText:
+          [files.appConfig, files.kazixJson].find(
+            (entry) => entry !== null && entry.text.trim().length > 0
+          )?.text ?? null,
+        kazixPklText: files.kazixPkl?.text ?? null,
+        releaseWorkflowText: workflow?.text ?? null,
+      })
+    );
+  }
+  return workflows.some((workflow) => {
+    const text = workflow?.text ?? null;
+    if (text === null || text.trim().length === 0) {
+      return false;
+    }
+    if (release.workflowMarkers.length === 0) {
+      return true;
+    }
+    return release.workflowMarkers.some((marker) => text.includes(marker));
+  });
+}
+
+function missingSetup(
+  files: typeof Repository.Type,
+  conventions: ConventionsConfig
+) {
   const gaps = [];
   const skills = files.skills?.entries.some(
     ({ object }) =>
@@ -116,25 +156,27 @@ function missingSetup(files: typeof Repository.Type) {
   if ((files.agents?.text.trim() ?? "") === "") {
     gaps.push({ key: "setup:agents", title: "Missing or empty AGENTS.md" });
   }
-  const kazix = [files.releaseYml, files.releaseYaml, files.releasePlease].some(
-    (workflow) =>
-      hasKazixReleaseSetup({
-        kazixConfigText:
-          [files.appConfig, files.kazixJson].find(
-            (entry) => entry !== null && entry.text.trim().length > 0
-          )?.text ?? null,
-        kazixPklText: files.kazixPkl?.text ?? null,
-        releaseWorkflowText: workflow?.text ?? null,
-      })
-  );
-  if (!kazix) {
-    gaps.push({ key: "setup:kazix", title: "No Kazix release setup detected" });
+  if (conventions.release.tool !== "none") {
+    const hasRelease = hasConfiguredReleaseWorkflow(files, conventions);
+    if (!hasRelease) {
+      const gapKey =
+        conventions.release.tool === "kazix"
+          ? "setup:kazix"
+          : `setup:${conventions.release.tool}`;
+      gaps.push({
+        key: gapKey,
+        title: `No ${conventions.release.label} release setup detected`,
+      });
+    }
   }
   return gaps;
 }
 
-function projectProfile(files: typeof Repository.Type) {
-  const gaps = missingSetup(files);
+function projectProfile(
+  files: typeof Repository.Type,
+  conventions: ConventionsConfig
+) {
+  const gaps = missingSetup(files, conventions);
   const pins: Record<string, string> = {};
   for (const line of (files.proto?.text ?? "").split("\n")) {
     if (line.trimStart().startsWith("[")) {
@@ -149,6 +191,12 @@ function projectProfile(files: typeof Repository.Type) {
     }
   }
   const readme = files.readme?.text.trim() ?? "";
+  const releaseReady =
+    conventions.release.tool === "none" ||
+    !gaps.some(
+      (g) =>
+        g.key === "setup:kazix" || g.key === `setup:${conventions.release.tool}`
+    );
   return {
     gaps,
     pulls: new Map(files.pullRequests.nodes.map((pr) => [pr.number, pr])),
@@ -157,7 +205,9 @@ function projectProfile(files: typeof Repository.Type) {
       stars: files.stargazerCount,
       created: files.createdAt,
       setup: {
-        kazix: !gaps.some((g) => g.key === "setup:kazix"),
+        kazix: releaseReady,
+        releaseTool: conventions.release.label,
+        releaseSetup: releaseReady,
         skills: !gaps.some((g) => g.key === "setup:skills"),
         agents: !gaps.some((g) => g.key === "setup:agents"),
         proto: files.proto !== null,
@@ -174,7 +224,10 @@ function projectProfile(files: typeof Repository.Type) {
 }
 
 export const readRepositorySetup = Effect.fn("Nestor.readRepositorySetup")(
-  function* (repo: string) {
+  function* (
+    repo: string,
+    conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+  ) {
     const runner = yield* CommandRunner;
     const [owner, name] = repo.split("/");
     const failure = OrchestratorAdapterErrorSchema.make({
@@ -202,6 +255,6 @@ export const readRepositorySetup = Effect.fn("Nestor.readRepositorySetup")(
     const { data } = yield* Schema.decodeUnknownEffect(ResponseSchema)(
       result.stdout
     ).pipe(Effect.mapError(() => failure));
-    return projectProfile(data.repository);
+    return projectProfile(data.repository, conventions);
   }
 );

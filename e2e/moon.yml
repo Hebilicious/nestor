@@ -28,6 +28,7 @@ fileGroups:
     - "/packages/nestor/src/classifier-questions.ts"
     - "/packages/nestor/src/classifier.ts"
     - "/packages/nestor/src/contracts.ts"
+    - "/packages/nestor/src/conventions.ts"
     - "/packages/nestor/src/docs-sync.ts"
     - "/packages/nestor/src/github-auth.ts"
     - "/packages/nestor/src/github.ts"

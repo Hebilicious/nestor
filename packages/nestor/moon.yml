@@ -36,6 +36,8 @@ fileGroups:
     - "src/classifier.ts"
     - "src/contracts.ts"
     - "src/control-plane.ts"
+    - "src/conventions.test.ts"
+    - "src/conventions.ts"
     - "src/digest.ts"
     - "src/do-storage-fixture.ts"
     - "src/docs-sync.test.ts"

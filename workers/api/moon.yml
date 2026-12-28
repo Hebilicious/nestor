@@ -47,6 +47,7 @@ fileGroups:
     - "/packages/nestor/src/classifier.ts"
     - "/packages/nestor/src/contracts.ts"
     - "/packages/nestor/src/control-plane.ts"
+    - "/packages/nestor/src/conventions.ts"
     - "/packages/nestor/src/digest.ts"
     - "/packages/nestor/src/docs-sync.ts"
     - "/packages/nestor/src/github-auth.ts"

@@ -15,6 +15,7 @@ import {
   nestorControlPlaneLayer,
   unconfiguredGitHubClientLayer,
 } from "./control-plane.ts";
+import { parseConventionsConfig } from "./conventions.ts";
 import { GitHubClient } from "./github.ts";
 import type { GitHubIssueSummary, GitHubRepoSnapshot } from "./github.ts";
 import {
@@ -97,11 +98,23 @@ testEffect(
         ),
         true
       );
+      const withTrustedBot = parseConventionsConfig({
+        trustedIssueBots: ["release-bot[bot]"],
+      });
       assert.equal(
         isTrustedOwnerIssueAuthor(
           "Hebilicious/gommage",
-          "heb-release[bot]",
+          "release-bot[bot]",
           "CONTRIBUTOR"
+        ),
+        false
+      );
+      assert.equal(
+        isTrustedOwnerIssueAuthor(
+          "Hebilicious/gommage",
+          "release-bot[bot]",
+          "CONTRIBUTOR",
+          withTrustedBot
         ),
         true
       );

@@ -15,6 +15,7 @@ import type {
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
+import { parseConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Effect, Layer, Result } from "effect";
 import type { Schema } from "effect";
 
@@ -1264,5 +1265,33 @@ testEffect(
         Effect.result
       );
       assert.ok(Result.isFailure(outcome));
+    })
+);
+
+testEffect(
+  "decisionPrompt reflects configured release tool, skill source, and custom prompt additions",
+  () =>
+    Effect.sync(() => {
+      const customConventions = parseConventionsConfig({
+        prompts: {
+          briefingExtra: "Highlight Node 22 compatibility risks.",
+          modernizationExtra: "Keep biome.json intact during upgrades.",
+        },
+        release: { tool: "changesets" },
+        skills: {
+          installCommand: "pnpm run install-skill -- <target>",
+          sourceRepo: "acme/nestor",
+        },
+      });
+      const prompt = decisionPrompt(
+        activeProject,
+        [{ key: "setup:changesets", line: '{"kind":"setup"}' }],
+        customConventions
+      );
+      assert.match(prompt, /\| Changesets \| Proto \/ Moon \|/u);
+      assert.match(prompt, /acme\/nestor/u);
+      assert.match(prompt, /pnpm run install-skill -- <target>/u);
+      assert.match(prompt, /Highlight Node 22 compatibility risks\./u);
+      assert.match(prompt, /Keep biome\.json intact during upgrades\./u);
     })
 );

@@ -27,7 +27,7 @@
   },
   "capabilities": {
     "nestor.compliance.audit": {
-      "description": "Inspect Renovate, heb-release, skills, README, and blueprint compliance across repositories.",
+      "description": "Inspect Renovate, release setup, skills, README, and blueprint compliance across repositories.",
       "audience": [
         "mcp",
         "cli",
@@ -56,12 +56,7 @@
                 "blueprint": {
                   "anyOf": [
                     {
-                      "enum": [
-                        "heb-stack",
-                        "ts-lib",
-                        "rust-cli",
-                        "nuxt-module"
-                      ],
+                      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                       "type": "string"
                     },
                     {
@@ -87,6 +82,7 @@
                           "oxfmt_config",
                           "oxlint_config",
                           "pnpm_workspace",
+                          "release_workflow",
                           "renovate_preset",
                           "sha_pinned_actions",
                           "skills_and_agents"
@@ -116,6 +112,7 @@
                           "oxfmt_config",
                           "oxlint_config",
                           "pnpm_workspace",
+                          "release_workflow",
                           "renovate_preset",
                           "sha_pinned_actions",
                           "skills_and_agents"
@@ -156,6 +153,7 @@
                       "oxfmt_config",
                       "oxlint_config",
                       "pnpm_workspace",
+                      "release_workflow",
                       "renovate_preset",
                       "sha_pinned_actions",
                       "skills_and_agents"
@@ -176,6 +174,7 @@
                       "oxfmt_config",
                       "oxlint_config",
                       "pnpm_workspace",
+                      "release_workflow",
                       "renovate_preset",
                       "sha_pinned_actions",
                       "skills_and_agents"
@@ -237,7 +236,7 @@
       "readOnly": true
     },
     "nestor.config.get": {
-      "description": "Read runtime configuration values for schedules, models, classifier, and automerge.",
+      "description": "Read runtime configuration values for schedules, models, classifier, automerge, and conventions.",
       "audience": [
         "mcp",
         "cli",
@@ -252,7 +251,8 @@
               "schedules",
               "models",
               "classifier",
-              "automerge"
+              "automerge",
+              "conventions"
             ],
             "type": "string"
           }
@@ -271,7 +271,8 @@
                     "schedules",
                     "models",
                     "classifier",
-                    "automerge"
+                    "automerge",
+                    "conventions"
                   ],
                   "type": "string"
                 },
@@ -334,7 +335,8 @@
               "schedules",
               "models",
               "classifier",
-              "automerge"
+              "automerge",
+              "conventions"
             ],
             "type": "string"
           },
@@ -356,7 +358,8 @@
               "schedules",
               "models",
               "classifier",
-              "automerge"
+              "automerge",
+              "conventions"
             ],
             "type": "string"
           },
@@ -1206,12 +1209,7 @@
                 "blueprint": {
                   "anyOf": [
                     {
-                      "enum": [
-                        "heb-stack",
-                        "ts-lib",
-                        "rust-cli",
-                        "nuxt-module"
-                      ],
+                      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                       "type": "string"
                     },
                     {
@@ -1278,6 +1276,7 @@
                                   "oxfmt_config",
                                   "oxlint_config",
                                   "pnpm_workspace",
+                                  "release_workflow",
                                   "renovate_preset",
                                   "sha_pinned_actions",
                                   "skills_and_agents"
@@ -1307,6 +1306,7 @@
                                   "oxfmt_config",
                                   "oxlint_config",
                                   "pnpm_workspace",
+                                  "release_workflow",
                                   "renovate_preset",
                                   "sha_pinned_actions",
                                   "skills_and_agents"
@@ -1516,7 +1516,7 @@
       "readOnly": true
     },
     "nestor.inventory.sync": {
-      "description": "Refresh repository snapshots and compliance flags from GitHub via the heb-release app.",
+      "description": "Refresh repository snapshots and compliance flags from GitHub via the configured GitHub App.",
       "audience": [
         "mcp",
         "cli"
@@ -2841,12 +2841,7 @@
           "blueprint": {
             "anyOf": [
               {
-                "enum": [
-                  "heb-stack",
-                  "ts-lib",
-                  "rust-cli",
-                  "nuxt-module"
-                ],
+                "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                 "type": "string"
               },
               {
@@ -2908,12 +2903,7 @@
               "blueprint": {
                 "anyOf": [
                   {
-                    "enum": [
-                      "heb-stack",
-                      "ts-lib",
-                      "rust-cli",
-                      "nuxt-module"
-                    ],
+                    "pattern": "^[a-z0-9][a-z0-9-]{0,63}$",
                     "type": "string"
                   },
                   {

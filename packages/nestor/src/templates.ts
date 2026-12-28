@@ -1,7 +1,12 @@
 import type { Schema } from "effect";
 
-import { parsePolicyComplianceOverrides } from "./blueprints.ts";
+import {
+  getBlueprintProfile,
+  parsePolicyComplianceOverrides,
+} from "./blueprints.ts";
 import type { BlueprintKind, DerivedTier } from "./contracts.ts";
+import { DEFAULT_CONVENTIONS_CONFIG } from "./conventions.ts";
+import type { ConventionsConfig } from "./conventions.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
 export const CANONICAL_SKILLS = [
@@ -38,12 +43,17 @@ export interface TemplateSyncDriftResult {
 }
 
 export function expectedSkillsForBlueprint(
-  blueprint: BlueprintKind | null
+  blueprint: BlueprintKind | null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): readonly string[] {
-  if (blueprint === "rust-cli") {
-    return RUST_CANONICAL_SKILLS;
+  const profile = getBlueprintProfile(blueprint, conventions);
+  if (profile?.expectedSkills !== undefined) {
+    return profile.expectedSkills;
   }
-  return CANONICAL_SKILLS;
+  if (blueprint === "rust-cli") {
+    return conventions.skills.rustCanonical;
+  }
+  return conventions.skills.canonical;
 }
 
 export const NESTOR_SKILL_VERSION = 2;
@@ -160,6 +170,7 @@ export function updateAgentsCoreSection(
  */
 export function detectTemplateSyncDrift(input: {
   readonly blueprint: BlueprintKind | null;
+  readonly conventions?: ConventionsConfig;
   readonly files: GitHubRepoFilesSummary;
   readonly overrides: Schema.JsonObject | null;
   readonly tier: DerivedTier;
@@ -190,10 +201,14 @@ export function detectTemplateSyncDrift(input: {
   const skipSet = new Set(parsedOverrides.skipChecks);
   const reasons: string[] = [];
 
+  const conventions = input.conventions ?? DEFAULT_CONVENTIONS_CONFIG;
   let missingSkills: string[] = [];
   let missingAgentsCore = false;
   if (!skipSet.has("skills_and_agents")) {
-    const expectedSkills = expectedSkillsForBlueprint(input.blueprint);
+    const expectedSkills = expectedSkillsForBlueprint(
+      input.blueprint,
+      conventions
+    );
     const presentSkills = new Set(input.files.skillNames);
     missingSkills = input.files.hasSkillsDir
       ? expectedSkills.filter((skill) => !presentSkills.has(skill))

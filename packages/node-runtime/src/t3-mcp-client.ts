@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { ModelCandidate } from "@nestor/acidcat/nestor";
+import type { ConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Effect, Option, Predicate, Result, Schema } from "effect";
 
 import { decisionPrompt } from "./briefing.ts";
@@ -842,6 +843,7 @@ const WaitResult = Schema.Struct({
 });
 interface ProjectInbox extends ProjectPolicy {
   readonly candidates: readonly ModelCandidate[];
+  readonly conventions?: ConventionsConfig | undefined;
   readonly directory: string;
   readonly reposRoot: string;
   readonly threadId?: string | undefined;
@@ -991,7 +993,7 @@ const sendDecision = Effect.fn("Nestor.sendDecision")(function* (
   preferOtherProviders: boolean,
   initialRequestId: string | undefined
 ) {
-  const message = decisionPrompt(inbox, inbox.decisions);
+  const message = decisionPrompt(inbox, inbox.decisions, inbox.conventions);
   let pendingRequestId = initialRequestId;
   for (const candidate of orderedDecisionCandidates(
     inbox.candidates,
@@ -1517,7 +1519,7 @@ export const deliverBriefing = Effect.fn("Nestor.deliverBriefing")(function* (
       adapterError("This repository already has another inbox.")
     );
   }
-  const template = inboxId([decisionPrompt(inbox, [])]);
+  const template = inboxId([decisionPrompt(inbox, [], inbox.conventions)]);
   const keys = inbox.decisions
     .map(({ key }) => `${template}:${key}`)
     .toSorted();

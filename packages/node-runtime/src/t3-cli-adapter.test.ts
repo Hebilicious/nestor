@@ -16,6 +16,7 @@ import type {
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
+import { parseConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Effect, Layer, Predicate, Result, Schema } from "effect";
 import { vi } from "vite-plus/test";
 
@@ -26,6 +27,7 @@ import { CommandRunner } from "./command-runner.ts";
 import type { CommandOutput, CommandRunRequest } from "./command-runner.ts";
 import {
   PullRequestInspector,
+  createGithubCliPullRequestInspectorLayer,
   githubCliPullRequestInspectorLayer,
   laptopOrchestratorFromHarnessLayer,
 } from "./github-cli-inspector.ts";
@@ -2314,7 +2316,7 @@ testEffect(
             stderr: "",
             stdout: JSON.stringify({
               author_association: "NONE",
-              user: { login: "heb-release[bot]" },
+              user: { login: "release-app[bot]" },
             }),
           };
         }
@@ -2367,6 +2369,22 @@ testEffect(
       );
       assert.equal(
         yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 13),
+        false
+      );
+      const customInspector = yield* PullRequestInspector.pipe(
+        Effect.provide(
+          createGithubCliPullRequestInspectorLayer(
+            parseConventionsConfig({
+              trustedIssueBots: ["release-app[bot]"],
+            })
+          ).pipe(Layer.provide(fakeRunner.layer))
+        )
+      );
+      assert.equal(
+        yield* customInspector.verifyIssueIsTrustedOwner(
+          "Hebilicious/gommage",
+          13
+        ),
         true
       );
       assert.equal(

@@ -15,6 +15,7 @@
     "./classifier-ledger": "./src/classifier-ledger.ts",
     "./classifier-questions": "./src/classifier-questions.ts",
     "./contracts": "./src/contracts.ts",
+    "./conventions": "./src/conventions.ts",
     "./control-plane": "./src/control-plane.ts",
     "./digest": "./src/digest.ts",
     "./docs-sync": "./src/docs-sync.ts",

@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+
+import { Effect } from "effect";
+
+import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import {
+  evaluatePullRequestPolicy,
+  isChangesetsReleasePr,
+  isConfiguredReleasePr,
+  isExternalContributorPr,
+} from "./automerge-policy.ts";
+import {
+  evaluateBlueprintDrift,
+  getBlueprintProfile,
+  hasCompliantReleaseSetup,
+  hasRenovatePreset,
+  listBlueprintProfiles,
+} from "./blueprints.ts";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  conventionsConfigToJson,
+  parseConventionsConfig,
+} from "./conventions.ts";
+import {
+  hasPassingDocsBuildCheck,
+  isDocsFilePath,
+  isDocsSitePath,
+} from "./docs-sync.ts";
+import type {
+  GitHubPullRequestSummary,
+  GitHubRepoFilesSummary,
+} from "./github.ts";
+import { isTrustedOwnerIssueAuthor } from "./issue-policy.ts";
+import { expectedSkillsForBlueprint } from "./templates.ts";
+
+function makeBaseFiles(
+  overrides: Partial<GitHubRepoFilesSummary> = {}
+): GitHubRepoFilesSummary {
+  return {
+    agentsMdText: "# AGENTS.md",
+    cargoTomlText: null,
+    ciWorkflowText:
+      "jobs:\n  ci:\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
+    hasSkillsDir: true,
+    jsrJsonText: null,
+    kazixConfigText: null,
+    kazixPklText: null,
+    moonWorkspaceText: "projects: ['*']",
+    nestorSkillText: null,
+    oxfmtConfigText: "export default {};",
+    oxlintConfigText: "export default {};",
+    packageJsonText: '{"name":"example"}',
+    pnpmWorkspaceText: "packages:\n  - packages/*",
+    pyprojectText: null,
+    readmeText: "# Example",
+    releaseWorkflowText: null,
+    renovateConfigText: '{"extends":["github>acme/renovate-config"]}',
+    skillNames: ["implement", "pr", "testing", "typescript-best-practices"],
+    ...overrides,
+  };
+}
+
+function makeBasePr(
+  overrides: Partial<GitHubPullRequestSummary> = {}
+): GitHubPullRequestSummary {
+  return {
+    additions: 12,
+    authorAssociation: "NONE",
+    authorLogin: "release-please[bot]",
+    autoMergeEnabled: false,
+    baseRefName: "main",
+    body: "Release",
+    changedFiles: 2,
+    checkContexts: [],
+    checksState: "SUCCESS",
+    createdAt: "2026-12-10T00:00:00Z",
+    deletions: 2,
+    files: ["package.json", "CHANGELOG.md"],
+    hasUnresolvedReviewThreads: false,
+    headRefName: "release-please--branches--main",
+    headRefOid: "abc123",
+    id: "PR_1",
+    isCrossRepository: false,
+    isDraft: false,
+    labels: [],
+    mergeStateStatus: "CLEAN",
+    mergeable: "MERGEABLE",
+    number: 10,
+    title: "chore(main): release 1.2.0",
+    updatedAt: "2026-12-10T00:05:00Z",
+    ...overrides,
+  };
+}
+
+testEffect(
+  "DEFAULT_CONVENTIONS_CONFIG promotes OSS stack defaults and round-trips through JSON",
+  () =>
+    Effect.sync(() => {
+      assert.equal(DEFAULT_CONVENTIONS_CONFIG.release.tool, "kazix");
+      assert.equal(DEFAULT_CONVENTIONS_CONFIG.docs.tool, "vaporpress");
+      assert.equal(
+        DEFAULT_CONVENTIONS_CONFIG.renovatePreset,
+        "Hebilicious/renovate-config"
+      );
+      const roundTripped = parseConventionsConfig(
+        conventionsConfigToJson(DEFAULT_CONVENTIONS_CONFIG)
+      );
+      assert.deepEqual(roundTripped, DEFAULT_CONVENTIONS_CONFIG);
+    })
+);
+
+testEffect(
+  "switching release tool to release-please or changesets adapts compliance and automerge rules",
+  () =>
+    Effect.sync(() => {
+      const releasePlease = parseConventionsConfig({
+        release: { tool: "release-please" },
+      });
+      const files = makeBaseFiles({
+        releaseWorkflowText:
+          "steps:\n  - uses: googleapis/release-please-action@1234567890abcdef1234567890abcdef12345678\n",
+      });
+      assert.equal(hasCompliantReleaseSetup(files, releasePlease), true);
+      assert.equal(hasCompliantReleaseSetup(files), false);
+
+      const rpPr = makeBasePr();
+      assert.equal(isConfiguredReleasePr(rpPr, releasePlease), true);
+      assert.equal(isExternalContributorPr(rpPr, releasePlease), false);
+      const rpOutcome = evaluatePullRequestPolicy(rpPr, {
+        conventions: releasePlease,
+        crossModelReviewApproved: false,
+      });
+      assert.equal(rpOutcome.outcome, "deterministic_automerge_release");
+
+      const changesets = parseConventionsConfig({
+        release: { tool: "changesets" },
+      });
+      const csPr = makeBasePr({
+        authorLogin: "github-actions[bot]",
+        files: ["package.json", "CHANGELOG.md", ".changeset/fix.md"],
+        headRefName: "changeset-release/main",
+        title: "Version Packages",
+      });
+      assert.equal(isChangesetsReleasePr(csPr, changesets), true);
+      const csOutcome = evaluatePullRequestPolicy(csPr, {
+        conventions: changesets,
+        crossModelReviewApproved: false,
+      });
+      assert.equal(csOutcome.outcome, "deterministic_automerge_release");
+
+      const noRelease = parseConventionsConfig({ release: { tool: "none" } });
+      assert.equal(hasCompliantReleaseSetup(makeBaseFiles(), noRelease), true);
+    })
+);
+
+testEffect(
+  "switching docs tool, renovatePreset, trustedIssueBots, and custom blueprints overrides defaults cleanly",
+  () =>
+    Effect.sync(() => {
+      const custom = parseConventionsConfig({
+        blueprints: [
+          {
+            blueprint: "go-cli",
+            description: "Go CLI blueprint",
+            expectedSkills: ["implement", "testing"],
+            requiredChecks: [
+              "renovate_preset",
+              "release_workflow",
+              "sha_pinned_actions",
+              "skills_and_agents",
+            ],
+            templateRepo: "acme/go-cli-template",
+          },
+        ],
+        docs: { tool: "vitepress" },
+        release: { tool: "none" },
+        renovatePreset: null,
+        trustedIssueBots: ["acme-bot[bot]"],
+      });
+
+      assert.equal(isDocsSitePath(".vitepress/config.ts", custom.docs), true);
+      assert.equal(isDocsFilePath(".vitepress/config.ts", custom.docs), true);
+      const vitepressPr = makeBasePr({
+        authorAssociation: "OWNER",
+        authorLogin: "acme",
+        checkContexts: [
+          { conclusion: "SUCCESS", name: "vitepress build", state: "SUCCESS" },
+        ],
+        files: [".vitepress/config.ts"],
+        headRefName: "nestor/docs-update",
+      });
+      assert.equal(hasPassingDocsBuildCheck(vitepressPr, custom.docs), true);
+
+      assert.equal(hasRenovatePreset(makeBaseFiles(), custom), true);
+      assert.equal(hasRenovatePreset(makeBaseFiles()), false);
+
+      assert.equal(
+        isTrustedOwnerIssueAuthor("acme/app", "acme-bot[bot]", "NONE", custom),
+        true
+      );
+      assert.equal(
+        isTrustedOwnerIssueAuthor("acme/app", "acme-bot[bot]", "NONE"),
+        false
+      );
+
+      const goProfile = getBlueprintProfile("go-cli", custom);
+      assert.equal(goProfile?.templateRepo, "acme/go-cli-template");
+      assert.equal(
+        listBlueprintProfiles(custom).some(
+          (entry) => entry.blueprint === "go-cli"
+        ),
+        true
+      );
+      assert.deepEqual(expectedSkillsForBlueprint("go-cli", custom), [
+        "implement",
+        "testing",
+      ]);
+
+      const drift = evaluateBlueprintDrift(
+        "go-cli",
+        makeBaseFiles(),
+        null,
+        custom
+      );
+      assert.equal(drift.hasDrift, false);
+    })
+);
+
+testEffect(
+  "parseConventionsConfig rejects invalid docs.buildCheckPattern regular expressions",
+  () =>
+    Effect.sync(() => {
+      assert.throws(
+        () =>
+          parseConventionsConfig({
+            docs: { buildCheckPattern: "[unclosed" },
+          }),
+        /Invalid docs\.buildCheckPattern regular expression/u
+      );
+    })
+);
