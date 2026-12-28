@@ -778,6 +778,7 @@ export function runPullCycle(
   return Effect.gen(function* () {
     const cp = yield* NestorControlPlane;
     const adapter = yield* LaptopOrchestratorPort;
+    const conventions = yield* loadConventionsForPull(cp);
 
     const claim = yield* cp.jobsClaim(buildClaimInput(options));
     const { job } = claim;
@@ -792,7 +793,6 @@ export function runPullCycle(
         })
       );
     }
-    const conventions = yield* loadConventionsForPull(cp);
     const isExternalPr = yield* checkIsExternalPrJob(
       job,
       adapter,
