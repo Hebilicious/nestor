@@ -2,7 +2,7 @@
 name: nestor
 description: Maintain a Nestor-managed repository. Use for project briefs, owner follow-ups, modernization, issue and PR triage, dependency updates, and releases.
 metadata:
-  version: "2"
+  version: "3"
 ---
 
 # Maintain this project
