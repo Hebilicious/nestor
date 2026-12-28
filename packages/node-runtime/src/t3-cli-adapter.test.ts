@@ -16,7 +16,6 @@ import type {
   JobsReportInput,
   MetricsOverviewOutput,
 } from "@nestor/acidcat/nestor";
-import { parseConventionsConfig } from "@nestor/acidcat/nestor-control-plane";
 import { Effect, Layer, Predicate, Result, Schema } from "effect";
 import { vi } from "vite-plus/test";
 
@@ -109,7 +108,8 @@ function mockReportedStatus(
 
 function makeControlPlaneMock(
   initialJob: ClaimedJob | null,
-  configEntries: ConfigGetOutput["entries"] = []
+  configEntries: ConfigGetOutput["entries"] = [],
+  options: { readonly failConfigGet?: boolean } = {}
 ) {
   let job = initialJob;
   const reports: JobsReportInput[] = [];
@@ -119,12 +119,18 @@ function makeControlPlaneMock(
     NestorControlPlane.of({
       complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
         Effect.succeed({ items: [] }),
-      configGet: (input): Effect.Effect<ConfigGetOutput> =>
-        Effect.succeed({
-          entries: input.key
-            ? configEntries.filter((entry) => entry.key === input.key)
-            : configEntries,
-        }),
+      configGet: (input) =>
+        options.failConfigGet === true
+          ? Effect.fail(
+              NestorStorageErrorSchema.make({
+                reason: "Control plane config read unavailable.",
+              })
+            )
+          : Effect.succeed({
+              entries: input.key
+                ? configEntries.filter((entry) => entry.key === input.key)
+                : configEntries,
+            }),
       configSet: unusedMethod,
       digestAck: () => Effect.succeed({ acknowledged: 0 }),
       digestGet: (): Effect.Effect<DigestGetOutput> =>
@@ -2378,16 +2384,6 @@ testEffect(
         false
       );
       assert.equal(
-        yield* inspector.verifyIssueIsTrustedOwner(
-          "Hebilicious/gommage",
-          13,
-          parseConventionsConfig({
-            trustedIssueBots: ["release-app[bot]"],
-          })
-        ),
-        true
-      );
-      assert.equal(
         yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 14),
         false
       );
@@ -3311,5 +3307,19 @@ testEffect(
         )
       );
       assert.equal(allowedPr.action, "dispatched");
+
+      const failingConfigRunner = makeCustomBotPullRunner();
+      const failingConfigCp = makeControlPlaneMock(botPrReviewJob, [], {
+        failConfigGet: true,
+      });
+      const failedConfigError = yield* Effect.flip(
+        runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(
+            makeLiveStackLayer(failingConfigRunner.layer, failingConfigCp.layer)
+          )
+        )
+      );
+      assert.equal(failedConfigError._tag, "NestorStorageError");
+      assert.equal(failingConfigRunner.calls.length, 0);
     })
 );

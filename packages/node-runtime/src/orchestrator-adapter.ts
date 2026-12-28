@@ -632,16 +632,18 @@ function reconcileExistingThread(
 const loadConventionsForPull = Effect.fnUntraced(function* (
   cp: NestorControlPlane["Service"]
 ) {
-  const configResult = yield* Effect.result(
-    cp.configGet({ key: "conventions" })
-  );
-  const conventionsValue = Result.isFailure(configResult)
-    ? null
-    : (configResult.success.entries.find((entry) => entry.key === "conventions")
-        ?.value ?? null);
-  return yield* Effect.try(() => parseConventionsConfig(conventionsValue)).pipe(
-    Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG)
-  );
+  const response = yield* cp.configGet({ key: "conventions" });
+  const entry = response.entries.find((item) => item.key === "conventions");
+  if (entry === undefined) {
+    return DEFAULT_CONVENTIONS_CONFIG;
+  }
+  return yield* Effect.try({
+    catch: (error) =>
+      OrchestratorAdapterErrorSchema.make({
+        message: `Failed to decode runtime_config['conventions']: ${error instanceof Error ? error.message : String(error)}`,
+      }),
+    try: () => parseConventionsConfig(entry.value),
+  });
 });
 
 function dispatchAndReport(
