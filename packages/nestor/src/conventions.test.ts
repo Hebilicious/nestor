@@ -232,6 +232,27 @@ testEffect(
         hasCompliantReleaseSetup(customWorkflowFiles, customKazix),
         true
       );
+
+      const legacyMigratedKazix = parseConventionsConfig({
+        release: {
+          allowLegacyChangesets: true,
+          botLogins: ["kazix-app[bot]", "legacy-release[bot]"],
+          tool: "kazix",
+        },
+      });
+      const legacyTitleReleasePr = makeBasePr({
+        authorLogin: "legacy-release[bot]",
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "chore/release-packages",
+        title: "release: version packages",
+      });
+      assert.equal(
+        evaluatePullRequestPolicy(legacyTitleReleasePr, {
+          conventions: legacyMigratedKazix,
+          crossModelReviewApproved: false,
+        }).outcome,
+        "deterministic_automerge_release"
+      );
     })
 );
 
