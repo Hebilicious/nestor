@@ -197,8 +197,8 @@ function makeLiveStackLayer(
           message: "No runtime state configured in test",
         })
       ),
-    t3BinPath: "/home/heb/GitHub/t3code/apps/server/src/bin.ts",
-    t3Cwd: "/home/heb/GitHub/t3code",
+    t3BinPath: "/workspace/t3code/apps/server/src/bin.ts",
+    t3Cwd: "/workspace/t3code",
     ...configOverrides,
   });
   const portLayer = laptopOrchestratorFromHarnessLayer({
@@ -380,7 +380,7 @@ testEffect(
       );
       assert.ok(startCall !== undefined);
       assert.equal(startCall.command, "/usr/bin/node");
-      assert.equal(startCall.cwd, "/home/heb/GitHub/t3code");
+      assert.equal(startCall.cwd, "/workspace/t3code");
       assert.ok(startCall.args.includes("--base-dir"));
       assert.ok(startCall.args.includes("/home/heb/.t3"));
       assert.ok(startCall.args.includes("--worktree"));

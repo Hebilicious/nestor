@@ -177,7 +177,7 @@ tasks:
       runInCI: "skip"
 
   workers-builds-setup:
-    description: "Configure Cloudflare Workers Builds for Hebilicious/nestor (dry-run by default; pass -- --apply --build-token-uuid <uuid>)."
+    description: "Configure Cloudflare Workers Builds for a Nestor repository (dry-run by default; pass -- --apply --account-id <id> --provider-account-id <id> --provider-account-name <owner> --repo-id <id> --build-token-uuid <uuid>)."
     command: "nu"
     args: ["../../tools/workers-builds-setup.nu"]
     toolchains: ["system"]
@@ -186,7 +186,7 @@ tasks:
       runInCI: "skip"
 
   seed:
-    description: "Idempotently seed repo policies and pilot runtime config into the live Nestor Worker."
+    description: "Idempotently seed default runtime config and optional portfolio JSON (-- --file <path>) into the live Nestor Worker."
     command: "node"
     args: ["scripts/live-ops.ts", "seed"]
     options:
@@ -194,7 +194,7 @@ tasks:
       runInCI: "skip"
 
   onboard-fleet:
-    description: "Preview or roll out the full 31-repo fleet onboarding profile (dry-run by default; pass -- --apply [--sync])."
+    description: "Preview or apply a portfolio JSON file (dry-run by default; pass -- --file <portfolio.json> [--apply] [--sync])."
     command: "node"
     args: ["scripts/live-ops.ts", "onboard-fleet"]
     options:

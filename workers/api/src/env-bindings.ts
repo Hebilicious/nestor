@@ -57,7 +57,7 @@ export function extractWorkersAiBinding(env: unknown): WorkersAiBinding | null {
 }
 
 /**
- * Extract `heb-release` GitHub App credentials from Worker env bindings.
+ * Extract GitHub App credentials from Worker env bindings.
  * Returns null fail-closed when any required credential is absent or blank.
  */
 // BOUNDARY: Extract and normalize untyped Worker secrets before constructing GitHubClient.

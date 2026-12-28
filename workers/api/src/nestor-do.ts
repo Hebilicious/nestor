@@ -135,8 +135,8 @@ export interface NestorDoStorageInitResult {
 
 /**
  * Initialize Durable Object SQLite schema via `durableObjectStoreLayer` and then
- * idempotently seed portfolio policies and pilot runtime config inside a synchronous
- * `transactionSync` block on DO cold start.
+ * idempotently seed default runtime config inside a synchronous `transactionSync`
+ * block on DO cold start without overwriting existing operator data.
  */
 export function initializeNestorDoStorage(
   sqlStorage: DurableObjectSqlStorage,
@@ -152,7 +152,7 @@ export function initializeNestorDoStorage(
 
 /**
  * Live Durable Object hosting Nestor's single-writer SQLite state, dynamic alarm loop,
- * Workers AI Clef classifier, heb-release GitHub client, and registry collectors.
+ * Workers AI Clef classifier, GitHub App client, and registry collectors.
  */
 export const NestorDOLive = NestorDO.make(
   Effect.gen(function* () {

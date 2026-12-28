@@ -29,7 +29,7 @@ export interface T3CliAdapterConfig extends T3McpClientConfig {
   readonly pollIntervalMs: number;
 }
 
-const DEFAULT_T3_BIN_PATH = "/home/heb/GitHub/t3code/apps/server/src/bin.ts";
+const DEFAULT_T3_BIN_PATH = "t3";
 const DEFAULT_POLL_INTERVAL_MS = 10_000;
 const DEFAULT_MAX_WAIT_MS = 1_500_000;
 

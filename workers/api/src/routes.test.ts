@@ -438,7 +438,7 @@ function makeTestDoSqlStorage(db: DatabaseSync): DurableObjectSqlStorage {
 }
 
 testEffect(
-  "initializeNestorDoStorage seeds portfolio idempotently on cold start and preserves operator edits",
+  "initializeNestorDoStorage seeds default runtime config idempotently on cold start without auto-seeding repositories",
   () =>
     Effect.sync(() => {
       const db = new DatabaseSync(":memory:");
@@ -448,8 +448,8 @@ testEffect(
           sqlStorage,
           Date.parse("2026-12-09T00:00:00Z")
         );
-        assert.equal(firstInit.seedResult.seededRepos, 29);
-        assert.equal(firstInit.seedResult.configKeys.length, 4);
+        assert.equal(firstInit.seedResult.seededRepos, 0);
+        assert.equal(firstInit.seedResult.configKeys.length, 5);
 
         sqlStorage.transactionSync(() => {
           const tx = createSyncStoreTx(sqlStorage.sql);
@@ -459,7 +459,7 @@ testEffect(
             enabled: true,
             overrides: {},
             readmeTemplate: null,
-            repo: "Hebilicious/vaporpress",
+            repo: "acme/app",
             tier: "active",
             updatedAt: "2026-12-09T00:01:00Z",
           });
@@ -475,18 +475,9 @@ testEffect(
           Date.parse("2026-12-09T00:02:00Z")
         );
         assert.equal(secondInit.seedResult.seededRepos, 0);
-        assert.equal(secondInit.seedResult.skippedRepos, 29);
+        assert.equal(secondInit.seedResult.skippedRepos, 0);
         assert.deepEqual(secondInit.seedResult.configKeys, []);
-        assert.deepEqual(
-          [...secondInit.seedResult.enabledRepos].toSorted((a, b) =>
-            a.localeCompare(b)
-          ),
-          [
-            "Hebilicious/gommage",
-            "Hebilicious/vaporpress",
-            "Hebilicious/vue-query-nuxt",
-          ]
-        );
+        assert.deepEqual(secondInit.seedResult.enabledRepos, ["acme/app"]);
       } finally {
         db.close();
       }
@@ -539,7 +530,7 @@ testEffect(
       );
       assert.equal(fullDefault.dryRun, true);
       assert.equal(fullDefault.mode, "full");
-      assert.equal(fullDefault.stage, "live_heb");
+      assert.equal(fullDefault.stage, "prod");
       assert.equal(fullDefault.steps.length, 4);
     })
 );

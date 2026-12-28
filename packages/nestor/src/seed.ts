@@ -1,10 +1,10 @@
-import { Effect } from "effect";
-import type { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 import {
   DEFAULT_AUTOMERGE_CONFIG,
   DEFAULT_CLASSIFIER_CONFIG,
 } from "./classifier.ts";
+import { PolicySetInputSchema } from "./contracts.ts";
 import type {
   ModelCandidate,
   NestorStorageError,
@@ -21,240 +21,30 @@ import { DEFAULT_SCHEDULES_CONFIG } from "./schedule.ts";
 import { NestorControlPlane } from "./service.ts";
 import type { SyncStoreTx } from "./store.ts";
 
-export type SeedPortfolioProfile = "fleet" | "pilot";
+export const PortfolioConfigOverridesSchema = Schema.Struct({
+  automerge: Schema.optionalKey(Schema.JsonObject),
+  classifier: Schema.optionalKey(Schema.JsonObject),
+  conventions: Schema.optionalKey(Schema.JsonObject),
+  models: Schema.optionalKey(Schema.JsonObject),
+  schedules: Schema.optionalKey(Schema.JsonObject),
+});
 
-/**
- * Initial 29 managed non-archived repositories from `prd/nestor.md` §2.
- * `Hebilicious/gommage` (Pilot Phase 1) and `Hebilicious/vue-query-nuxt` (Pilot Phase 2)
- * start with `enabled: true`.
- */
-export const INITIAL_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
-  // Active (8)
-  {
-    blueprint: "heb-stack",
-    enabled: true,
-    repo: "Hebilicious/gommage",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/acidcat",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/cssforge",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/vaporpress",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/joki-ui",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/quadratique",
-    tier: "active",
-  },
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/heb-stack",
-    tier: "active",
-  },
-  {
-    blueprint: null,
-    enabled: false,
-    repo: "Hebilicious/renovate-config",
-    tier: "active",
-  },
+export const PortfolioSeedFileSchema = Schema.Struct({
+  config: Schema.optionalKey(PortfolioConfigOverridesSchema),
+  repos: Schema.Array(PolicySetInputSchema),
+});
+export type PortfolioSeedFile = typeof PortfolioSeedFileSchema.Type;
 
-  // WIP (1)
-  {
-    blueprint: "heb-stack",
-    enabled: false,
-    repo: "Hebilicious/shelfkit",
-    tier: "wip",
-  },
+const PortfolioSeedJsonSchema = Schema.fromJsonString(PortfolioSeedFileSchema);
 
-  // Maintenance (16)
-  {
-    blueprint: "nuxt-module",
-    enabled: true,
-    overrides: { summarizeExternalPrs: true },
-    repo: "Hebilicious/vue-query-nuxt",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "nuxt-module",
-    enabled: false,
-    repo: "Hebilicious/server-block-nuxt",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "nuxt-module",
-    enabled: false,
-    repo: "Hebilicious/form-actions-nuxt",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/vue-switch-match",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "nuxt-module",
-    enabled: false,
-    repo: "Hebilicious/dom-snapshot-nuxt",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "nuxt-module",
-    enabled: false,
-    repo: "Hebilicious/nuxt-module-template",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "rust-cli",
-    enabled: false,
-    repo: "Hebilicious/proto-plugins",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/wrangler-builds",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/nitro-deploys",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/reproduire",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/detect-browser-es",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/ungraphql-parse-info",
-    tier: "maintenance",
-  },
-  {
-    blueprint: null,
-    enabled: false,
-    overrides: {
-      upstreamSource: {
-        kind: "copybara",
-        path: "hebmedia/kodi-dual-subtitles/addon",
-        publishSkill: ".agents/skills/publish/SKILL.md",
-        repo: "Hebilicious/house",
-      },
-    },
-    repo: "Hebilicious/kodi-dual-subtitles",
-    tier: "maintenance",
-  },
-  {
-    blueprint: "rust-cli",
-    enabled: false,
-    overrides: {
-      upstreamSource: {
-        kind: "copybara",
-        path: "aircon",
-        publishSkill: ".agents/skills/publish/SKILL.md",
-        repo: "Hebilicious/house",
-      },
-    },
-    repo: "Hebilicious/xiaomi-aircon",
-    tier: "maintenance",
-  },
-  {
-    blueprint: null,
-    enabled: false,
-    repo: "Hebilicious/talos-rpi5-radio",
-    tier: "maintenance",
-  },
-  {
-    blueprint: null,
-    enabled: false,
-    repo: "Hebilicious/nats-ml",
-    tier: "maintenance",
-  },
+// BOUNDARY: Decode user-supplied portfolio JSON files with Effect Schema before seeding storage.
+const decodePortfolioSeedJson = Schema.decodeUnknownSync(
+  PortfolioSeedJsonSchema
+);
 
-  // Unmaintained (4)
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/mnemonic-to-private-key",
-    tier: "unmaintained",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/hebilicious-eslint",
-    tier: "unmaintained",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/nuxtpress",
-    tier: "unmaintained",
-  },
-  {
-    blueprint: "ts-lib",
-    enabled: false,
-    repo: "Hebilicious/serverless-esbuild-template",
-    tier: "unmaintained",
-  },
-];
-
-/**
- * Archived repositories derived from `repo_snapshots.is_archived` per `prd/nestor.md` §2.
- * Intentionally excluded from active automation policy seeds.
- */
-export const INITIAL_ARCHIVED_REPOS = [
-  "Hebilicious/authjs-nuxt",
-  "Hebilicious/gatsby-remark-component",
-] as const;
-
-/**
- * Full 31-repository fleet rollout policies from `prd/nestor.md` §2:
- * enables all 25 active, wip, and maintenance repositories while keeping
- * unmaintained and derived archived repositories passive (`enabled: false`).
- */
-export const FLEET_PORTFOLIO_SEEDS: readonly PolicySetInput[] = [
-  ...INITIAL_PORTFOLIO_SEEDS.map((entry) => ({
-    ...entry,
-    enabled: entry.tier !== "unmaintained",
-  })),
-  ...INITIAL_ARCHIVED_REPOS.map((repo): PolicySetInput => ({
-    blueprint: null,
-    enabled: false,
-    repo,
-    tier: "unmaintained",
-  })),
-];
+export function parsePortfolioSeedJson(rawJson: string): PortfolioSeedFile {
+  return decodePortfolioSeedJson(rawJson);
+}
 
 function candidateToJson(candidate: ModelCandidate): Schema.JsonObject {
   return {
@@ -265,8 +55,8 @@ function candidateToJson(candidate: ModelCandidate): Schema.JsonObject {
   };
 }
 
-/** Pilot Phase 1 default `runtime_config` entries (`automerge.mode = "shadow"`). */
-export const PILOT_RUNTIME_CONFIG: Readonly<
+/** Default `runtime_config` entries (`automerge.mode = "shadow"`). */
+export const DEFAULT_RUNTIME_CONFIG: Readonly<
   Record<RuntimeConfigKey, Schema.JsonObject>
 > = {
   automerge: {
@@ -295,9 +85,12 @@ export const PILOT_RUNTIME_CONFIG: Readonly<
 };
 
 export interface SeedPortfolioOptions {
+  readonly configOverrides?: Partial<
+    Record<RuntimeConfigKey, Schema.JsonObject>
+  >;
   readonly overwriteExisting?: boolean;
   readonly preserveRuntimeConfig?: boolean;
-  readonly profile?: SeedPortfolioProfile;
+  readonly repos?: readonly PolicySetInput[];
 }
 
 export interface SeedPortfolioResult {
@@ -315,15 +108,16 @@ const RUNTIME_CONFIG_KEYS: readonly RuntimeConfigKey[] = [
   "schedules",
 ];
 
-function seedsForProfile(
-  profile: SeedPortfolioProfile
-): readonly PolicySetInput[] {
-  return profile === "fleet" ? FLEET_PORTFOLIO_SEEDS : INITIAL_PORTFOLIO_SEEDS;
+function resolveRuntimeConfigValue(
+  key: RuntimeConfigKey,
+  overrides: SeedPortfolioOptions["configOverrides"]
+): Schema.JsonObject {
+  return overrides?.[key] ?? DEFAULT_RUNTIME_CONFIG[key];
 }
 
 /**
- * Synchronously and idempotently seed managed repo policies and Pilot Phase 1
- * runtime config inside an active `SyncStoreTx` (e.g. `NestorDO` cold-start init).
+ * Synchronously and idempotently seed default runtime config (and optional repo policies)
+ * inside an active `SyncStoreTx` (e.g. `NestorDO` cold-start init).
  * Existing entries are preserved unless `overwriteExisting` is true.
  */
 export function seedInitialPortfolioSync(
@@ -333,7 +127,7 @@ export function seedInitialPortfolioSync(
 ): SeedPortfolioResult {
   const overwriteExisting = options.overwriteExisting === true;
   const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
-  const seeds = seedsForProfile(options.profile ?? "pilot");
+  const seeds = options.repos ?? [];
   const existingRepos = new Set(tx.listRepoPolicies().map((item) => item.repo));
   const existingConfigKeys = new Set(
     tx.listRuntimeConfig().map((entry) => entry.key)
@@ -371,7 +165,7 @@ export function seedInitialPortfolioSync(
     tx.upsertRuntimeConfig({
       key,
       updatedAt: nowIso,
-      value: PILOT_RUNTIME_CONFIG[key],
+      value: resolveRuntimeConfigValue(key, options.configOverrides),
     });
     writtenConfigKeys.push(key);
   }
@@ -390,7 +184,7 @@ export function seedInitialPortfolioSync(
 }
 
 /**
- * Idempotently seed managed repo policies (`pilot` or `fleet` profile) and runtime config
+ * Idempotently seed default runtime config and optional repository policies
  * through `NestorControlPlane`. Existing entries are preserved unless `overwriteExisting` is true.
  */
 export function seedInitialPortfolio(
@@ -402,7 +196,7 @@ export function seedInitialPortfolio(
 > {
   const overwriteExisting = options.overwriteExisting === true;
   const preserveRuntimeConfig = options.preserveRuntimeConfig === true;
-  const seeds = seedsForProfile(options.profile ?? "pilot");
+  const seeds = options.repos ?? [];
   return Effect.gen(function* () {
     const controlPlane = yield* NestorControlPlane;
     const existingInventory = yield* controlPlane.inventoryList({});
@@ -437,7 +231,7 @@ export function seedInitialPortfolio(
       }
       yield* controlPlane.configSet({
         key,
-        value: PILOT_RUNTIME_CONFIG[key],
+        value: resolveRuntimeConfigValue(key, options.configOverrides),
       });
       writtenConfigKeys.push(key);
     }
