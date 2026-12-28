@@ -25,7 +25,7 @@
 - **Hard security invariants:**
   - External contributor PRs are **never** checked out, built, or executed locally.
   - Cross-model reviews always enforce `review_family !== impl_family` inside `NestorDO`.
-  - Release workflows use the `heb-release` GitHub App token (`actions/create-github-app-token`), never `GITHUB_TOKEN`.
+  - Release workflows use the configured release GitHub App or Kazix OIDC token, never `GITHUB_TOKEN`.
 
 ## Toolchain
 
@@ -39,13 +39,13 @@
 
 ## Worktrees, branches, and pull requests
 
-- Every session works in its own worktree (`.worktrees/<branch>`) created from an up-to-date `main`. The main worktree (`/home/heb/GitHub/nestor`) always stays clean.
+- Every session works in its own worktree (`.worktrees/<branch>`) created from an up-to-date `main`. The main worktree always stays clean.
 - Never work directly on `main`: every change reaches `main` through a pull request, squash-merged, with the pull request title as the commit on `main`.
 - **One issue = one branch and one pull request** (aligned with `quadratique/SKILL.md`). When working on multiple issues in one session, create a new branch for each issue — stacked with `gh-stack` if dependent, or from `main` if independent — rather than growing one pull request across unrelated issues. When you start a subagent, tell it which branch and worktree it uses.
 - **Stack large or layered work with `gh stack`** ([`.agents/skills/gh-stack/SKILL.md`](.agents/skills/gh-stack/SKILL.md)): keep layers up to date by merging up, never rebasing. Never open a pull request to `main` that holds the commits of another open pull request.
 - Push the branch and open the pull request before the first handoff; its body states the evidence and carries `Refs: NEST-<n>`. Every handoff gives the clickable pull request URL.
 - Merge only after the user accepts the work, or when the user's current message says to merge without review (`implement`, `integrate`).
-- **"Merge" is atomic:** merge the pull request, update the main checkout (`git -C /home/heb/GitHub/nestor pull --ff-only origin main`), verify `main` and `origin/main` match, and remove the worktree once its last pull request is merged.
+- **"Merge" is atomic:** merge the pull request, update the main checkout (`git -C <main-checkout> pull --ff-only origin main`), verify `main` and `origin/main` match, and remove the worktree once its last pull request is merged.
 
 ## Projects
 
