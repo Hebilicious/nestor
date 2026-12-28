@@ -128,6 +128,7 @@ tasks:
       - ".reylo.yaml"
       - "vitest.config.ts"
       - "package.json"
+      - "/portfolio.example.json"
 
   model-check:
     description: "Verify the Nestor queue and lease state machine model with everystate."
