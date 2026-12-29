@@ -68,7 +68,7 @@ Example switching to custom release/docs tools and any Renovate config:
   "release": {
     "allowedBasenames": ["package.json", "CHANGELOG.md"],
     "allowedPathPrefixes": [".changeset/"],
-    "botLogins": ["github-actions[bot]"],
+    "botLogins": ["github-actions", "github-actions[bot]"],
     "branchPrefixes": ["changeset-release/"],
     "label": "Changesets",
     "titlePrefixes": ["release: version packages", "version packages"],

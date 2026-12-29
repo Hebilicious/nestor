@@ -26,7 +26,7 @@ Confirm each choice with the owner in one compact turn, presenting the built-in 
 | `docs.tool` | `"vaporpress"` (`@vaporpress/*`) | `"custom"` (configure `label`, `pathPrefixes`, `configBasenamePrefix`, `buildCheckPattern`, `instructions` for any docs tool such as VitePress, Starlight, or Docusaurus), or `"none"` |
 | `renovatePreset` | `"Hebilicious/renovate-config"` | `"<owner>/<preset-repo>"`, or `null` (accept any Renovate config) |
 | `blueprints` | `heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli` | Override any default or add custom slugs (`^[a-z0-9][a-z0-9-]*$`) with `templateRepo`, `requiredChecks`, and `expectedSkills` |
-| `release.botLogins` | Kazix default (`["kazix-app[bot]", "app/kazix-app", "kazix-app", ...]`) | Override when using a dedicated or legacy release GitHub App; kept strictly separate from issue trust |
+| `release.botLogins` | Kazix default (`["kazix-app[bot]", "app/kazix-app", "kazix-app", ...]`) | Override when using a dedicated or legacy release GitHub App (include both bare GraphQL login like `"my-app"` and REST `"my-app[bot]"`); kept strictly separate from issue trust |
 | `internalAccounts` / `trustedIssueBots` | `[]` (repo owner `OWNER` always trusted) | Add internal org accounts or trusted issue-opening bots (does not grant release auto-merge authority) |
 | `skills` | `sourceRepo: "Hebilicious/nestor"` | Point `sourceRepo`, `installCommand`, and `canonical` skill list at the owner's fork or skill set |
 
