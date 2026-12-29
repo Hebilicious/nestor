@@ -98,15 +98,15 @@ export {
   type NestorError,
 } from "@nestor/nestor/runtime";
 export {
-  FLEET_PORTFOLIO_SEEDS,
-  INITIAL_ARCHIVED_REPOS,
-  INITIAL_PORTFOLIO_SEEDS,
-  PILOT_RUNTIME_CONFIG,
+  DEFAULT_RUNTIME_CONFIG,
+  PortfolioConfigOverridesSchema,
+  PortfolioSeedFileSchema,
+  parsePortfolioSeedJson,
   seedInitialPortfolio,
   seedInitialPortfolioSync,
 } from "@nestor/nestor/seed";
 export type {
+  PortfolioSeedFile,
   SeedPortfolioOptions,
-  SeedPortfolioProfile,
   SeedPortfolioResult,
 } from "@nestor/nestor/seed";

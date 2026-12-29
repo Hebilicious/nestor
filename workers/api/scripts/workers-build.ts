@@ -20,7 +20,7 @@ export interface WorkersBuildPlan {
 }
 
 const VALID_STAGE_PATTERN = /^[A-Za-z0-9_-]+$/u;
-const DEFAULT_STAGE = "live_heb";
+const DEFAULT_STAGE = "prod";
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 const HELP_TEXT = `Usage: node workers/api/scripts/workers-build.ts [options]

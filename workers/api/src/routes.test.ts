@@ -378,14 +378,14 @@ testEffect(
 
       const primary = extractGitHubAppConfig({
         GITHUB_API_BASE_URL: "https://ghe.example.com/api/v3",
-        GITHUB_APP_ID: "Iv23lierXRciGQXCgOuJ",
+        GITHUB_APP_ID: "Iv23exampleAppClientId",
         GITHUB_APP_INSTALLATION_ID: "98765",
         GITHUB_APP_PRIVATE_KEY:
           "-----BEGIN PRIVATE KEY-----\\nLINE2\\n-----END PRIVATE KEY-----",
       });
       assert.deepEqual(primary, {
         apiBaseUrl: "https://ghe.example.com/api/v3",
-        appId: "Iv23lierXRciGQXCgOuJ",
+        appId: "Iv23exampleAppClientId",
         installationId: "98765",
         privateKeyPem:
           "-----BEGIN PRIVATE KEY-----\nLINE2\n-----END PRIVATE KEY-----",
@@ -396,11 +396,11 @@ testEffect(
         ASSETS: {},
         GITHUB_API_BASE_URL: undefined,
         GITHUB_APP_INSTALLATION_ID: "98765",
-        RELEASE_APP_CLIENT_ID: "Iv23lierXRciGQXCgOuJ",
+        RELEASE_APP_CLIENT_ID: "Iv23exampleAppClientId",
         RELEASE_APP_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\nABC\n",
       });
       assert.deepEqual(fallback, {
-        appId: "Iv23lierXRciGQXCgOuJ",
+        appId: "Iv23exampleAppClientId",
         installationId: "98765",
         privateKeyPem: "-----BEGIN PRIVATE KEY-----\nABC",
       });
@@ -438,7 +438,7 @@ function makeTestDoSqlStorage(db: DatabaseSync): DurableObjectSqlStorage {
 }
 
 testEffect(
-  "initializeNestorDoStorage seeds portfolio idempotently on cold start and preserves operator edits",
+  "initializeNestorDoStorage seeds default runtime config idempotently on cold start without auto-seeding repositories",
   () =>
     Effect.sync(() => {
       const db = new DatabaseSync(":memory:");
@@ -448,8 +448,8 @@ testEffect(
           sqlStorage,
           Date.parse("2026-12-09T00:00:00Z")
         );
-        assert.equal(firstInit.seedResult.seededRepos, 29);
-        assert.equal(firstInit.seedResult.configKeys.length, 4);
+        assert.equal(firstInit.seedResult.seededRepos, 0);
+        assert.equal(firstInit.seedResult.configKeys.length, 5);
 
         sqlStorage.transactionSync(() => {
           const tx = createSyncStoreTx(sqlStorage.sql);
@@ -459,7 +459,7 @@ testEffect(
             enabled: true,
             overrides: {},
             readmeTemplate: null,
-            repo: "Hebilicious/vaporpress",
+            repo: "acme/app",
             tier: "active",
             updatedAt: "2026-12-09T00:01:00Z",
           });
@@ -475,18 +475,9 @@ testEffect(
           Date.parse("2026-12-09T00:02:00Z")
         );
         assert.equal(secondInit.seedResult.seededRepos, 0);
-        assert.equal(secondInit.seedResult.skippedRepos, 29);
+        assert.equal(secondInit.seedResult.skippedRepos, 0);
         assert.deepEqual(secondInit.seedResult.configKeys, []);
-        assert.deepEqual(
-          [...secondInit.seedResult.enabledRepos].toSorted((a, b) =>
-            a.localeCompare(b)
-          ),
-          [
-            "Hebilicious/gommage",
-            "Hebilicious/vaporpress",
-            "Hebilicious/vue-query-nuxt",
-          ]
-        );
+        assert.deepEqual(secondInit.seedResult.enabledRepos, ["acme/app"]);
       } finally {
         db.close();
       }
@@ -539,7 +530,7 @@ testEffect(
       );
       assert.equal(fullDefault.dryRun, true);
       assert.equal(fullDefault.mode, "full");
-      assert.equal(fullDefault.stage, "live_heb");
+      assert.equal(fullDefault.stage, "prod");
       assert.equal(fullDefault.steps.length, 4);
     })
 );

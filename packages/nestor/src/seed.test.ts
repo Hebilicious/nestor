@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 
 import { Effect, Layer } from "effect";
 
 import { testEffect } from "../../../features/support/vitest-adapter.ts";
+import type { PolicySetInput } from "./contracts.ts";
 import {
   nestorControlPlaneLayer,
   unconfiguredDecisionClassifierLayer,
@@ -16,16 +18,36 @@ import {
 } from "./queue.ts";
 import { unconfiguredPackageVersionCheckerLayer } from "./release-verify.ts";
 import {
-  FLEET_PORTFOLIO_SEEDS,
-  INITIAL_ARCHIVED_REPOS,
-  INITIAL_PORTFOLIO_SEEDS,
-  PILOT_RUNTIME_CONFIG,
+  DEFAULT_RUNTIME_CONFIG,
+  parsePortfolioSeedJson,
   seedInitialPortfolio,
   seedInitialPortfolioSync,
 } from "./seed.ts";
 import { NestorControlPlane } from "./service.ts";
 import { NestorStore, nodeSqliteStoreLayer } from "./store.ts";
 import { emptyWorkspaceFileFetcherLayer } from "./workspace-discovery.ts";
+
+const SAMPLE_REPOS: readonly PolicySetInput[] = [
+  {
+    blueprint: "heb-stack",
+    enabled: true,
+    repo: "acme/core",
+    tier: "active",
+  },
+  {
+    blueprint: "ts-lib",
+    enabled: true,
+    overrides: { summarizeExternalPrs: true },
+    repo: "acme/sdk",
+    tier: "maintenance",
+  },
+  {
+    blueprint: null,
+    enabled: false,
+    repo: "acme/legacy",
+    tier: "unmaintained",
+  },
+];
 
 function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
   const db = new DatabaseSync(":memory:");
@@ -43,45 +65,87 @@ function makeInMemoryControlPlaneLayer(): Layer.Layer<NestorControlPlane> {
 }
 
 testEffect(
-  "INITIAL_PORTFOLIO_SEEDS matches all 29 managed repos with Pilot Phase 1+2 repos enabled and shadow automerge",
+  "DEFAULT_RUNTIME_CONFIG defaults to shadow automerge and seeding portfolio.example.json applies supplied config keys while preserving other operator settings",
   () =>
-    Effect.sync(() => {
-      assert.equal(INITIAL_PORTFOLIO_SEEDS.length, 29);
-      const uniqueSlugs = new Set(
-        INITIAL_PORTFOLIO_SEEDS.map((entry) => entry.repo)
+    Effect.gen(function* () {
+      assert.equal(DEFAULT_RUNTIME_CONFIG.automerge.mode, "shadow");
+      const raw = readFileSync(
+        new URL("../../../portfolio.example.json", import.meta.url),
+        "utf-8"
       );
-      assert.equal(uniqueSlugs.size, 29);
+      const parsed = parsePortfolioSeedJson(raw);
 
-      for (const archived of INITIAL_ARCHIVED_REPOS) {
-        assert.equal(uniqueSlugs.has(archived), false);
-      }
+      yield* seedInitialPortfolio();
 
-      const enabled = INITIAL_PORTFOLIO_SEEDS.filter(
-        (entry) => entry.enabled === true
+      const controlPlane = yield* NestorControlPlane;
+      yield* controlPlane.configSet({
+        key: "schedules",
+        value: {
+          laptopPollIntervalSeconds: 45,
+          leaseReaperMinutes: 10,
+          metricsCollectHourUtc: 6,
+          sweepIntervalMinutes: 30,
+        },
+      });
+      yield* controlPlane.configSet({
+        key: "automerge",
+        value: { minConfidence: 0.95, mode: "live" },
+      });
+
+      assert.ok(parsed.config !== undefined);
+      const applied = yield* seedInitialPortfolio({
+        configOverrides: parsed.config,
+        overwriteConfig: false,
+        overwriteExisting: false,
+        repos: parsed.repos,
+      });
+
+      assert.equal(applied.seededRepos, parsed.repos.length);
+      assert.deepEqual(
+        [...applied.configKeys].toSorted(),
+        Object.keys(parsed.config).toSorted()
       );
-      assert.deepEqual(enabled.map((entry) => entry.repo).toSorted(), [
-        "Hebilicious/gommage",
-        "Hebilicious/vue-query-nuxt",
-      ]);
-      const pilotP2 = enabled.find(
-        (entry) => entry.repo === "Hebilicious/vue-query-nuxt"
+
+      const automergeAfter = yield* controlPlane.configGet({
+        key: "automerge",
+      });
+      assert.equal(
+        automergeAfter.entries[0]?.value.mode,
+        parsed.config.automerge?.mode
       );
-      assert.equal(pilotP2?.blueprint, "nuxt-module");
-      assert.deepEqual(pilotP2?.overrides, { summarizeExternalPrs: true });
-      assert.equal(PILOT_RUNTIME_CONFIG.automerge.mode, "shadow");
-    })
+
+      const schedulesAfter = yield* controlPlane.configGet({
+        key: "schedules",
+      });
+      assert.equal(schedulesAfter.entries[0]?.value.sweepIntervalMinutes, 30);
+
+      const fleetApply = yield* seedInitialPortfolio({
+        configOverrides: parsed.config,
+        overwriteConfig: false,
+        overwriteExisting: true,
+        repos: parsed.repos,
+      });
+      assert.equal(fleetApply.seededRepos, parsed.repos.length);
+      const schedulesAfterFleet = yield* controlPlane.configGet({
+        key: "schedules",
+      });
+      assert.equal(
+        schedulesAfterFleet.entries[0]?.value.sweepIntervalMinutes,
+        30
+      );
+    }).pipe(Effect.provide(makeInMemoryControlPlaneLayer()))
 );
 
 testEffect(
-  "seedInitialPortfolio seeds all 29 repos idempotently, preserves operator edits by default, and resets on overwriteExisting",
+  "seedInitialPortfolio seeds default runtime config and optional repos idempotently, preserving operator edits until overwriteExisting",
   () =>
     Effect.gen(function* () {
-      const firstPass = yield* seedInitialPortfolio();
-      assert.equal(firstPass.seededRepos, 29);
+      const firstPass = yield* seedInitialPortfolio({ repos: SAMPLE_REPOS });
+      assert.equal(firstPass.seededRepos, 3);
       assert.equal(firstPass.skippedRepos, 0);
       assert.deepEqual([...firstPass.enabledRepos].toSorted(), [
-        "Hebilicious/gommage",
-        "Hebilicious/vue-query-nuxt",
+        "acme/core",
+        "acme/sdk",
       ]);
       assert.deepEqual(firstPass.configKeys, [
         "automerge",
@@ -93,34 +157,29 @@ testEffect(
 
       const controlPlane = yield* NestorControlPlane;
       const inventory = yield* controlPlane.inventoryList({});
-      assert.equal(inventory.items.length, 29);
+      assert.equal(inventory.items.length, 3);
 
-      const automergeEntry = yield* controlPlane.configGet({
-        key: "automerge",
-      });
-      assert.equal(automergeEntry.entries.length, 1);
-      assert.equal(automergeEntry.entries[0]?.value.mode, "shadow");
-
-      // Simulate operator calibrating automerge mode and enabling a second repo.
       yield* controlPlane.configSet({
         key: "automerge",
         value: { minConfidence: 0.9, mode: "live" },
       });
       yield* controlPlane.policySet({
-        blueprint: "heb-stack",
+        blueprint: "ts-lib",
         enabled: true,
-        repo: "Hebilicious/acidcat",
+        repo: "acme/extra",
         tier: "active",
       });
 
-      const idempotentPass = yield* seedInitialPortfolio();
+      const idempotentPass = yield* seedInitialPortfolio({
+        repos: SAMPLE_REPOS,
+      });
       assert.equal(idempotentPass.seededRepos, 0);
-      assert.equal(idempotentPass.skippedRepos, 29);
+      assert.equal(idempotentPass.skippedRepos, 3);
       assert.deepEqual(idempotentPass.configKeys, []);
       assert.deepEqual([...idempotentPass.enabledRepos].toSorted(), [
-        "Hebilicious/acidcat",
-        "Hebilicious/gommage",
-        "Hebilicious/vue-query-nuxt",
+        "acme/core",
+        "acme/extra",
+        "acme/sdk",
       ]);
 
       const afterIdempotentConfig = yield* controlPlane.configGet({
@@ -130,13 +189,10 @@ testEffect(
 
       const overwritePass = yield* seedInitialPortfolio({
         overwriteExisting: true,
+        repos: SAMPLE_REPOS,
       });
-      assert.equal(overwritePass.seededRepos, 29);
+      assert.equal(overwritePass.seededRepos, 3);
       assert.equal(overwritePass.skippedRepos, 0);
-      assert.deepEqual([...overwritePass.enabledRepos].toSorted(), [
-        "Hebilicious/gommage",
-        "Hebilicious/vue-query-nuxt",
-      ]);
 
       const resetConfig = yield* controlPlane.configGet({ key: "automerge" });
       assert.equal(resetConfig.entries[0]?.value.mode, "shadow");
@@ -144,7 +200,7 @@ testEffect(
 );
 
 testEffect(
-  "seedInitialPortfolioSync seeds synchronously inside a transaction and preserves operator edits on re-run",
+  "seedInitialPortfolioSync seeds only default runtime config on cold start when repos are omitted and preserves operator edits",
   () =>
     Effect.gen(function* () {
       const db = new DatabaseSync(":memory:");
@@ -156,7 +212,7 @@ testEffect(
             const first = yield* s.withSyncTx((tx) =>
               seedInitialPortfolioSync(tx, "2026-12-09T00:00:00Z")
             );
-            assert.equal(first.seededRepos, 29);
+            assert.equal(first.seededRepos, 0);
             assert.equal(first.configKeys.length, 5);
 
             yield* s.withSyncTx((tx) => {
@@ -166,7 +222,7 @@ testEffect(
                 enabled: true,
                 overrides: {},
                 readmeTemplate: null,
-                repo: "Hebilicious/acidcat",
+                repo: "acme/core",
                 tier: "active",
                 updatedAt: "2026-12-09T00:01:00Z",
               });
@@ -181,16 +237,9 @@ testEffect(
               seedInitialPortfolioSync(tx, "2026-12-09T00:02:00Z")
             );
             assert.equal(second.seededRepos, 0);
-            assert.equal(second.skippedRepos, 29);
+            assert.equal(second.skippedRepos, 0);
             assert.deepEqual(second.configKeys, []);
-            assert.deepEqual(
-              [...second.enabledRepos].toSorted((a, b) => a.localeCompare(b)),
-              [
-                "Hebilicious/acidcat",
-                "Hebilicious/gommage",
-                "Hebilicious/vue-query-nuxt",
-              ]
-            );
+            assert.deepEqual(second.enabledRepos, ["acme/core"]);
 
             const modeAfter = yield* s.withSyncTx(
               (tx) => tx.getRuntimeConfig("automerge")?.value.mode
@@ -204,75 +253,4 @@ testEffect(
         db.close();
       }
     })
-);
-
-testEffect(
-  "FLEET_PORTFOLIO_SEEDS covers all 31 audited repos and profile=fleet enables 25 active/wip/maintenance repos while preserving operator runtime config",
-  () =>
-    Effect.gen(function* () {
-      assert.equal(FLEET_PORTFOLIO_SEEDS.length, 31);
-      const uniqueRepos = new Set(
-        FLEET_PORTFOLIO_SEEDS.map((entry) => entry.repo)
-      );
-      assert.equal(uniqueRepos.size, 31);
-
-      const enabledFleet = FLEET_PORTFOLIO_SEEDS.filter(
-        (entry) => entry.enabled === true
-      );
-      const passiveFleet = FLEET_PORTFOLIO_SEEDS.filter(
-        (entry) => entry.enabled === false
-      );
-      assert.equal(enabledFleet.length, 25);
-      assert.equal(passiveFleet.length, 6);
-      assert.equal(
-        passiveFleet.every((entry) => entry.tier === "unmaintained"),
-        true
-      );
-      for (const archivedRepo of INITIAL_ARCHIVED_REPOS) {
-        assert.equal(
-          passiveFleet.some((entry) => entry.repo === archivedRepo),
-          true
-        );
-      }
-
-      const controlPlane = yield* NestorControlPlane;
-      yield* seedInitialPortfolio();
-      yield* controlPlane.configSet({
-        key: "automerge",
-        value: { minConfidence: 0.9, mode: "live" },
-      });
-
-      const fleetResult = yield* seedInitialPortfolio({
-        overwriteExisting: true,
-        preserveRuntimeConfig: true,
-        profile: "fleet",
-      });
-      assert.equal(fleetResult.seededRepos, 31);
-      assert.equal(fleetResult.enabledRepos.length, 25);
-      assert.deepEqual(fleetResult.configKeys, []);
-
-      const automergeAfter = yield* controlPlane.configGet({
-        key: "automerge",
-      });
-      assert.equal(automergeAfter.entries[0]?.value.mode, "live");
-
-      const inventory = yield* controlPlane.inventoryList({});
-      assert.equal(inventory.items.length, 31);
-      assert.equal(
-        inventory.items.filter((item) => item.tier === "active" && item.enabled)
-          .length,
-        8
-      );
-      assert.equal(
-        inventory.items.filter((item) => item.tier === "wip" && item.enabled)
-          .length,
-        1
-      );
-      assert.equal(
-        inventory.items.filter(
-          (item) => item.tier === "maintenance" && item.enabled
-        ).length,
-        16
-      );
-    }).pipe(Effect.provide(makeInMemoryControlPlaneLayer()))
 );

@@ -1,14 +1,18 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import { NodeRuntime } from "@effect/platform-node";
 import {
-  FLEET_PORTFOLIO_SEEDS,
-  INITIAL_ARCHIVED_REPOS,
   InventoryListOutputSchema,
   MetricsOverviewOutputSchema,
   NestorControlPlane,
   NestorStorageErrorSchema,
+  parsePortfolioSeedJson,
   seedInitialPortfolio,
+} from "@nestor/acidcat/nestor";
+import type {
+  PortfolioSeedFile,
+  SeedPortfolioOptions,
 } from "@nestor/acidcat/nestor";
 import {
   nestorControlPlaneMcpLayer,
@@ -80,6 +84,33 @@ function toLiveOpsError(cause: unknown): LiveOpsError {
     return new LiveOpsError({ message: cause.reason });
   }
   return new LiveOpsError({ message: String(cause) });
+}
+
+function readFlagValue(argv: readonly string[], flag: string): string | null {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === flag) {
+      const next = argv[index + 1];
+      return next !== undefined && !next.startsWith("-") ? next : null;
+    }
+    if (arg !== undefined && arg.startsWith(`${flag}=`)) {
+      const value = arg.slice(flag.length + 1);
+      return value.length > 0 ? value : null;
+    }
+  }
+  return null;
+}
+
+function loadPortfolioFile(
+  filePath: string
+): Effect.Effect<PortfolioSeedFile, LiveOpsError> {
+  return Effect.tryPromise({
+    catch: toLiveOpsError,
+    try: async () => {
+      const raw = await readFile(filePath, "utf-8");
+      return parsePortfolioSeedJson(raw);
+    },
+  });
 }
 
 function baseOriginFromConfig(config: RemoteMcpConfig): string {
@@ -306,10 +337,40 @@ function requireConfigFromEnv(): Effect.Effect<RemoteMcpConfig, LiveOpsError> {
   });
 }
 
-function runSeedCommand(overwriteExisting: boolean) {
+function buildSeedOptionsFromFile(
+  file: PortfolioSeedFile,
+  base: {
+    readonly overwriteConfig?: boolean;
+    readonly overwriteExisting: boolean;
+    readonly preserveRuntimeConfig?: boolean;
+  }
+): SeedPortfolioOptions {
+  if (file.config === undefined) {
+    return {
+      ...base,
+      repos: file.repos,
+    };
+  }
+  return {
+    ...base,
+    configOverrides: file.config,
+    repos: file.repos,
+  };
+}
+
+function runSeedCommand(overwriteExisting: boolean, filePath: string | null) {
   return Effect.gen(function* () {
     const config = yield* requireConfigFromEnv();
-    const result = yield* seedInitialPortfolio({ overwriteExisting }).pipe(
+    const portfolioFile =
+      filePath === null ? null : yield* loadPortfolioFile(filePath);
+    const options: SeedPortfolioOptions =
+      portfolioFile === null
+        ? { overwriteConfig: overwriteExisting, overwriteExisting }
+        : buildSeedOptionsFromFile(portfolioFile, {
+            overwriteConfig: false,
+            overwriteExisting,
+          });
+    const result = yield* seedInitialPortfolio(options).pipe(
       Effect.provide(nestorControlPlaneMcpLayer(config)),
       Effect.mapError(toLiveOpsError)
     );
@@ -326,7 +387,7 @@ function runSeedCommand(overwriteExisting: boolean) {
   });
 }
 
-function runVerifyCommand(liveSync: boolean) {
+function runVerifyCommand(liveSync: boolean, explicitRepo: string | null) {
   return Effect.gen(function* () {
     const config = yield* requireConfigFromEnv();
     const mcpChecks = yield* Effect.gen(function* () {
@@ -341,34 +402,32 @@ function runVerifyCommand(liveSync: boolean) {
         .filter((item) => item.enabled)
         .map((item) => item.repo)
         .toSorted();
-      assert.deepEqual(
-        enabledRepos,
-        ["Hebilicious/gommage", "Hebilicious/vue-query-nuxt"],
-        `Expected Pilot Phase 1+2 repos enabled, got ${JSON.stringify(enabledRepos)}`
-      );
-      const automerge = configEntries.entries.find(
-        (entry) => entry.key === "automerge"
-      );
-      assert.equal(
-        automerge?.value.mode,
-        "shadow",
-        "Expected automerge.mode to equal 'shadow'"
-      );
 
       let syncReport: {
         readonly collectedRepos: number;
+        readonly repo: string;
         readonly sweptRepos: number;
       } | null = null;
       if (liveSync) {
+        const targetRepo = explicitRepo ?? enabledRepos[0] ?? null;
+        if (targetRepo === null) {
+          return yield* Effect.fail(
+            new LiveOpsError({
+              message:
+                "Live sync requires --repo <owner/name> or at least one enabled repository in Nestor inventory.",
+            })
+          );
+        }
         const metricsResult = yield* cp.metricsCollect({
-          repo: "Hebilicious/gommage",
+          repo: targetRepo,
         });
         const sweepResult = yield* cp.sweepRun({
           dryRun: true,
-          repo: "Hebilicious/gommage",
+          repo: targetRepo,
         });
         syncReport = {
           collectedRepos: metricsResult.collectedRepos,
+          repo: targetRepo,
           sweptRepos: sweepResult.sweptRepos,
         };
       }
@@ -408,52 +467,66 @@ function runVerifyCommand(liveSync: boolean) {
   });
 }
 
-function runOnboardFleetCommand(apply: boolean, runSync: boolean) {
+function runOnboardFleetCommand(
+  filePath: string | null,
+  apply: boolean,
+  runSync: boolean
+) {
   return Effect.gen(function* () {
-    const archivedSet = new Set<string>(INITIAL_ARCHIVED_REPOS);
-    const active = FLEET_PORTFOLIO_SEEDS.filter(
-      (entry) => entry.tier === "active"
-    ).map((entry) => entry.repo);
-    const wip = FLEET_PORTFOLIO_SEEDS.filter(
-      (entry) => entry.tier === "wip"
-    ).map((entry) => entry.repo);
-    const maintenance = FLEET_PORTFOLIO_SEEDS.filter(
-      (entry) => entry.tier === "maintenance"
-    ).map((entry) => entry.repo);
-    const unmaintained = FLEET_PORTFOLIO_SEEDS.filter(
-      (entry) => entry.tier === "unmaintained" && !archivedSet.has(entry.repo)
-    ).map((entry) => entry.repo);
-    const archivedPassive = FLEET_PORTFOLIO_SEEDS.filter((entry) =>
-      archivedSet.has(entry.repo)
-    ).map((entry) => entry.repo);
+    if (filePath === null) {
+      return yield* Effect.fail(
+        new LiveOpsError({
+          message:
+            "Missing --file <portfolio.json>. Copy portfolio.example.json and pass --file <path>.",
+        })
+      );
+    }
+    const portfolio = yield* loadPortfolioFile(filePath);
+    const active = portfolio.repos
+      .filter((entry) => entry.tier === "active")
+      .map((entry) => entry.repo);
+    const wip = portfolio.repos
+      .filter((entry) => entry.tier === "wip")
+      .map((entry) => entry.repo);
+    const maintenance = portfolio.repos
+      .filter((entry) => entry.tier === "maintenance")
+      .map((entry) => entry.repo);
+    const unmaintained = portfolio.repos
+      .filter((entry) => entry.tier === "unmaintained")
+      .map((entry) => entry.repo);
+    const enabledCount = portfolio.repos.filter(
+      (entry) => entry.enabled === true
+    ).length;
 
     if (!apply) {
       process.stdout.write(
         `${JSON.stringify({
           action: "onboard-fleet",
           apply: false,
-          enabledCount: active.length + wip.length + maintenance.length,
-          passiveCount: unmaintained.length + archivedPassive.length,
+          enabledCount,
+          file: filePath,
+          passiveCount: portfolio.repos.length - enabledCount,
           reposByTier: {
             active,
-            archivedPassive,
             maintenance,
             unmaintained,
             wip,
           },
-          totalRepos: FLEET_PORTFOLIO_SEEDS.length,
+          totalRepos: portfolio.repos.length,
         })}\n`
       );
-      return;
+      return yield* Effect.void;
     }
 
     const config = yield* requireConfigFromEnv();
     const outcome = yield* Effect.gen(function* () {
-      const seeded = yield* seedInitialPortfolio({
-        overwriteExisting: true,
-        preserveRuntimeConfig: true,
-        profile: "fleet",
-      });
+      const seeded = yield* seedInitialPortfolio(
+        buildSeedOptionsFromFile(portfolio, {
+          overwriteConfig: false,
+          overwriteExisting: true,
+          preserveRuntimeConfig: portfolio.config === undefined,
+        })
+      );
       if (!runSync) {
         return { metrics: null, seeded, synced: null };
       }
@@ -471,36 +544,41 @@ function runOnboardFleetCommand(apply: boolean, runSync: boolean) {
         action: "onboard-fleet",
         apply: true,
         endpoint: config.endpoint,
+        file: filePath,
         metrics: outcome.metrics,
         seededRepos: outcome.seeded.seededRepos,
         synced: outcome.synced,
       })}\n`
     );
+    return yield* Effect.void;
   });
 }
 
-function selectLiveOpsProgram(subcommand: string | undefined) {
+function selectLiveOpsProgram(argv: readonly string[]) {
+  const [subcommand] = argv;
+  const filePath = readFlagValue(argv, "--file");
+  const repo = readFlagValue(argv, "--repo");
   if (subcommand === "seed") {
-    return runSeedCommand(process.argv.includes("--overwrite"));
+    return runSeedCommand(argv.includes("--overwrite"), filePath);
   }
   if (subcommand === "verify") {
-    return runVerifyCommand(process.argv.includes("--live-sync"));
+    return runVerifyCommand(argv.includes("--live-sync"), repo);
   }
   if (subcommand === "onboard-fleet") {
     return runOnboardFleetCommand(
-      process.argv.includes("--apply"),
-      process.argv.includes("--sync")
+      filePath,
+      argv.includes("--apply"),
+      argv.includes("--sync")
     );
   }
   return Effect.fail(
     new LiveOpsError({
       message:
-        "Usage: node scripts/live-ops.ts <seed [--overwrite] | verify [--live-sync] | onboard-fleet [--apply] [--sync]>",
+        "Usage: node scripts/live-ops.ts <seed [--file <portfolio.json>] [--overwrite] | verify [--repo <owner/name>] [--live-sync] | onboard-fleet --file <portfolio.json> [--apply] [--sync]>",
     })
   );
 }
 
-const [subcommand] = process.argv.slice(2);
-const program = selectLiveOpsProgram(subcommand);
+const program = selectLiveOpsProgram(process.argv.slice(2));
 
 NodeRuntime.runMain(program);

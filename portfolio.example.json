@@ -1,0 +1,53 @@
+{
+  "config": {
+    "automerge": {
+      "minConfidence": 0.85,
+      "mode": "shadow"
+    },
+    "conventions": {
+      "docs": {
+        "tool": "vaporpress"
+      },
+      "release": {
+        "tool": "kazix"
+      },
+      "renovatePreset": "Hebilicious/renovate-config"
+    }
+  },
+  "repos": [
+    {
+      "blueprint": "heb-stack",
+      "enabled": true,
+      "repo": "your-org/core-app",
+      "tier": "active"
+    },
+    {
+      "blueprint": "ts-lib",
+      "enabled": true,
+      "overrides": {
+        "summarizeExternalPrs": true
+      },
+      "repo": "your-org/my-library",
+      "tier": "maintenance"
+    },
+    {
+      "blueprint": "rust-cli",
+      "enabled": false,
+      "overrides": {
+        "upstreamSource": {
+          "kind": "copybara",
+          "path": "packages/cli",
+          "repo": "your-org/monorepo"
+        }
+      },
+      "repo": "your-org/exported-cli",
+      "tier": "maintenance"
+    },
+    {
+      "blueprint": null,
+      "enabled": false,
+      "repo": "your-org/legacy-tool",
+      "tier": "unmaintained"
+    }
+  ]
+}

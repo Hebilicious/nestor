@@ -215,10 +215,24 @@ const manifest: ExecutableFeatureManifest<PilotPhase2World> = {
       noStepArguments,
       (world) =>
         Effect.gen(function* () {
-          const seeded = yield* seedInitialPortfolio().pipe(
-            Effect.provide(buildWorldLayer(world))
-          );
-          assert.equal(seeded.seededRepos, 29);
+          const seeded = yield* seedInitialPortfolio({
+            repos: [
+              {
+                blueprint: "heb-stack",
+                enabled: true,
+                repo: "Hebilicious/gommage",
+                tier: "active",
+              },
+              {
+                blueprint: "nuxt-module",
+                enabled: true,
+                overrides: { summarizeExternalPrs: true },
+                repo: "Hebilicious/vue-query-nuxt",
+                tier: "maintenance",
+              },
+            ],
+          }).pipe(Effect.provide(buildWorldLayer(world)));
+          assert.equal(seeded.seededRepos, 2);
           assert.deepEqual([...seeded.enabledRepos].toSorted(), [
             "Hebilicious/gommage",
             "Hebilicious/vue-query-nuxt",
