@@ -217,7 +217,7 @@ function buildBlockedJobReportInput(
 function buildBlockedExternalReportInput(job: ClaimedJob): JobsReportInput {
   return buildBlockedJobReportInput(
     job,
-    "Blocked: external contributor PRs must never be checked out or executed locally."
+    "Blocked: external contributor PRs must never be checked out or executed locally. If this is a same-repository automation bot PR, add its login to runtime_config['conventions'] (release.botLogins or internalAccounts) via nestor_config_set."
   );
 }
 
@@ -261,7 +261,7 @@ function buildBlockedUntrustedIssueReportInput(
 ): JobsReportInput {
   return buildBlockedJobReportInput(
     job,
-    "Blocked: unapproved external-author issue cannot execute on laptop without owner confirmation."
+    "Blocked: unapproved external-author issue cannot execute on laptop without owner confirmation. If this is a trusted automation bot, add its login to runtime_config['conventions'].trustedIssueBots via nestor_config_set."
   );
 }
 
