@@ -1,6 +1,6 @@
 ---
 name: nestor-configure
-description: Configure a self-hosted Nestor instance and author tailored maintenance prompts. Use when onboarding repositories, switching release or docs tools (Kazix, Changesets, release-please, VaporPress, VitePress, Starlight, Docusaurus), defining custom blueprints or Renovate presets, or generating custom briefing, review, and project maintenance prompts.
+description: Configure a self-hosted Nestor instance and author tailored maintenance prompts. Use when onboarding repositories, keeping Kazix/VaporPress defaults or configuring custom release/docs tools, defining custom blueprints or Renovate presets, authorizing custom release or issue bots, or generating custom briefing, review, and project maintenance prompts.
 ---
 
 # Configure Nestor and author prompts
@@ -22,15 +22,15 @@ Confirm each choice with the owner in one compact turn, presenting the built-in 
 
 | Setting (`conventions.*`) | Built-in default | Alternatives |
 | --- | --- | --- |
-| `release.tool` | `"kazix"` (`Hebilicious/kazix` + `kazix-app`) | `"changesets"`, `"release-please"`, `"custom"`, `"none"` |
-| `docs.tool` | `"vaporpress"` (`@vaporpress/*`) | `"vitepress"`, `"starlight"`, `"docusaurus"`, `"custom"`, `"none"` |
+| `release.tool` | `"kazix"` (`Hebilicious/kazix` + `kazix-app`) | `"custom"` (configure `label`, `botLogins`, `branchPrefixes`, `titlePrefixes`, `allowedBasenames`, `allowedPathPrefixes`, `workflowMarkers`, `instructions` for any tool such as Changesets or release-please), or `"none"` |
+| `docs.tool` | `"vaporpress"` (`@vaporpress/*`) | `"custom"` (configure `label`, `pathPrefixes`, `configBasenamePrefix`, `buildCheckPattern`, `instructions` for any docs tool such as VitePress, Starlight, or Docusaurus), or `"none"` |
 | `renovatePreset` | `"Hebilicious/renovate-config"` | `"<owner>/<preset-repo>"`, or `null` (accept any Renovate config) |
 | `blueprints` | `heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli` | Override any default or add custom slugs (`^[a-z0-9][a-z0-9-]*$`) with `templateRepo`, `requiredChecks`, and `expectedSkills` |
-| `release.botLogins` | Preset default (`["kazix-app[bot]", "app/kazix-app", "kazix-app"]`) | Override when using a dedicated or legacy release GitHub App; kept strictly separate from issue trust |
+| `release.botLogins` | Kazix default (`["kazix-app[bot]", "app/kazix-app", "kazix-app", ...]`) | Override when using a dedicated or legacy release GitHub App; kept strictly separate from issue trust |
 | `internalAccounts` / `trustedIssueBots` | `[]` (repo owner `OWNER` always trusted) | Add internal org accounts or trusted issue-opening bots (does not grant release auto-merge authority) |
 | `skills` | `sourceRepo: "Hebilicious/nestor"` | Point `sourceRepo`, `installCommand`, and `canonical` skill list at the owner's fork or skill set |
 
-When switching `release.tool` or `docs.tool` to a built-in preset, set only the `tool` field unless the owner needs custom `botLogins`, `branchPrefixes`, `allowedBasenames`, `allowedPathPrefixes`, `workflowMarkers`, `pathPrefixes`, or `buildCheckPattern`.
+When using `"kazix"` or `"vaporpress"`, omit extra fields unless the owner needs an override (such as adding a legacy release App login to `release.botLogins`). When using `"custom"`, fill in the exact bot logins, branch/title prefixes, allowed paths, workflow markers, or docs build check regex detected in step 1. Unrecognized same-repository bot PRs or bot issues fail closed with a message naming the exact `conventions` field to set via `nestor_config_set`.
 
 Completion criterion: every field in `conventions` is either accepted at its default or explicitly overridden.
 

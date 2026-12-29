@@ -25,7 +25,7 @@
 
 ## 2. Portfolio Lifecycle Tiers & Configurable Conventions
 
-Repositories are enrolled via `nestor.policy.set` or a portfolio JSON file (see `portfolio.example.json`) rather than hardcoded in Durable Object initialization. Runtime conventions (`runtime_config['conventions']`) default to open-source tools from the ecosystem (`Kazix`, `VaporPress`, `Hebilicious/renovate-config`, `heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli`) and can be switched without code changes or redeploys (`changesets`, `release-please`, `vitepress`, `starlight`, `docusaurus`, `custom`, `none`, custom blueprints, trusted bots, and prompt additions).
+Repositories are enrolled via `nestor.policy.set` or a portfolio JSON file (see `portfolio.example.json`) rather than hardcoded in Durable Object initialization. Runtime conventions (`runtime_config['conventions']`) default to open-source tools from the ecosystem (`Kazix`, `VaporPress`, `Hebilicious/renovate-config`, `heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli`) and can be switched without code changes or redeploys (`release.tool`: `kazix` | `custom` | `none`; `docs.tool`: `vaporpress` | `custom` | `none`; custom blueprints, trusted bots, and prompt additions).
 
 ### Maintenance Tiers (4 User Policies + Derived `archived`)
 
@@ -68,7 +68,7 @@ An approved modernization includes adapting the template’s hidden files, writi
 2. **GitHub App Credential & Release Automation**:
    - Configure a GitHub App (`GITHUB_APP_ID`, `GITHUB_APP_INSTALLATION_ID`, `GITHUB_APP_PRIVATE_KEY`, installed on managed repos with `contents`, `pull requests`, `issues`, and `workflows` write access plus `metadata`, `checks`, and `statuses` read access — `checks: read` and `statuses: read` are required to read GraphQL `statusCheckRollup` on private repositories) as Nestor's control-plane GitHub App.
    - The Worker mints short-lived installation tokens from the configured GitHub App (stored as an Alchemy secret) to label, comment, enable native GitHub auto-merge, and read repo state. Multi-repo GraphQL snapshot batches isolate per-repo errors by alias path so one inaccessible or deleted repository cannot stall the fleet sweep while single-repo calls, unattributed errors, and all-failing batches still fail loudly.
-   - By default, repositories use **`Hebilicious/kazix`** (`kazix.pkl` / `.kazix/config.json` / `kazix.json` + hosted `kazix-app` OIDC `/token` exchange), while `runtime_config['conventions'].release` lets maintainers switch cleanly to Changesets, release-please, custom release workflows, or no release checks.
+   - By default, repositories use **`Hebilicious/kazix`** (`kazix.pkl` / `.kazix/config.json` / `kazix.json` + hosted `kazix-app` OIDC `/token` exchange), while `runtime_config['conventions'].release` lets maintainers switch cleanly to `custom` (for any other release tool) or `none`.
 
 ### Modular Orchestrator Boundary (Zero T3 Connect, Pure Pull)
 
@@ -294,14 +294,14 @@ Every PR class has **exactly one** merge owner, and Nestor always uses GitHub's 
 | :-- | :-- | :-- |
 | **Renovate Security Alerts** (`vulnerabilityAlerts`) | **Renovate directly** (`automerge: true`) | Green required CI + branch protection |
 | **Renovate dependency updates** | **Nestor** | For a trusted bot on the default branch, require green CI, mergeability, resolved reviews and a complete diff for this revision. Clef 2 evaluates the actual patch, including workflow changes and major upgrades. Only an eligible auto-merge verdict meeting the configured threshold can enable auto-merge for that head. Nestor excludes auth, crypto, security and secret paths before fetching patches. Line counts never decide eligibility. Verify the full file inventory, then omit generated lockfiles and their counts. Lockfile-only changes require review. When Clef reports a context overflow, send the same patch and description to Gemini Decision 1 through the Workers AI binding (262,144 tokens). Insufficient gateway credits or a failed classification leave the PR for review. |
-| **Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`, or configured `changeset-release/*` / `release-please--*` / custom branch prefixes) | **Nestor** | Deterministic check (only configured release manifests, changelogs, and release notes touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
+| **Release PRs** (`kazix-release/<base>` by `kazix-app` / `kazix`, or configured `custom` branch/title prefixes by `release.botLogins`) | **Nestor** | Deterministic check (only configured release manifests, changelogs, and release notes touched + green CI) -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Nestor Agent PRs** (bugfix / docs / tooling) | **Nestor** | Green CI + cross-model review approved + complete diff evaluated by `Clef 2` -> native GitHub auto-merge bound to `expectedHeadOid` |
 | **Clef review or block decisions, insufficient confidence** | **Human** | Surfaces in per-project digest under _"Worth your review"_ |
 | **External Contributor PRs** | **Human** _(except trivial `*.md` <50 LOC)_ | **NEVER run locally**; CI + `Clef` summary in digest |
 
 ### Automatic Releases (Default: `Hebilicious/kazix` + `kazix-app` OIDC; Configurable)
 
-- By default, repositories declare release configuration in `kazix.pkl` (committed with `.kazix/config.json`) or `kazix.json`, record release notes via `kazix note add`, and use hosted **`kazix-app`** (`POST /webhook` on push and `POST /token` Actions OIDC exchange with zero per-repo release secrets) to open/update `kazix-release/<base>` PRs. Maintainers can switch `runtime_config['conventions'].release.tool` to `changesets`, `release-please`, `custom`, or `none`.
+- By default, repositories declare release configuration in `kazix.pkl` (committed with `.kazix/config.json`) or `kazix.json`, record release notes via `kazix note add`, and use hosted **`kazix-app`** (`POST /webhook` on push and `POST /token` Actions OIDC exchange with zero per-repo release secrets) to open/update `kazix-release/<base>` PRs. Maintainers can switch `runtime_config['conventions'].release.tool` to `custom` (configuring their own bot logins, branch/title prefixes, allowed files, and workflow markers) or `none`. Unrecognized same-repository bot PRs or bot issues fail closed with a reason naming the exact `conventions` key to configure via `nestor_config_set`.
 - When Nestor enables auto-merge on a green configured release PR, GitHub merges it on green CI -> release CI cuts GitHub Releases and publishes updated versions via registry Trusted Publishing -> Nestor verifies the expected registry versions appeared and logs a single `released` bullet in the project digest.
 
 ---

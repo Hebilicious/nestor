@@ -44,23 +44,37 @@ moon run cli:daemon -- --inbox
 
 Nestor promotes open-source defaults from the ecosystem — [Kazix](https://github.com/Hebilicious/kazix) for releases, [VaporPress](https://github.com/Hebilicious/vaporpress) for docs, [`Hebilicious/renovate-config`](https://github.com/Hebilicious/renovate-config) for Renovate, and built-in blueprints (`heb-stack`, `nuxt-module`, `ts-lib`, `rust-cli`). You can switch any of them at runtime through `runtime_config['conventions']` (`nestor_config_set`) without editing code or redeploying:
 
-- **Release tool (`conventions.release.tool`)**: `"kazix"` (default), `"changesets"`, `"release-please"`, `"custom"`, or `"none"`.
-- **Docs tool (`conventions.docs.tool`)**: `"vaporpress"` (default), `"vitepress"`, `"starlight"`, `"docusaurus"`, `"custom"`, or `"none"`.
+- **Release tool (`conventions.release.tool`)**: `"kazix"` (default), `"custom"`, or `"none"`. With `"custom"`, configure `label`, `botLogins`, `branchPrefixes`, `titlePrefixes`, `allowedBasenames`, `allowedPathPrefixes`, `workflowMarkers`, and `instructions` for any release tool (such as Changesets, release-please, or a custom workflow).
+- **Docs tool (`conventions.docs.tool`)**: `"vaporpress"` (default), `"custom"`, or `"none"`. With `"custom"`, configure `label`, `pathPrefixes`, `configBasenamePrefix`, `buildCheckPattern`, and `instructions` for any documentation tool (such as VitePress, Starlight, or Docusaurus).
 - **Renovate preset (`conventions.renovatePreset`)**: `"Hebilicious/renovate-config"` (default), any preset string, or `null` to accept any Renovate config.
 - **Blueprints (`conventions.blueprints`)**: override built-in blueprints or add custom slugs with `templateRepo`, `requiredChecks`, and `expectedSkills`.
-- **Trusted accounts & bots (`conventions.release.botLogins`, `conventions.trustedIssueBots`, `conventions.internalAccounts`)**: authorize dedicated release GitHub Apps separately from trusted issue bots and internal organization accounts. Existing deployments upgrading from a custom release App should add its bot login to `conventions.release.botLogins` (and `conventions.trustedIssueBots` if it opens issues).
+- **Trusted accounts & bots (`conventions.release.botLogins`, `conventions.trustedIssueBots`, `conventions.internalAccounts`)**: authorize dedicated release GitHub Apps separately from trusted issue bots and internal organization accounts. Unrecognized same-repository bot PRs or bot issues fail closed with a message naming the exact `runtime_config['conventions']` field to configure via `nestor_config_set`.
 - **Custom prompts (`conventions.prompts`)**: append custom rules via `briefingExtra`, `maintenanceExtra`, `modernizationExtra`, and `reviewExtra`.
 - **Model pools (`runtime_config['models']`)**: configure your own implementation and cross-model review providers and model IDs.
 
-Example switching to Changesets, VitePress, and any Renovate config:
+Example switching to custom release/docs tools and any Renovate config:
 
 ```json
 {
-  "docs": { "tool": "vitepress" },
+  "docs": {
+    "buildCheckPattern": "vitepress|docs[-_:\\s/]*build",
+    "label": "VitePress",
+    "pathPrefixes": ["docs/", ".vitepress/"],
+    "tool": "custom"
+  },
   "prompts": {
     "briefingExtra": "Flag any Node 22 or ESM compatibility regressions first."
   },
-  "release": { "tool": "changesets" },
+  "release": {
+    "allowedBasenames": ["package.json", "CHANGELOG.md"],
+    "allowedPathPrefixes": [".changeset/"],
+    "botLogins": ["github-actions[bot]"],
+    "branchPrefixes": ["changeset-release/"],
+    "label": "Changesets",
+    "titlePrefixes": ["release: version packages", "version packages"],
+    "tool": "custom",
+    "workflowMarkers": ["changesets/action"]
+  },
   "renovatePreset": null
 }
 ```
