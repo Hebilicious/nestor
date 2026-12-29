@@ -1,5 +1,8 @@
 # Nestor
 
+> [!WARNING]
+> **Experimental & work in progress.** Nestor is under active development; configuration schemas, skills, and CLI/Worker interfaces may change without notice.
+
 Open-source repository caretaker: an always-on Cloudflare Durable Object control plane (AcidCat `/mcp`, `/rpc`, minimal Vue 3.6 Vapor dashboard, DO SQLite via `reylo`, Workers AI classification) paired with a pull-only local orchestrator.
 
 Nestor monitors your GitHub repositories, triages issues and pull requests, evaluates safe dependency and release PRs for GitHub auto-merge, tracks multi-registry downloads (npm, crates.io, PyPI, JSR), and delivers per-project digests and inbox briefings.
