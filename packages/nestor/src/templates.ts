@@ -56,7 +56,7 @@ export function expectedSkillsForBlueprint(
   return conventions.skills.canonical;
 }
 
-export const NESTOR_SKILL_VERSION = 2;
+export const NESTOR_SKILL_VERSION = 3;
 
 export function needsNestorSkill(
   files: Pick<GitHubRepoFilesSummary, "nestorSkillText" | "agentsMdText">
