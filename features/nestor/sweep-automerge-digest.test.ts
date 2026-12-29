@@ -529,7 +529,18 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
         return withCatalog(world, async (catalog) => {
           const res = await catalog.nestor.config.set.execute({
             key: "conventions",
-            value: { release: { tool: "changesets" } },
+            value: {
+              release: {
+                allowedBasenames: ["package.json", "CHANGELOG.md"],
+                allowedPathPrefixes: [".changeset/"],
+                botLogins: ["github-actions[bot]"],
+                branchPrefixes: ["changeset-release/"],
+                label: "Changesets",
+                titlePrefixes: ["release: version packages"],
+                tool: "custom",
+                workflowMarkers: ["changesets/action"],
+              },
+            },
           });
           assert.equal(res.ok, true);
         });

@@ -5,8 +5,6 @@ import type { BlueprintCheckId, BlueprintKind } from "./contracts.ts";
 
 export const ReleaseToolKindSchema = Schema.Literals([
   "kazix",
-  "changesets",
-  "release-please",
   "custom",
   "none",
 ]);
@@ -14,9 +12,6 @@ export type ReleaseToolKind = typeof ReleaseToolKindSchema.Type;
 
 export const DocsToolKindSchema = Schema.Literals([
   "vaporpress",
-  "vitepress",
-  "starlight",
-  "docusaurus",
   "custom",
   "none",
 ]);
@@ -39,6 +34,7 @@ export const ReleaseConventionsInputSchema = Schema.Struct({
   branchPrefixes: Schema.optionalKey(Schema.Array(Schema.String)),
   instructions: Schema.optionalKey(Schema.NullOr(Schema.String)),
   label: Schema.optionalKey(Schema.String),
+  titlePrefixes: Schema.optionalKey(Schema.Array(Schema.String)),
   tool: Schema.optionalKey(ReleaseToolKindSchema),
   workflowMarkers: Schema.optionalKey(Schema.Array(Schema.String)),
 });
@@ -86,6 +82,7 @@ export interface ReleaseConventionsConfig {
   readonly branchPrefixes: readonly string[];
   readonly instructions: string | null;
   readonly label: string;
+  readonly titlePrefixes: readonly string[];
   readonly tool: ReleaseToolKind;
   readonly workflowMarkers: readonly string[];
 }
@@ -127,24 +124,6 @@ export interface ConventionsConfig {
 export const RELEASE_TOOL_PRESETS: Readonly<
   Record<ReleaseToolKind, ReleaseConventionsConfig>
 > = {
-  changesets: {
-    allowLegacyChangesets: true,
-    allowedBasenames: ["package.json", "CHANGELOG.md"],
-    allowedPathPrefixes: [".changeset/"],
-    botLogins: [
-      "github-actions",
-      "github-actions[bot]",
-      "app/github-actions",
-      "changeset-bot",
-      "changeset-bot[bot]",
-    ],
-    branchPrefixes: ["changeset-release/"],
-    instructions:
-      "If changing publishable code or packages, add a changeset file under `.changeset/*.md` describing the bump and user-facing change.",
-    label: "Changesets",
-    tool: "changesets",
-    workflowMarkers: ["changesets/action", "create-github-app-token"],
-  },
   custom: {
     allowLegacyChangesets: false,
     allowedBasenames: [
@@ -161,6 +140,7 @@ export const RELEASE_TOOL_PRESETS: Readonly<
     instructions:
       "Update version metadata or release notes according to the repository's documented release workflow.",
     label: "Release",
+    titlePrefixes: [],
     tool: "custom",
     workflowMarkers: ["create-github-app-token"],
   },
@@ -187,6 +167,7 @@ export const RELEASE_TOOL_PRESETS: Readonly<
     instructions:
       'If changing code or packages in a Kazix repository (where `kazix.pkl`, `kazix.json`, or `.kazix/config.json` is present), record a release note via `kazix note add --name <slug> --kind <fix|feature|improvement> --summary "<summary>" --changes <pkg>:<patch|minor>` and validate with `kazix check`; fall back to `.changeset/*.md` only for legacy Changesets repositories during migration.',
     label: "Kazix",
+    titlePrefixes: [],
     tool: "kazix",
     workflowMarkers: [
       "Hebilicious/kazix",
@@ -202,35 +183,9 @@ export const RELEASE_TOOL_PRESETS: Readonly<
     branchPrefixes: [],
     instructions: null,
     label: "None",
+    titlePrefixes: [],
     tool: "none",
     workflowMarkers: [],
-  },
-  "release-please": {
-    allowLegacyChangesets: false,
-    allowedBasenames: [
-      "package.json",
-      "jsr.json",
-      "Cargo.toml",
-      "Cargo.lock",
-      "pyproject.toml",
-      "CHANGELOG.md",
-      ".release-please-manifest.json",
-    ],
-    allowedPathPrefixes: [],
-    botLogins: [
-      "release-please",
-      "release-please[bot]",
-      "app/release-please",
-      "github-actions",
-      "github-actions[bot]",
-      "app/github-actions",
-    ],
-    branchPrefixes: ["release-please--"],
-    instructions:
-      "Follow Conventional Commits (`feat:`, `fix:`, `feat!:`) so release-please computes the right version bump and changelog entry.",
-    label: "release-please",
-    tool: "release-please",
-    workflowMarkers: ["googleapis/release-please-action", "release-please"],
   },
 };
 
@@ -247,16 +202,6 @@ export const DOCS_TOOL_PRESETS: Readonly<
     pathPrefixes: ["docs/", "apps/docs/", "website/"],
     tool: "custom",
   },
-  docusaurus: {
-    buildCheckPattern:
-      "docusaurus|docs[-_:\\s/]*build|build[-_:\\s/]*docs|site[-_:\\s/]*build",
-    configBasenamePrefix: "docusaurus.config.",
-    instructions:
-      "Update the project's Docusaurus documentation to reflect the merged code changes and verify the Docusaurus build passes cleanly locally.",
-    label: "Docusaurus",
-    pathPrefixes: ["docs/", "apps/docs/", "website/"],
-    tool: "docusaurus",
-  },
   none: {
     buildCheckPattern: null,
     configBasenamePrefix: null,
@@ -264,16 +209,6 @@ export const DOCS_TOOL_PRESETS: Readonly<
     label: "None",
     pathPrefixes: ["docs/", "apps/docs/", "website/"],
     tool: "none",
-  },
-  starlight: {
-    buildCheckPattern:
-      "starlight|astro|docs[-_:\\s/]*build|build[-_:\\s/]*docs|site[-_:\\s/]*build",
-    configBasenamePrefix: "astro.config.",
-    instructions:
-      "Update the project's Astro Starlight documentation to reflect the merged code changes and verify the site build passes cleanly locally.",
-    label: "Starlight",
-    pathPrefixes: ["docs/", "apps/docs/", "website/"],
-    tool: "starlight",
   },
   vaporpress: {
     buildCheckPattern:
@@ -284,16 +219,6 @@ export const DOCS_TOOL_PRESETS: Readonly<
     label: "VaporPress",
     pathPrefixes: ["docs/", "apps/docs/", "website/", ".vaporpress/"],
     tool: "vaporpress",
-  },
-  vitepress: {
-    buildCheckPattern:
-      "vitepress|docs[-_:\\s/]*build|build[-_:\\s/]*docs|site[-_:\\s/]*build",
-    configBasenamePrefix: null,
-    instructions:
-      "Update the project's VitePress documentation to reflect the merged code changes and verify the VitePress build passes cleanly locally.",
-    label: "VitePress",
-    pathPrefixes: ["docs/", "apps/docs/", "website/", ".vitepress/"],
-    tool: "vitepress",
   },
 };
 
@@ -377,6 +302,7 @@ function resolveReleaseConventions(
     branchPrefixes: input?.branchPrefixes ?? preset.branchPrefixes,
     instructions: resolveOptionalText(input?.instructions, preset.instructions),
     label: input?.label ?? preset.label,
+    titlePrefixes: input?.titlePrefixes ?? preset.titlePrefixes,
     tool,
     workflowMarkers: input?.workflowMarkers ?? preset.workflowMarkers,
   };
@@ -500,6 +426,7 @@ export function conventionsConfigToJson(
       branchPrefixes: [...config.release.branchPrefixes],
       instructions: config.release.instructions,
       label: config.release.label,
+      titlePrefixes: [...config.release.titlePrefixes],
       tool: config.release.tool,
       workflowMarkers: [...config.release.workflowMarkers],
     },

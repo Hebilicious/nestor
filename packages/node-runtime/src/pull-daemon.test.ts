@@ -1280,7 +1280,7 @@ testEffect(
           briefingExtra: "Highlight Node 22 compatibility risks.",
           modernizationExtra: "Keep biome.json intact during upgrades.",
         },
-        release: { tool: "changesets" },
+        release: { label: "Changesets", tool: "custom" },
         skills: {
           installCommand: "pnpm run install-skill -- <target>",
           sourceRepo: "acme/nestor",

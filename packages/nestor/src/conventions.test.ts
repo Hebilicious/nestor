@@ -27,9 +27,11 @@ import {
   isDocsSitePath,
 } from "./docs-sync.ts";
 import type {
+  GitHubIssueSummary,
   GitHubPullRequestSummary,
   GitHubRepoFilesSummary,
 } from "./github.ts";
+import { evaluateIssueAuthorPolicy } from "./issue-policy.ts";
 import { expectedSkillsForBlueprint } from "./templates.ts";
 
 function makeBaseFiles(
@@ -109,11 +111,22 @@ testEffect(
 );
 
 testEffect(
-  "switching release tool to release-please or changesets adapts compliance and automerge rules",
+  "switching release tool to custom or none adapts compliance and automerge rules",
   () =>
     Effect.sync(() => {
       const releasePlease = parseConventionsConfig({
-        release: { tool: "release-please" },
+        release: {
+          allowedBasenames: [
+            "package.json",
+            "CHANGELOG.md",
+            ".release-please-manifest.json",
+          ],
+          botLogins: ["release-please[bot]"],
+          branchPrefixes: ["release-please--"],
+          label: "release-please",
+          tool: "custom",
+          workflowMarkers: ["googleapis/release-please-action"],
+        },
       });
       const files = makeBaseFiles({
         releaseWorkflowText:
@@ -131,19 +144,28 @@ testEffect(
       });
       assert.equal(rpOutcome.outcome, "deterministic_automerge_release");
 
-      const changesets = parseConventionsConfig({
-        release: { tool: "changesets" },
+      const customChangesets = parseConventionsConfig({
+        release: {
+          allowedBasenames: ["package.json", "CHANGELOG.md"],
+          allowedPathPrefixes: [".changeset/"],
+          botLogins: ["github-actions[bot]"],
+          branchPrefixes: ["changeset-release/"],
+          label: "Changesets",
+          titlePrefixes: ["release: version packages", "version packages"],
+          tool: "custom",
+          workflowMarkers: ["changesets/action"],
+        },
       });
       const csPr = makeBasePr({
         authorLogin: "github-actions[bot]",
-        files: ["package.json", "CHANGELOG.md", ".changeset/fix.md"],
         changedFiles: 3,
-        headRefName: "changeset-release/main",
+        files: ["package.json", "CHANGELOG.md", ".changeset/fix.md"],
+        headRefName: "chore/custom-release",
         title: "Version Packages",
       });
-      assert.equal(isChangesetsReleasePr(csPr, changesets), true);
+      assert.equal(isConfiguredReleasePr(csPr, customChangesets), true);
       const csOutcome = evaluatePullRequestPolicy(csPr, {
-        conventions: changesets,
+        conventions: customChangesets,
         crossModelReviewApproved: false,
       });
       assert.equal(csOutcome.outcome, "deterministic_automerge_release");
@@ -154,11 +176,18 @@ testEffect(
 );
 
 testEffect(
-  "release authorization rejects issue-only bots, human members, truncated file lists, and honors explicit release overrides",
+  "release authorization rejects issue-only bots, human members, truncated file lists, honors explicit overrides, and guides unrecognized bots",
   () =>
     Effect.sync(() => {
       const issueBotConventions = parseConventionsConfig({
-        release: { tool: "changesets" },
+        release: {
+          allowedBasenames: ["package.json", "CHANGELOG.md"],
+          allowedPathPrefixes: [".changeset/"],
+          botLogins: ["github-actions[bot]"],
+          branchPrefixes: ["changeset-release/"],
+          label: "Changesets",
+          tool: "custom",
+        },
         trustedIssueBots: ["issue-triage[bot]"],
       });
       const issueBotPr = makeBasePr({
@@ -168,7 +197,7 @@ testEffect(
         title: "Version Packages",
       });
       assert.equal(
-        isChangesetsReleasePr(issueBotPr, issueBotConventions),
+        isConfiguredReleasePr(issueBotPr, issueBotConventions),
         false
       );
 
@@ -180,7 +209,7 @@ testEffect(
         title: "Version Packages",
       });
       assert.equal(
-        isChangesetsReleasePr(collaboratorPr, issueBotConventions),
+        isConfiguredReleasePr(collaboratorPr, issueBotConventions),
         false
       );
 
@@ -197,6 +226,44 @@ testEffect(
       });
       assert.equal(truncatedOutcome.outcome, "needs_review");
       assert.match(truncatedOutcome.reason, /incomplete/iu);
+
+      const unrecognizedBotPr = makeBasePr({
+        authorLogin: "legacy-release[bot]",
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "changeset-release/main",
+        title: "release: version packages",
+      });
+      const unrecognizedPrOutcome = evaluatePullRequestPolicy(
+        unrecognizedBotPr,
+        {
+          crossModelReviewApproved: false,
+        }
+      );
+      assert.equal(unrecognizedPrOutcome.outcome, "external_needs_review");
+      assert.match(
+        unrecognizedPrOutcome.reason,
+        /legacy-release\[bot\].*release\.botLogins.*nestor_config_set/u
+      );
+
+      const botIssue: GitHubIssueSummary = {
+        authorAssociation: "NONE",
+        authorLogin: "legacy-release[bot]",
+        body: "Release check failed",
+        createdAt: "2026-06-01T00:00:00Z",
+        labels: [],
+        number: 42,
+        title: "Release warning",
+        updatedAt: "2026-06-01T00:00:00Z",
+      };
+      const unrecognizedIssueOutcome = evaluateIssueAuthorPolicy(
+        "acme/app",
+        botIssue
+      );
+      assert.equal(unrecognizedIssueOutcome.kind, "gate_external");
+      assert.match(
+        unrecognizedIssueOutcome.reason,
+        /legacy-release\[bot\].*trustedIssueBots.*nestor_config_set/u
+      );
 
       const customKazix = parseConventionsConfig({
         release: {
@@ -247,6 +314,10 @@ testEffect(
         title: "release: version packages",
       });
       assert.equal(
+        isChangesetsReleasePr(legacyTitleReleasePr, legacyMigratedKazix),
+        true
+      );
+      assert.equal(
         evaluatePullRequestPolicy(legacyTitleReleasePr, {
           conventions: legacyMigratedKazix,
           crossModelReviewApproved: false,
@@ -257,7 +328,7 @@ testEffect(
 );
 
 testEffect(
-  "switching docs tool, renovatePreset, and custom blueprints overrides defaults cleanly",
+  "switching docs tool to custom, renovatePreset, and custom blueprints overrides defaults cleanly",
   () =>
     Effect.sync(() => {
       const custom = parseConventionsConfig({
@@ -275,7 +346,12 @@ testEffect(
             templateRepo: "acme/go-cli-template",
           },
         ],
-        docs: { tool: "vitepress" },
+        docs: {
+          buildCheckPattern: "vitepress|docs[-_:\\s/]*build",
+          label: "VitePress",
+          pathPrefixes: ["docs/", ".vitepress/"],
+          tool: "custom",
+        },
         release: { tool: "none" },
         renovatePreset: null,
       });
