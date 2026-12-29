@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 
-import { isBotLikeLogin, isRenovateAuthor } from "./automerge-policy.ts";
+import { isBotActor, isRenovateAuthor } from "./automerge-policy.ts";
 import type { IssueTriageClassification } from "./classifier.ts";
 import type { IssueExecutionProfile, IssueTrustContext } from "./contracts.ts";
 import { IssueTrustContextSchema } from "./contracts.ts";
@@ -105,7 +105,8 @@ export function evaluateIssueAuthorPolicy(
     };
   }
   const reason =
-    issue.authorLogin !== null && isBotLikeLogin(issue.authorLogin)
+    issue.authorLogin !== null &&
+    isBotActor(issue.authorLogin, issue.authorIsBot)
       ? `Untrusted bot issue by @${issue.authorLogin} requires owner approval, or add "${issue.authorLogin}" to runtime_config['conventions'].trustedIssueBots via nestor_config_set.`
       : "External-author issue requires human triage confirmation or restricted profile approval before laptop dispatch.";
   return {
@@ -158,6 +159,7 @@ export function buildOwnerIssueClassifierJson(
 
 export function buildExternalIssueClassifierJson(params: {
   readonly issue: GitHubIssueSummary;
+  readonly reason?: string;
   readonly triage: IssueTriageClassification | null;
   readonly triageError: string | null;
 }): Schema.JsonObject {
@@ -169,7 +171,7 @@ export function buildExternalIssueClassifierJson(params: {
     ["externalAuthor", params.issue.authorLogin],
     ["gateStatus", "awaiting_owner_approval"],
     ["ownerApproved", false],
-    ["reason", "External issue requires human confirmation"],
+    ["reason", params.reason ?? "External issue requires human confirmation"],
   ];
   if (params.triage !== null) {
     baseEntries.push([

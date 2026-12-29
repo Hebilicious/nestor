@@ -164,6 +164,18 @@ testEffect(
         title: "Version Packages",
       });
       assert.equal(isConfiguredReleasePr(csPr, customChangesets), true);
+      const unauthorizedTitlePr = makeBasePr({
+        authorAssociation: "COLLABORATOR",
+        authorLogin: "alice",
+        changedFiles: 2,
+        files: ["package.json", "CHANGELOG.md"],
+        headRefName: "chore/custom-release",
+        title: "Version Packages",
+      });
+      assert.equal(
+        isConfiguredReleasePr(unauthorizedTitlePr, customChangesets),
+        false
+      );
       const csOutcome = evaluatePullRequestPolicy(csPr, {
         conventions: customChangesets,
         crossModelReviewApproved: false,
@@ -228,7 +240,8 @@ testEffect(
       assert.match(truncatedOutcome.reason, /incomplete/iu);
 
       const unrecognizedBotPr = makeBasePr({
-        authorLogin: "legacy-release[bot]",
+        authorIsBot: true,
+        authorLogin: "legacy-release",
         files: ["package.json", "CHANGELOG.md"],
         headRefName: "changeset-release/main",
         title: "release: version packages",
@@ -242,12 +255,13 @@ testEffect(
       assert.equal(unrecognizedPrOutcome.outcome, "external_needs_review");
       assert.match(
         unrecognizedPrOutcome.reason,
-        /legacy-release\[bot\].*release\.botLogins.*nestor_config_set/u
+        /"legacy-release".*release\.botLogins.*nestor_config_set/u
       );
 
       const botIssue: GitHubIssueSummary = {
         authorAssociation: "NONE",
-        authorLogin: "legacy-release[bot]",
+        authorIsBot: true,
+        authorLogin: "legacy-release",
         body: "Release check failed",
         createdAt: "2026-06-01T00:00:00Z",
         labels: [],
@@ -262,7 +276,7 @@ testEffect(
       assert.equal(unrecognizedIssueOutcome.kind, "gate_external");
       assert.match(
         unrecognizedIssueOutcome.reason,
-        /legacy-release\[bot\].*trustedIssueBots.*nestor_config_set/u
+        /"legacy-release".*trustedIssueBots.*nestor_config_set/u
       );
 
       const customKazix = parseConventionsConfig({
@@ -396,7 +410,7 @@ testEffect(
 );
 
 testEffect(
-  "parseConventionsConfig rejects invalid docs.buildCheckPattern regular expressions",
+  "parseConventionsConfig rejects invalid regex patterns and blank release prefixes",
   () =>
     Effect.sync(() => {
       assert.throws(
@@ -405,6 +419,20 @@ testEffect(
             docs: { buildCheckPattern: "[unclosed" },
           }),
         /Invalid docs\.buildCheckPattern regular expression/u
+      );
+      assert.throws(
+        () =>
+          parseConventionsConfig({
+            release: { titlePrefixes: [""], tool: "custom" },
+          }),
+        /Invalid release\.titlePrefixes: entries must be non-empty/u
+      );
+      assert.throws(
+        () =>
+          parseConventionsConfig({
+            release: { branchPrefixes: ["   "], tool: "custom" },
+          }),
+        /Invalid release\.branchPrefixes: entries must be non-empty/u
       );
     })
 );

@@ -191,7 +191,13 @@ export function isRenovateMajorPr(pr: GitHubPullRequestSummary): boolean {
   return /\(major\)|(?<!non[- ])\bmajor\b/u.test(lowerTitle);
 }
 
-export function isBotLikeLogin(login: string | null): boolean {
+export function isBotActor(
+  login: string | null,
+  authorIsBot?: boolean
+): boolean {
+  if (authorIsBot === true) {
+    return true;
+  }
   if (login === null) {
     return false;
   }
@@ -255,15 +261,16 @@ export function isConfiguredReleasePr(
     return false;
   }
   if (
-    conventions.release.branchPrefixes.some((prefix) =>
-      pr.headRefName.startsWith(prefix)
+    conventions.release.branchPrefixes.some(
+      (prefix) => prefix.trim().length > 0 && pr.headRefName.startsWith(prefix)
     )
   ) {
     return true;
   }
   const lowerTitle = pr.title.toLowerCase();
-  return conventions.release.titlePrefixes.some((prefix) =>
-    lowerTitle.startsWith(prefix.toLowerCase())
+  return conventions.release.titlePrefixes.some(
+    (prefix) =>
+      prefix.trim().length > 0 && lowerTitle.startsWith(prefix.toLowerCase())
   );
 }
 
@@ -494,8 +501,8 @@ export function evaluatePullRequestPolicy(
     const reason =
       !pr.isCrossRepository &&
       pr.authorLogin !== null &&
-      isBotLikeLogin(pr.authorLogin)
-        ? `Same-repository bot PR by @${pr.authorLogin} is not trusted in runtime_config['conventions'] (add it to release.botLogins for release auto-merge or internalAccounts via nestor_config_set).`
+      isBotActor(pr.authorLogin, pr.authorIsBot)
+        ? `Same-repository bot PR by @${pr.authorLogin} is not trusted in runtime_config['conventions'] (add "${pr.authorLogin}" to release.botLogins for release auto-merge or internalAccounts via nestor_config_set).`
         : "External contributor PR never executes locally and requires human review in digest.";
     return {
       enqueueClassifier: false,

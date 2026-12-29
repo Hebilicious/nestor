@@ -239,7 +239,10 @@ testEffect(
                         issues: {
                           nodes: [
                             {
-                              author: { login: "Hebilicious" },
+                              author: {
+                                __typename: "User",
+                                login: "Hebilicious",
+                              },
                               authorAssociation: "OWNER",
                               body: "Fix edge crash",
                               createdAt: "2026-12-01T00:00:00Z",
@@ -248,8 +251,21 @@ testEffect(
                               title: "Crash on empty input",
                               updatedAt: "2026-12-02T00:00:00Z",
                             },
+                            {
+                              author: {
+                                __typename: "Bot",
+                                login: "legacy-release",
+                              },
+                              authorAssociation: "NONE",
+                              body: "Release check failed",
+                              createdAt: "2026-12-02T00:00:00Z",
+                              labels: { nodes: [] },
+                              number: 6,
+                              title: "Release warning",
+                              updatedAt: "2026-12-02T01:00:00Z",
+                            },
                           ],
-                          totalCount: 1,
+                          totalCount: 2,
                         },
                         jsrJson: null,
                         kazixAppConfigJson: { text: "   " },
@@ -432,7 +448,11 @@ testEffect(
         }
         assert.equal(activeRepo.isArchived, false);
         assert.equal(activeRepo.issues[0]?.authorAssociation, "OWNER");
+        assert.equal(activeRepo.issues[0]?.authorIsBot, false);
+        assert.equal(activeRepo.issues[1]?.authorLogin, "legacy-release");
+        assert.equal(activeRepo.issues[1]?.authorIsBot, true);
         assert.equal(activeRepo.latestRelease, "v0.1.0");
+        assert.equal(activeRepo.pullRequests[0]?.authorIsBot, true);
         assert.equal(activeRepo.pullRequests[0]?.headRefOid, "deadbeef1234");
         assert.equal(activeRepo.pullRequests[0]?.diff?.head, "deadbeef1234");
         assert.ok(

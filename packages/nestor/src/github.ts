@@ -71,6 +71,7 @@ export interface GitHubAppConfig {
 
 export interface GitHubIssueSummary {
   readonly authorAssociation: string;
+  readonly authorIsBot?: boolean;
   readonly authorLogin: string | null;
   readonly body: string;
   readonly createdAt: string;
@@ -106,6 +107,7 @@ export interface GitHubPullRequestSummary {
   readonly diff?: PrDiff;
   readonly additions: number;
   readonly authorAssociation: string;
+  readonly authorIsBot?: boolean;
   readonly authorLogin: string | null;
   readonly autoMergeEnabled: boolean;
   readonly baseRefName: string;
@@ -348,7 +350,12 @@ const LabelConnectionSchema = Schema.Struct({
 });
 
 const RawIssueSchema = Schema.Struct({
-  author: Schema.NullOr(Schema.Struct({ login: Schema.String })),
+  author: Schema.NullOr(
+    Schema.Struct({
+      __typename: Schema.optionalKey(Schema.String),
+      login: Schema.String,
+    })
+  ),
   authorAssociation: Schema.String,
   body: Schema.String,
   createdAt: Schema.String,
@@ -592,7 +599,7 @@ const REPO_SNAPSHOT_FRAGMENT = `
         body
         createdAt
         updatedAt
-        author { login }
+        author { login __typename }
         authorAssociation
         labels(first: 15) { nodes { name } }
       }
@@ -874,6 +881,7 @@ function extractFilesSummary(
 function mapRawIssue(issue: typeof RawIssueSchema.Type): GitHubIssueSummary {
   return {
     authorAssociation: issue.authorAssociation,
+    authorIsBot: issue.author?.__typename === "Bot",
     authorLogin: issue.author?.login ?? null,
     body: issue.body,
     createdAt: issue.createdAt,
@@ -930,6 +938,7 @@ function mapRawPullRequest(
   return {
     additions: pr.additions,
     authorAssociation: pr.authorAssociation,
+    authorIsBot: pr.author?.__typename === "Bot",
     authorLogin: pr.author?.login ?? null,
     autoMergeEnabled: pr.autoMergeRequest !== null,
     baseRefName: pr.baseRefName,
