@@ -1,6 +1,6 @@
 import { Option, Schema } from "effect";
 
-import { isRenovateAuthor } from "./automerge-policy.ts";
+import { isBotLikeLogin, isRenovateAuthor } from "./automerge-policy.ts";
 import type { IssueTriageClassification } from "./classifier.ts";
 import type { IssueExecutionProfile, IssueTrustContext } from "./contracts.ts";
 import { IssueTrustContextSchema } from "./contracts.ts";
@@ -104,14 +104,17 @@ export function evaluateIssueAuthorPolicy(
       ownerApproved: true,
     };
   }
+  const reason =
+    issue.authorLogin !== null && isBotLikeLogin(issue.authorLogin)
+      ? `Untrusted bot issue by @${issue.authorLogin} requires owner approval, or add "${issue.authorLogin}" to runtime_config['conventions'].trustedIssueBots via nestor_config_set.`
+      : "External-author issue requires human triage confirmation or restricted profile approval before laptop dispatch.";
   return {
     authorTrust: "external",
     executionProfile: "restricted_untrusted",
     gateStatus: "awaiting_owner_approval",
     kind: "gate_external",
     ownerApproved: false,
-    reason:
-      "External-author issue requires human triage confirmation or restricted profile approval before laptop dispatch.",
+    reason,
   };
 }
 

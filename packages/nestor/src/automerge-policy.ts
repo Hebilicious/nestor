@@ -191,37 +191,32 @@ export function isRenovateMajorPr(pr: GitHubPullRequestSummary): boolean {
   return /\(major\)|(?<!non[- ])\bmajor\b/u.test(lowerTitle);
 }
 
+export function isBotLikeLogin(login: string | null): boolean {
+  if (login === null) {
+    return false;
+  }
+  const lowered = login.toLowerCase();
+  return lowered.endsWith("[bot]") || lowered.startsWith("app/");
+}
+
 export function isChangesetsReleasePr(
   pr: GitHubPullRequestSummary,
   conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
-  if (pr.isCrossRepository) {
-    return false;
-  }
   if (
-    conventions.release.tool !== "changesets" &&
-    !conventions.release.allowLegacyChangesets
+    pr.isCrossRepository ||
+    !conventions.release.allowLegacyChangesets ||
+    !isConfiguredReleaseAuthor(pr.authorLogin, conventions)
   ) {
     return false;
   }
-  if (!isConfiguredReleaseAuthor(pr.authorLogin, conventions)) {
-    return false;
-  }
-  const branchPrefixes =
-    conventions.release.tool === "changesets"
-      ? conventions.release.branchPrefixes
-      : ["changeset-release/"];
-  const matchesBranch = branchPrefixes.some((prefix) =>
-    pr.headRefName.startsWith(prefix)
-  );
-  if (matchesBranch) {
+  if (pr.headRefName.startsWith("changeset-release/")) {
     return true;
   }
   const lowerTitle = pr.title.toLowerCase();
   return (
-    branchPrefixes.includes("changeset-release/") &&
-    (lowerTitle.startsWith("release: version packages") ||
-      lowerTitle === "version packages")
+    lowerTitle.startsWith("release: version packages") ||
+    lowerTitle === "version packages"
   );
 }
 
@@ -250,17 +245,25 @@ export function isConfiguredReleasePr(
   if (conventions.release.tool === "kazix") {
     return isKazixReleasePr(pr, conventions);
   }
-  if (conventions.release.tool === "changesets") {
-    return isChangesetsReleasePr(pr, conventions);
-  }
-  if (conventions.release.branchPrefixes.length === 0) {
+  if (
+    conventions.release.branchPrefixes.length === 0 &&
+    conventions.release.titlePrefixes.length === 0
+  ) {
     return false;
   }
   if (!isConfiguredReleaseAuthor(pr.authorLogin, conventions)) {
     return false;
   }
-  return conventions.release.branchPrefixes.some((prefix) =>
-    pr.headRefName.startsWith(prefix)
+  if (
+    conventions.release.branchPrefixes.some((prefix) =>
+      pr.headRefName.startsWith(prefix)
+    )
+  ) {
+    return true;
+  }
+  const lowerTitle = pr.title.toLowerCase();
+  return conventions.release.titlePrefixes.some((prefix) =>
+    lowerTitle.startsWith(prefix.toLowerCase())
   );
 }
 
@@ -488,14 +491,19 @@ export function evaluatePullRequestPolicy(
   }
 
   if (isExternalContributorPr(pr, conventions)) {
+    const reason =
+      !pr.isCrossRepository &&
+      pr.authorLogin !== null &&
+      isBotLikeLogin(pr.authorLogin)
+        ? `Same-repository bot PR by @${pr.authorLogin} is not trusted in runtime_config['conventions'] (add it to release.botLogins for release auto-merge or internalAccounts via nestor_config_set).`
+        : "External contributor PR never executes locally and requires human review in digest.";
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "pr",
       outcome: "external_needs_review",
       prClass: "external",
-      reason:
-        "External contributor PR never executes locally and requires human review in digest.",
+      reason,
     };
   }
 
