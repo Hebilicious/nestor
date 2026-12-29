@@ -287,6 +287,18 @@ function resolveOptionalText(
   return value === undefined ? fallback : normalizeTrimmedText(value);
 }
 
+function validateNonEmptyEntries(
+  values: readonly string[],
+  label: string
+): readonly string[] {
+  for (const entry of values) {
+    if (entry.trim().length === 0) {
+      throw new Error(`Invalid ${label}: entries must be non-empty.`);
+    }
+  }
+  return values;
+}
+
 function resolveReleaseConventions(
   input: typeof ReleaseConventionsInputSchema.Type | undefined
 ): ReleaseConventionsConfig {
@@ -295,16 +307,33 @@ function resolveReleaseConventions(
   return {
     allowLegacyChangesets:
       input?.allowLegacyChangesets ?? preset.allowLegacyChangesets,
-    allowedBasenames: input?.allowedBasenames ?? preset.allowedBasenames,
-    allowedPathPrefixes:
+    allowedBasenames: validateNonEmptyEntries(
+      input?.allowedBasenames ?? preset.allowedBasenames,
+      "release.allowedBasenames"
+    ),
+    allowedPathPrefixes: validateNonEmptyEntries(
       input?.allowedPathPrefixes ?? preset.allowedPathPrefixes,
-    botLogins: input?.botLogins ?? preset.botLogins,
-    branchPrefixes: input?.branchPrefixes ?? preset.branchPrefixes,
+      "release.allowedPathPrefixes"
+    ),
+    botLogins: validateNonEmptyEntries(
+      input?.botLogins ?? preset.botLogins,
+      "release.botLogins"
+    ),
+    branchPrefixes: validateNonEmptyEntries(
+      input?.branchPrefixes ?? preset.branchPrefixes,
+      "release.branchPrefixes"
+    ),
     instructions: resolveOptionalText(input?.instructions, preset.instructions),
     label: input?.label ?? preset.label,
-    titlePrefixes: input?.titlePrefixes ?? preset.titlePrefixes,
+    titlePrefixes: validateNonEmptyEntries(
+      input?.titlePrefixes ?? preset.titlePrefixes,
+      "release.titlePrefixes"
+    ),
     tool,
-    workflowMarkers: input?.workflowMarkers ?? preset.workflowMarkers,
+    workflowMarkers: validateNonEmptyEntries(
+      input?.workflowMarkers ?? preset.workflowMarkers,
+      "release.workflowMarkers"
+    ),
   };
 }
 
@@ -361,7 +390,10 @@ export function resolveConventionsConfig(
   return {
     blueprints: input.blueprints ?? [],
     docs: resolveDocsConventions(input.docs),
-    internalAccounts: input.internalAccounts ?? [],
+    internalAccounts: validateNonEmptyEntries(
+      input.internalAccounts ?? [],
+      "internalAccounts"
+    ),
     prompts: resolvePromptsConventions(input.prompts),
     release: resolveReleaseConventions(input.release),
     renovatePreset: resolveOptionalText(
@@ -369,7 +401,10 @@ export function resolveConventionsConfig(
       DEFAULT_CONVENTIONS_CONFIG.renovatePreset
     ),
     skills: resolveSkillsConventions(input.skills),
-    trustedIssueBots: input.trustedIssueBots ?? [],
+    trustedIssueBots: validateNonEmptyEntries(
+      input.trustedIssueBots ?? [],
+      "trustedIssueBots"
+    ),
   };
 }
 

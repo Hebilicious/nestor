@@ -9,7 +9,7 @@ import {
 } from "effect";
 
 import type { DeterministicPrPolicyOutcome } from "./automerge-policy.ts";
-import { evaluatePullRequestPolicy } from "./automerge-policy.ts";
+import { evaluatePullRequestPolicy, isBotActor } from "./automerge-policy.ts";
 import {
   applyStoredComplianceOverrides,
   evaluateBlueprintDrift,
@@ -699,12 +699,20 @@ function shouldDispatchWipIssues(overrides: Schema.JsonObject): boolean {
 
 function formatExternalPrSummary(
   pr: GitHubPullRequestSummary,
-  advisory: ExternalPrAdvisoryState
+  advisory: ExternalPrAdvisoryState,
+  outcomeReason?: string
 ): string {
   const author = pr.authorLogin ?? "unknown";
   const checks = pr.checksState ?? "UNKNOWN";
   const unresolved = String(pr.hasUnresolvedReviewThreads);
-  const base = `[external-pr] PR #${String(pr.number)} (@${author}, ${pr.authorAssociation}): ${pr.title} [CI=${checks} unresolved=${unresolved} diff=${String(pr.changedFiles)}f +${String(pr.additions)}/-${String(pr.deletions)}]`;
+  const botGuidance =
+    outcomeReason !== undefined &&
+    !pr.isCrossRepository &&
+    pr.authorLogin !== null &&
+    isBotActor(pr.authorLogin, pr.authorIsBot)
+      ? ` — ${outcomeReason}`
+      : "";
+  const base = `[external-pr] PR #${String(pr.number)} (@${author}, ${pr.authorAssociation}): ${pr.title} [CI=${checks} unresolved=${unresolved} diff=${String(pr.changedFiles)}f +${String(pr.additions)}/-${String(pr.deletions)}]${botGuidance}`;
   if (!advisory.attempted) {
     return base;
   }
@@ -773,7 +781,7 @@ function buildExternalPrObservation(params: {
     repo,
     shadowDecision: null,
     status: "needs_review" as const,
-    summary: formatExternalPrSummary(pr, advisory),
+    summary: formatExternalPrSummary(pr, advisory, outcome.reason),
     updatedAt: params.nowIso,
   };
 }
@@ -1836,11 +1844,16 @@ function enqueueTriagedIssues(params: {
         : null;
       const authorLabel =
         issue.authorLogin === null ? "unknown" : `@${issue.authorLogin}`;
+      const botGuidance =
+        issue.authorLogin !== null &&
+        isBotActor(issue.authorLogin, issue.authorIsBot)
+          ? ` — ${policyOutcome.reason}`
+          : "";
       const triageTag =
         triage === null
           ? ""
           : ` [triage=${triage.kind}/${triage.priority} actionable=${String(triage.actionable)} conf=${triage.confidence.toFixed(2)}]`;
-      const summary = `[external-issue] Issue #${issue.number} (${authorLabel}, ${issue.authorAssociation}): ${issue.title}${triageTag}`;
+      const summary = `[external-issue] Issue #${issue.number} (${authorLabel}, ${issue.authorAssociation}): ${issue.title}${botGuidance}${triageTag}`;
 
       const outcome = yield* store.withSyncTx((tx) => {
         if (tx.getLedgerJobByKey(key) !== null) {
@@ -1852,6 +1865,7 @@ function enqueueTriagedIssues(params: {
           claimedUntil: null,
           classifierJson: buildExternalIssueClassifierJson({
             issue,
+            reason: policyOutcome.reason,
             triage,
             triageError,
           }),
