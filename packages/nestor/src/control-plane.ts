@@ -117,32 +117,32 @@ export const unconfiguredGitHubClientLayer: Layer.Layer<GitHubClient> =
       addIssueComment: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
       addLabels: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
       enablePullRequestAutoMerge: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
       fetchRepoReleases: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
       fetchRepoSnapshots: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
       fetchRepoTraffic: () =>
         unconfiguredUpstream(
           "github",
-          "GitHubClient requires heb-release credentials."
+          "GitHubClient requires GitHub App credentials."
         ),
     })
   );

@@ -1,8 +1,10 @@
 import type { JobKind } from "./contracts.ts";
+import { DEFAULT_CONVENTIONS_CONFIG, hasMatchingLogin } from "./conventions.ts";
+import type { ConventionsConfig } from "./conventions.ts";
 import {
-  hasPassingVaporPressBuildCheck,
+  hasPassingDocsBuildCheck,
   isDocsOnlyPr,
-  isVaporPressSitePath,
+  isDocsSitePath,
 } from "./docs-sync.ts";
 import type { GitHubPullRequestSummary } from "./github.ts";
 
@@ -70,39 +72,15 @@ export type DeterministicPrPolicyOutcome =
     };
 
 export interface PolicyEvaluationOptions {
+  readonly conventions?: ConventionsConfig;
   readonly crossModelReviewApproved: boolean;
   readonly requiresVaporPressBuildCheck?: boolean;
   readonly trackedByNestorLedger?: boolean;
 }
 
-const KNOWN_INTERNAL_ACCOUNTS = new Set([
-  "Hebilicious",
-  "heb-release",
-  "heb-release[bot]",
-  "kazix",
-  "kazix[bot]",
-  "kazix-app",
-  "kazix-app[bot]",
-  "renovate",
-  "renovate[bot]",
-  "app/heb-release",
-  "app/kazix",
-  "app/kazix-app",
-  "app/renovate",
-]);
-
 const INTERNAL_ASSOCIATIONS = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
 
 const CHANGESETS_ALLOWED_BASENAMES = new Set(["package.json", "CHANGELOG.md"]);
-
-const KAZIX_ALLOWED_BASENAMES = new Set([
-  "package.json",
-  "jsr.json",
-  "Cargo.toml",
-  "Cargo.lock",
-  "pyproject.toml",
-  "CHANGELOG.md",
-]);
 
 const SENSITIVE_PATH_PATTERNS = [
   /(?:^|\/)auth(?:\/|\.|-|$)/u,
@@ -143,13 +121,43 @@ export function isKazixReleaseAuthor(authorLogin: string | null): boolean {
   );
 }
 
-export function isExternalContributorPr(pr: GitHubPullRequestSummary): boolean {
+export function isConfiguredReleaseAuthor(
+  authorLogin: string | null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
+  if (authorLogin === null) {
+    return false;
+  }
+  return hasMatchingLogin(authorLogin, conventions.release.botLogins);
+}
+
+function isKnownInternalAccount(
+  authorLogin: string | null,
+  conventions: ConventionsConfig
+): boolean {
+  if (authorLogin === null) {
+    return false;
+  }
+  return (
+    isRenovateAuthor(authorLogin) ||
+    isConfiguredReleaseAuthor(authorLogin, conventions) ||
+    hasMatchingLogin(authorLogin, conventions.trustedIssueBots) ||
+    hasMatchingLogin(authorLogin, conventions.internalAccounts)
+  );
+}
+
+export function isExternalContributorPr(
+  pr: GitHubPullRequestSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
   if (pr.isCrossRepository) {
     return true;
   }
-  const author = pr.authorLogin;
-  if (author !== null && KNOWN_INTERNAL_ACCOUNTS.has(author)) {
+  if (isKnownInternalAccount(pr.authorLogin, conventions)) {
     return false;
+  }
+  if (isBotActor(pr.authorLogin, pr.authorIsBot)) {
+    return true;
   }
   return !INTERNAL_ASSOCIATIONS.has(pr.authorAssociation);
 }
@@ -186,21 +194,86 @@ export function isRenovateMajorPr(pr: GitHubPullRequestSummary): boolean {
   return /\(major\)|(?<!non[- ])\bmajor\b/u.test(lowerTitle);
 }
 
-export function isChangesetsReleasePr(pr: GitHubPullRequestSummary): boolean {
+export function isBotActor(
+  login: string | null,
+  authorIsBot?: boolean
+): boolean {
+  if (authorIsBot === true) {
+    return true;
+  }
+  if (login === null) {
+    return false;
+  }
+  const lowered = login.toLowerCase();
+  return lowered.endsWith("[bot]") || lowered.startsWith("app/");
+}
+
+export function isChangesetsReleasePr(
+  pr: GitHubPullRequestSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
+  if (
+    pr.isCrossRepository ||
+    !conventions.release.allowLegacyChangesets ||
+    !isConfiguredReleaseAuthor(pr.authorLogin, conventions)
+  ) {
+    return false;
+  }
+  if (pr.headRefName.startsWith("changeset-release/")) {
+    return true;
+  }
   const lowerTitle = pr.title.toLowerCase();
   return (
-    isHebReleaseAuthor(pr.authorLogin) &&
-    (lowerTitle.startsWith("release: version packages") ||
-      pr.headRefName.startsWith("changeset-release/"))
+    lowerTitle.startsWith("release: version packages") ||
+    lowerTitle === "version packages"
   );
 }
 
-export function isKazixReleasePr(pr: GitHubPullRequestSummary): boolean {
-  return (
-    !pr.isCrossRepository &&
-    (isKazixReleaseAuthor(pr.authorLogin) ||
-      isHebReleaseAuthor(pr.authorLogin)) &&
-    pr.headRefName.startsWith("kazix-release/")
+export function isKazixReleasePr(
+  pr: GitHubPullRequestSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
+  if (
+    pr.isCrossRepository ||
+    !isConfiguredReleaseAuthor(pr.authorLogin, conventions)
+  ) {
+    return false;
+  }
+  return conventions.release.branchPrefixes.some((prefix) =>
+    pr.headRefName.startsWith(prefix)
+  );
+}
+
+export function isConfiguredReleasePr(
+  pr: GitHubPullRequestSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
+  if (pr.isCrossRepository || conventions.release.tool === "none") {
+    return false;
+  }
+  if (conventions.release.tool === "kazix") {
+    return isKazixReleasePr(pr, conventions);
+  }
+  if (
+    conventions.release.branchPrefixes.length === 0 &&
+    conventions.release.titlePrefixes.length === 0
+  ) {
+    return false;
+  }
+  if (!isConfiguredReleaseAuthor(pr.authorLogin, conventions)) {
+    return false;
+  }
+  if (
+    conventions.release.branchPrefixes.some(
+      (prefix) => prefix.trim().length > 0 && pr.headRefName.startsWith(prefix)
+    )
+  ) {
+    return true;
+  }
+  const lowerTitle = pr.title.toLowerCase();
+  return conventions.release.titlePrefixes.some(
+    (prefix) =>
+      prefix.trim().length > 0 && lowerTitle.startsWith(prefix.toLowerCase())
   );
 }
 
@@ -220,14 +293,6 @@ function isChangesetsAllowedPath(filePath: string): boolean {
   );
 }
 
-function isKazixReleaseAllowedPath(filePath: string): boolean {
-  return (
-    hasAllowedBasename(filePath, KAZIX_ALLOWED_BASENAMES) ||
-    filePath.startsWith(".kazix/notes/") ||
-    filePath.startsWith(".kazix/releases/")
-  );
-}
-
 interface ReleasePolicyRule {
   readonly allowPath: (filePath: string) => boolean;
   readonly nonReleaseReason: string;
@@ -238,16 +303,23 @@ const CHANGESETS_RELEASE_RULE: ReleasePolicyRule = {
   allowPath: isChangesetsAllowedPath,
   nonReleaseReason:
     "Changesets release PR touched paths outside package.json, CHANGELOG.md, and .changeset/*.",
-  okReason:
-    "Changesets release PR from heb-release touches only release files with green CI.",
+  okReason: "Changesets release PR touches only release files with green CI.",
 };
 
-const KAZIX_RELEASE_RULE: ReleasePolicyRule = {
-  allowPath: isKazixReleaseAllowedPath,
-  nonReleaseReason:
-    "Kazix release PR touched paths outside package manifests, Cargo.lock, CHANGELOG.md, and .kazix/{notes,releases}/*.",
-  okReason: "Kazix release PR touches only release files with green CI.",
-};
+function buildConfiguredReleaseRule(
+  conventions: ConventionsConfig
+): ReleasePolicyRule {
+  const allowedBasenames = new Set(conventions.release.allowedBasenames);
+  const prefixes = conventions.release.allowedPathPrefixes;
+  const { label } = conventions.release;
+  return {
+    allowPath: (filePath: string) =>
+      hasAllowedBasename(filePath, allowedBasenames) ||
+      prefixes.some((prefix) => filePath.startsWith(prefix)),
+    nonReleaseReason: `${label} release PR touched paths outside configured release manifests and notes.`,
+    okReason: `${label} release PR touches only release files with green CI.`,
+  };
+}
 
 export function checkReadyPreconditions(
   pr: GitHubPullRequestSummary
@@ -282,15 +354,19 @@ export function isNestorOwnedBranchOrLabel(pr: {
 
 export function shouldFetchPrDiff(
   pr: GitHubPullRequestSummary,
-  options?: { readonly trackedByNestorLedger?: boolean }
+  options?: {
+    readonly conventions?: ConventionsConfig;
+    readonly trackedByNestorLedger?: boolean;
+  }
 ): boolean {
+  const conventions = options?.conventions ?? DEFAULT_CONVENTIONS_CONFIG;
   return (
     checkReadyPreconditions(pr) === null &&
     pr.files.length === pr.changedFiles &&
-    !isExternalContributorPr(pr) &&
+    !isExternalContributorPr(pr, conventions) &&
     !isRenovateSecurityPr(pr) &&
-    !isKazixReleasePr(pr) &&
-    !isChangesetsReleasePr(pr) &&
+    !isConfiguredReleasePr(pr, conventions) &&
+    !isChangesetsReleasePr(pr, conventions) &&
     (isRenovateAuthor(pr.authorLogin) ||
       isNestorOwnedBranchOrLabel(pr) ||
       options?.trackedByNestorLedger === true)
@@ -303,6 +379,9 @@ function evaluateReleasePrPolicy(
 ): DeterministicPrPolicyOutcome {
   const preconditionFailure =
     checkReadyPreconditions(pr) ??
+    (pr.files.length === pr.changedFiles
+      ? null
+      : "Pull request file list is incomplete.") ??
     (pr.files.some((path) => path.startsWith(".github/workflows/"))
       ? "Release touches workflow files."
       : null);
@@ -375,26 +454,35 @@ function evaluateRenovatePrPolicy(
   };
 }
 
-function shouldRequireVaporPressBuildCheck(
+function shouldRequireDocsBuildCheck(
   pr: GitHubPullRequestSummary,
-  options: PolicyEvaluationOptions
+  options: PolicyEvaluationOptions,
+  conventions: ConventionsConfig
 ): boolean {
+  if (conventions.docs.tool === "none") {
+    return false;
+  }
   if (options.requiresVaporPressBuildCheck === true) {
     return true;
   }
-  if (pr.files.some(isVaporPressSitePath)) {
+  if (pr.files.some((filePath) => isDocsSitePath(filePath, conventions.docs))) {
     return true;
   }
-  return pr.labels.some((label) => label.toLowerCase() === "vaporpress");
+  const docsToolLabel = conventions.docs.tool.toLowerCase();
+  return pr.labels.some((label) => label.toLowerCase() === docsToolLabel);
 }
 
-function isDocumentationPr(pr: GitHubPullRequestSummary): boolean {
-  if (isDocsOnlyPr(pr.files)) {
+function isDocumentationPr(
+  pr: GitHubPullRequestSummary,
+  conventions: ConventionsConfig
+): boolean {
+  if (isDocsOnlyPr(pr.files, conventions.docs)) {
     return true;
   }
+  const docsToolLabel = conventions.docs.tool.toLowerCase();
   return pr.labels.some((label) => {
     const lower = label.toLowerCase();
-    return lower === "docs" || lower === "vaporpress";
+    return lower === "docs" || lower === docsToolLabel;
   });
 }
 
@@ -402,24 +490,31 @@ export function evaluatePullRequestPolicy(
   pr: GitHubPullRequestSummary,
   options: PolicyEvaluationOptions
 ): DeterministicPrPolicyOutcome {
-  if (isExternalContributorPr(pr)) {
+  const conventions = options.conventions ?? DEFAULT_CONVENTIONS_CONFIG;
+
+  if (isConfiguredReleasePr(pr, conventions)) {
+    return evaluateReleasePrPolicy(pr, buildConfiguredReleaseRule(conventions));
+  }
+
+  if (isChangesetsReleasePr(pr, conventions)) {
+    return evaluateReleasePrPolicy(pr, CHANGESETS_RELEASE_RULE);
+  }
+
+  if (isExternalContributorPr(pr, conventions)) {
+    const reason =
+      !pr.isCrossRepository &&
+      pr.authorLogin !== null &&
+      isBotActor(pr.authorLogin, pr.authorIsBot)
+        ? `Same-repository bot PR by @${pr.authorLogin} is not trusted in runtime_config['conventions'] (add "${pr.authorLogin}" to release.botLogins for release auto-merge or internalAccounts via nestor_config_set).`
+        : "External contributor PR never executes locally and requires human review in digest.";
     return {
       enqueueClassifier: false,
       enqueueLocalJob: false,
       kind: "pr",
       outcome: "external_needs_review",
       prClass: "external",
-      reason:
-        "External contributor PR never executes locally and requires human review in digest.",
+      reason,
     };
-  }
-
-  if (isKazixReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, KAZIX_RELEASE_RULE);
-  }
-
-  if (isChangesetsReleasePr(pr)) {
-    return evaluateReleasePrPolicy(pr, CHANGESETS_RELEASE_RULE);
   }
 
   if (isRenovateAuthor(pr.authorLogin)) {
@@ -452,11 +547,11 @@ export function evaluatePullRequestPolicy(
     };
   }
 
-  const isDocsPr = isDocumentationPr(pr);
+  const isDocsPr = isDocumentationPr(pr, conventions);
   if (
     isDocsPr &&
-    shouldRequireVaporPressBuildCheck(pr, options) &&
-    !hasPassingVaporPressBuildCheck(pr)
+    shouldRequireDocsBuildCheck(pr, options, conventions) &&
+    !hasPassingDocsBuildCheck(pr, conventions.docs)
   ) {
     return {
       enqueueClassifier: false,
@@ -464,8 +559,7 @@ export function evaluatePullRequestPolicy(
       kind: "pr",
       outcome: "needs_review",
       prClass: "agent",
-      reason:
-        "Docs PR requires a passing VaporPress site build check before auto-merge.",
+      reason: `Docs PR requires a passing ${conventions.docs.label} site build check before auto-merge.`,
     };
   }
 
@@ -490,7 +584,7 @@ export function evaluatePullRequestPolicy(
     outcome: "classify",
     prClass: "agent",
     reason: isDocsPr
-      ? "Cross-model reviewed docs PR passed VaporPress build check and preconditions."
+      ? `Cross-model reviewed docs PR passed ${conventions.docs.label} build check and preconditions.`
       : "Cross-model reviewed agent PR passed deterministic preconditions.",
   };
 }

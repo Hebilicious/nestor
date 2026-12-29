@@ -12,6 +12,10 @@ import type {
   PolicySetInput,
   RuntimeConfigKey,
 } from "./contracts.ts";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  conventionsConfigToJson,
+} from "./conventions.ts";
 import { DEFAULT_MODELS_CONFIG } from "./model-routing.ts";
 import { DEFAULT_SCHEDULES_CONFIG } from "./schedule.ts";
 import { NestorControlPlane } from "./service.ts";
@@ -276,6 +280,7 @@ export const PILOT_RUNTIME_CONFIG: Readonly<
     fullModel: DEFAULT_CLASSIFIER_CONFIG.fullModel,
     jevModel: DEFAULT_CLASSIFIER_CONFIG.jevModel,
   },
+  conventions: conventionsConfigToJson(DEFAULT_CONVENTIONS_CONFIG),
   models: {
     impl: DEFAULT_MODELS_CONFIG.impl.map(candidateToJson),
     review: DEFAULT_MODELS_CONFIG.review.map(candidateToJson),
@@ -305,6 +310,7 @@ export interface SeedPortfolioResult {
 const RUNTIME_CONFIG_KEYS: readonly RuntimeConfigKey[] = [
   "automerge",
   "classifier",
+  "conventions",
   "models",
   "schedules",
 ];

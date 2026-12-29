@@ -505,7 +505,7 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
       (world, repo, latestRelease, prNumber, headSha) => {
         const snapshot = ensureSnapshot(world, repo);
         const pr = makePullRequest({
-          author: "heb-release[bot]",
+          author: "github-actions[bot]",
           authorAssociation: "COLLABORATOR",
           checksState: "SUCCESS",
           files: ["packages/core/package.json", "CHANGELOG.md"],
@@ -526,6 +526,24 @@ const manifest: ExecutableFeatureManifest<ScenarioWorld> = {
           openPrsCount: 1,
           pullRequests: [pr],
         };
+        return withCatalog(world, async (catalog) => {
+          const res = await catalog.nestor.config.set.execute({
+            key: "conventions",
+            value: {
+              release: {
+                allowedBasenames: ["package.json", "CHANGELOG.md"],
+                allowedPathPrefixes: [".changeset/"],
+                botLogins: ["github-actions[bot]"],
+                branchPrefixes: ["changeset-release/"],
+                label: "Changesets",
+                titlePrefixes: ["release: version packages"],
+                tool: "custom",
+                workflowMarkers: ["changesets/action"],
+              },
+            },
+          });
+          assert.equal(res.ok, true);
+        });
       }
     ),
     step('I execute "nestor.sweep.run"', noStepArguments, (world) =>

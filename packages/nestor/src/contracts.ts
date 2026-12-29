@@ -17,12 +17,16 @@ export const DerivedTierSchema = Schema.Literals([
 ]);
 export type DerivedTier = typeof DerivedTierSchema.Type;
 
-export const BlueprintKindSchema = Schema.Literals([
+export const BUILTIN_BLUEPRINT_KINDS = [
   "heb-stack",
   "ts-lib",
   "rust-cli",
   "nuxt-module",
-]);
+] as const;
+
+export const BlueprintKindSchema = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,63}$/u)
+);
 export type BlueprintKind = typeof BlueprintKindSchema.Type;
 
 export const JobKindSchema = Schema.Literals([
@@ -71,6 +75,7 @@ export const RuntimeConfigKeySchema = Schema.Literals([
   "models",
   "classifier",
   "automerge",
+  "conventions",
 ]);
 export type RuntimeConfigKey = typeof RuntimeConfigKeySchema.Type;
 
@@ -144,6 +149,7 @@ export const BlueprintCheckIdSchema = Schema.Literals([
   "oxfmt_config",
   "oxlint_config",
   "pnpm_workspace",
+  "release_workflow",
   "renovate_preset",
   "sha_pinned_actions",
   "skills_and_agents",

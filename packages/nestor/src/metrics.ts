@@ -33,6 +33,7 @@ import {
   NestorUpstreamErrorSchema,
   NestorValidationErrorSchema,
 } from "./contracts.ts";
+import { parseConventionsConfig } from "./conventions.ts";
 import { GitHubClient } from "./github.ts";
 import type { GitHubReleasesMetrics, GitHubTrafficSummary } from "./github.ts";
 import {
@@ -540,8 +541,16 @@ export function collectPortfolioMetrics(
       });
 
       yield* store.withSyncTx((tx) => {
+        const conventions = parseConventionsConfig(
+          tx.getRuntimeConfig("conventions")?.value ?? null
+        );
         tx.upsertRepoSnapshot({
-          compliance: deriveComplianceFlags(remote.files, blueprint, overrides),
+          compliance: deriveComplianceFlags(
+            remote.files,
+            blueprint,
+            overrides,
+            conventions
+          ),
           defaultBranch: remote.defaultBranch,
           isArchived: remote.isArchived,
           isMoonrepo:

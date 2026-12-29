@@ -106,8 +106,13 @@ function mockReportedStatus(
   return "done";
 }
 
-function makeControlPlaneMock(initialJob: ClaimedJob | null) {
+function makeControlPlaneMock(
+  initialJob: ClaimedJob | null,
+  configEntries: ConfigGetOutput["entries"] = [],
+  options: { readonly failConfigGet?: boolean } = {}
+) {
   let job = initialJob;
+  let claimCalls = 0;
   const reports: JobsReportInput[] = [];
 
   const layer = Layer.succeed(
@@ -115,8 +120,18 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
     NestorControlPlane.of({
       complianceAudit: (): Effect.Effect<ComplianceAuditOutput> =>
         Effect.succeed({ items: [] }),
-      configGet: (): Effect.Effect<ConfigGetOutput> =>
-        Effect.succeed({ entries: [] }),
+      configGet: (input) =>
+        options.failConfigGet === true
+          ? Effect.fail(
+              NestorStorageErrorSchema.make({
+                reason: "Control plane config read unavailable.",
+              })
+            )
+          : Effect.succeed({
+              entries: input.key
+                ? configEntries.filter((entry) => entry.key === input.key)
+                : configEntries,
+            }),
       configSet: unusedMethod,
       digestAck: () => Effect.succeed({ acknowledged: 0 }),
       digestGet: (): Effect.Effect<DigestGetOutput> =>
@@ -127,6 +142,7 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
       jobsApprove: unusedMethod,
       jobsClaim: () =>
         Effect.sync(() => {
+          claimCalls += 1;
           const claimed = job;
           job = null;
           return { job: claimed };
@@ -159,7 +175,7 @@ function makeControlPlaneMock(initialJob: ClaimedJob | null) {
     })
   );
 
-  return { layer, reports };
+  return { getClaimCalls: () => claimCalls, layer, reports };
 }
 
 function makeFakeCommandRunner(
@@ -2314,7 +2330,7 @@ testEffect(
             stderr: "",
             stdout: JSON.stringify({
               author_association: "NONE",
-              user: { login: "heb-release[bot]" },
+              user: { login: "release-app[bot]" },
             }),
           };
         }
@@ -2367,7 +2383,7 @@ testEffect(
       );
       assert.equal(
         yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 13),
-        true
+        false
       );
       assert.equal(
         yield* inspector.verifyIssueIsTrustedOwner("Hebilicious/gommage", 14),
@@ -3151,4 +3167,184 @@ testEffect(
       assert.match(message, /Copybara mirror.*owner\/house.*aircon\//u);
       assert.match(message, /<public>\.\.\.<\/public>/u);
     }).pipe(Effect.scoped)
+);
+
+function makeCustomBotPullRunner() {
+  return makeFakeCommandRunner((request) => {
+    if (request.command === "gh") {
+      const endpoint = request.args[1] ?? "";
+      if (endpoint === "repos/Hebilicious/gommage/issues/13") {
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            author_association: "NONE",
+            user: { login: "release-app[bot]" },
+          }),
+        };
+      }
+      if (endpoint === "repos/Hebilicious/gommage/pulls/20") {
+        return {
+          exitCode: 0,
+          stderr: "",
+          stdout: JSON.stringify({
+            author_association: "NONE",
+            base: { repo: { full_name: "Hebilicious/gommage" } },
+            body: null,
+            head: {
+              repo: { full_name: "Hebilicious/gommage" },
+              sha: "abc123",
+            },
+            number: 20,
+            title: "Release",
+            user: { login: "acme-release[bot]" },
+          }),
+        };
+      }
+      return { exitCode: 0, stderr: "", stdout: "[]" };
+    }
+    const command = request.args.at(2);
+    if (command === "start") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({ threadId: "t-conv", runId: "r-conv" }),
+      };
+    }
+    if (command === "show") {
+      return {
+        exitCode: 0,
+        stderr: "",
+        stdout: JSON.stringify({
+          error: null,
+          messages: [
+            {
+              role: "assistant",
+              text: "VERDICT: approve\nPR: https://github.com/Hebilicious/gommage/pull/20",
+            },
+          ],
+          thread: {
+            status: "completed",
+            threadId: "t-conv",
+            title: "conv",
+          },
+        }),
+      };
+    }
+    return { exitCode: 0, stderr: "", stdout: "[]" };
+  });
+}
+
+testEffect(
+  "runPullCycle loads conventions from the control plane before laptop issue and PR trust checks",
+  () =>
+    Effect.gen(function* () {
+      const customConventions = {
+        key: "conventions" as const,
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        value: {
+          release: {
+            botLogins: ["acme-release[bot]"],
+            tool: "custom",
+          },
+          trustedIssueBots: ["release-app[bot]"],
+        },
+      };
+
+      const baseJob = makeClaimedJob();
+      const { issueTrust: _omittedIssueTrust, ...jobWithoutIssueTrust } =
+        baseJob;
+      const botIssueJob: ClaimedJob = {
+        ...jobWithoutIssueTrust,
+        id: "job-custom-bot-issue",
+        kind: "issue",
+        refNumber: 13,
+      };
+
+      const botPrReviewJob: ClaimedJob = {
+        ...baseJob,
+        id: "job-custom-bot-pr",
+        kind: "review",
+        refNumber: 20,
+      };
+
+      const blockedIssueCp = makeControlPlaneMock(botIssueJob);
+      const blockedIssue = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(
+            makeCustomBotPullRunner().layer,
+            blockedIssueCp.layer
+          )
+        )
+      );
+      assert.equal(blockedIssue.action, "blocked_untrusted_issue");
+
+      const allowedIssueCp = makeControlPlaneMock(botIssueJob, [
+        customConventions,
+      ]);
+      const allowedIssue = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(
+            makeCustomBotPullRunner().layer,
+            allowedIssueCp.layer
+          )
+        )
+      );
+      assert.equal(allowedIssue.action, "dispatched");
+
+      const blockedPrCp = makeControlPlaneMock(botPrReviewJob);
+      const blockedPr = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(makeCustomBotPullRunner().layer, blockedPrCp.layer)
+        )
+      );
+      assert.equal(blockedPr.action, "blocked_external_pr");
+
+      const allowedPrCp = makeControlPlaneMock(botPrReviewJob, [
+        customConventions,
+      ]);
+      const allowedPr = yield* runPullCycle({ orchestratorName: "t3" }).pipe(
+        Effect.provide(
+          makeLiveStackLayer(makeCustomBotPullRunner().layer, allowedPrCp.layer)
+        )
+      );
+      assert.equal(allowedPr.action, "dispatched");
+
+      const failingConfigRunner = makeCustomBotPullRunner();
+      const failingConfigCp = makeControlPlaneMock(botPrReviewJob, [], {
+        failConfigGet: true,
+      });
+      const failedConfigError = yield* Effect.flip(
+        runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(
+            makeLiveStackLayer(failingConfigRunner.layer, failingConfigCp.layer)
+          )
+        )
+      );
+      assert.equal(failedConfigError._tag, "NestorStorageError");
+      assert.equal(failingConfigCp.getClaimCalls(), 0);
+      assert.equal(failingConfigRunner.calls.length, 0);
+
+      const malformedConfigRunner = makeCustomBotPullRunner();
+      const malformedConfigCp = makeControlPlaneMock(botPrReviewJob, [
+        {
+          key: "conventions",
+          updatedAt: "2026-06-01T00:00:00.000Z",
+          value: { release: { tool: "not-a-valid-tool" } },
+        },
+      ]);
+      const malformedConfigError = yield* Effect.flip(
+        runPullCycle({ orchestratorName: "t3" }).pipe(
+          Effect.provide(
+            makeLiveStackLayer(
+              malformedConfigRunner.layer,
+              malformedConfigCp.layer
+            )
+          )
+        )
+      );
+      assert.equal(malformedConfigError._tag, "OrchestratorAdapterError");
+      assert.equal(malformedConfigCp.getClaimCalls(), 0);
+      assert.equal(malformedConfigRunner.calls.length, 0);
+    })
 );

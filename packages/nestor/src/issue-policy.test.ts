@@ -15,6 +15,7 @@ import {
   nestorControlPlaneLayer,
   unconfiguredGitHubClientLayer,
 } from "./control-plane.ts";
+import { parseConventionsConfig } from "./conventions.ts";
 import { GitHubClient } from "./github.ts";
 import type { GitHubIssueSummary, GitHubRepoSnapshot } from "./github.ts";
 import {
@@ -97,11 +98,23 @@ testEffect(
         ),
         true
       );
+      const withTrustedBot = parseConventionsConfig({
+        trustedIssueBots: ["release-bot[bot]"],
+      });
       assert.equal(
         isTrustedOwnerIssueAuthor(
           "Hebilicious/gommage",
-          "heb-release[bot]",
+          "release-bot[bot]",
           "CONTRIBUTOR"
+        ),
+        false
+      );
+      assert.equal(
+        isTrustedOwnerIssueAuthor(
+          "Hebilicious/gommage",
+          "release-bot[bot]",
+          "CONTRIBUTOR",
+          withTrustedBot
         ),
         true
       );
@@ -461,5 +474,141 @@ testEffect(
           )
         )
       );
+    })
+);
+
+testEffect(
+  "sweep surfaces nestor_config_set guidance in digest summaries for unrecognized bare-login bots on PRs and issues",
+  () =>
+    Effect.gen(function* () {
+      const db = new DatabaseSync(":memory:");
+      try {
+        const storeLayer = nodeSqliteStoreLayer(db);
+        const snapshot: GitHubRepoSnapshot = {
+          defaultBranch: "main",
+          files: emptyRepoFiles(),
+          isArchived: false,
+          issues: [
+            makeIssue({
+              authorAssociation: "NONE",
+              authorIsBot: true,
+              authorLogin: "legacy-release",
+              body: "Release check failed",
+              number: 201,
+              title: "Release warning",
+            }),
+          ],
+          latestRelease: "v1.0.0",
+          mergedPullRequests: [],
+          openIssuesCount: 1,
+          openPrsCount: 1,
+          pullRequests: [
+            {
+              additions: 4,
+              authorAssociation: "NONE",
+              authorIsBot: true,
+              authorLogin: "legacy-release",
+              autoMergeEnabled: false,
+              baseRefName: "main",
+              body: "Release",
+              changedFiles: 2,
+              checkContexts: [],
+              checksState: "SUCCESS",
+              createdAt: "2026-12-08T00:00:00Z",
+              deletions: 1,
+              files: ["package.json", "CHANGELOG.md"],
+              hasUnresolvedReviewThreads: false,
+              headRefName: "changeset-release/main",
+              headRefOid: "deadbeef202",
+              id: "PR_legacy_202",
+              isCrossRepository: false,
+              isDraft: false,
+              labels: [],
+              mergeStateStatus: "CLEAN",
+              mergeable: "MERGEABLE",
+              number: 202,
+              title: "release: version packages",
+              updatedAt: "2026-12-08T00:00:00Z",
+            },
+          ],
+          repo: "acme/app",
+          stars: 12,
+        };
+
+        const githubLayer = Layer.succeed(
+          GitHubClient,
+          GitHubClient.of({
+            addIssueComment: () => Effect.die("unexpected comment"),
+            addLabels: () => Effect.die("unexpected label"),
+            enablePullRequestAutoMerge: () =>
+              Effect.die("unexpected automerge"),
+            fetchRepoReleases: () =>
+              Effect.succeed({ releaseCount: 0, totalAssetDownloads: 0 }),
+            fetchRepoSnapshots: () => Effect.succeed([snapshot]),
+            fetchRepoTraffic: () => Effect.succeed({ clones: [], views: [] }),
+          })
+        );
+
+        const classifierLayer = Layer.succeed(
+          DecisionClassifier,
+          DecisionClassifier.of({
+            classifyDocsImpact: () => Effect.die("unused"),
+            classifyPr: () => Effect.die("unused"),
+            triageIssue: () =>
+              Effect.succeed({
+                actionable: true,
+                confidence: 0.9,
+                kind: "issue",
+                modelUsed: "@cf/cloudflare/clef",
+                needsHumanConfirmation: true,
+                priority: "medium",
+                provider: "clef",
+              }),
+          })
+        );
+
+        const deps = Layer.mergeAll(
+          storeLayer,
+          noopAlarmSchedulerLayer,
+          deterministicTokenGeneratorLayer("bot-guide"),
+          githubLayer,
+          classifierLayer,
+          unconfiguredPackageVersionCheckerLayer,
+          emptyWorkspaceFileFetcherLayer,
+          unconfiguredRegistryMetricsLayer
+        );
+        const cpLayer = nestorControlPlaneLayer.pipe(Layer.provide(deps));
+
+        yield* Effect.gen(function* () {
+          const cp = yield* NestorControlPlane;
+          yield* cp.policySet({
+            blueprint: "ts-lib",
+            enabled: true,
+            repo: "acme/app",
+            tier: "active",
+          });
+          yield* cp.sweepRun({ repo: "acme/app" });
+
+          const digest = yield* cp.digestGet({ repo: "acme/app" });
+          const reviewItems = digest.projects[0]?.worthReview ?? [];
+          const prItem = reviewItems.find((item) => item.refNumber === 202);
+          const issueItem = reviewItems.find((item) => item.refNumber === 201);
+
+          assert.ok(prItem?.summary !== null && prItem?.summary !== undefined);
+          assert.match(
+            prItem.summary,
+            /"legacy-release".*release\.botLogins.*nestor_config_set/u
+          );
+          assert.ok(
+            issueItem?.summary !== null && issueItem?.summary !== undefined
+          );
+          assert.match(
+            issueItem.summary,
+            /"legacy-release".*trustedIssueBots.*nestor_config_set.*\[triage=issue\/medium actionable=true conf=0\.90\]$/u
+          );
+        }).pipe(Effect.provide(cpLayer));
+      } finally {
+        db.close();
+      }
     })
 );

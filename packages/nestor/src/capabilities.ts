@@ -57,7 +57,7 @@ export const inventoryListCapability = Capability.make({
 export const inventorySyncCapability = Capability.make({
   audience: ADMIN_WRITE_AUDIENCE,
   description:
-    "Refresh repository snapshots and compliance flags from GitHub via the heb-release app.",
+    "Refresh repository snapshots and compliance flags from GitHub via the configured GitHub App.",
   destructive: false,
   failures: [
     NestorStorageErrorSchema,
@@ -122,7 +122,7 @@ export const metricsCollectCapability = Capability.make({
 export const complianceAuditCapability = Capability.make({
   audience: READ_AUDIENCE,
   description:
-    "Inspect Renovate, heb-release, skills, README, and blueprint compliance across repositories.",
+    "Inspect Renovate, release setup, skills, README, and blueprint compliance across repositories.",
   failures: [NestorStorageErrorSchema],
   id: "nestor.compliance.audit",
   input: ComplianceAuditInputSchema,
@@ -232,7 +232,7 @@ export const digestAckCapability = Capability.make({
 export const configGetCapability = Capability.make({
   audience: READ_AUDIENCE,
   description:
-    "Read runtime configuration values for schedules, models, classifier, and automerge.",
+    "Read runtime configuration values for schedules, models, classifier, automerge, and conventions.",
   failures: [NestorStorageErrorSchema],
   id: "nestor.config.get",
   input: ConfigGetInputSchema,

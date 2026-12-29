@@ -1,8 +1,8 @@
 import { Option, Schema } from "effect";
 
 import {
+  BUILTIN_BLUEPRINT_KINDS,
   BlueprintCheckIdSchema,
-  BlueprintKindSchema,
   UpstreamSourceSchema,
 } from "./contracts.ts";
 import type {
@@ -11,6 +11,14 @@ import type {
   ComplianceFlags,
   UpstreamSource,
 } from "./contracts.ts";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  normalizeBlueprintCheckId,
+} from "./conventions.ts";
+import type {
+  BlueprintProfileConfig,
+  ConventionsConfig,
+} from "./conventions.ts";
 import type { GitHubRepoFilesSummary } from "./github.ts";
 
 export type { BlueprintCheckId } from "./contracts.ts";
@@ -18,6 +26,7 @@ export type { BlueprintCheckId } from "./contracts.ts";
 export interface BlueprintProfileDefinition {
   readonly blueprint: BlueprintKind;
   readonly description: string;
+  readonly expectedSkills?: readonly string[];
   readonly requiredChecks: readonly BlueprintCheckId[];
   readonly templateRepo: string | null;
 }
@@ -59,17 +68,18 @@ export function parseUpstreamSourceOverride(
   return Option.isSome(parsed) ? parsed.value : null;
 }
 
-const RENOVATE_PRESET_MARKER = "Hebilicious/renovate-config";
 const USES_LINE_PATTERN = /^\s*(?:-\s*)?uses:\s*['"]?(?<target>[^\s'"#]+)/gmu;
 const SHA_PIN_PATTERN = /@[0-9a-f]{40}$/iu;
 
+type BuiltinBlueprintKind = (typeof BUILTIN_BLUEPRINT_KINDS)[number];
+
 export const BLUEPRINT_PROFILES: Readonly<
-  Record<BlueprintKind, BlueprintProfileDefinition>
+  Record<BuiltinBlueprintKind, BlueprintProfileDefinition>
 > = {
   "heb-stack": {
     blueprint: "heb-stack",
     description:
-      "Full-stack Effect 4, AcidCat, XState 6, Vue Vapor, Moon, and pnpm workspace blueprint with Kazix release automation (heb-release valid during migration).",
+      "Full-stack Effect 4, AcidCat, XState 6, Vue Vapor, Moon, and pnpm workspace blueprint with Kazix release automation (GitHub App release workflows also valid).",
     requiredChecks: [
       "moon_workspace",
       "pnpm_workspace",
@@ -85,7 +95,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "nuxt-module": {
     blueprint: "nuxt-module",
     description:
-      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, and Kazix release automation (heb-release valid during migration).",
+      "Modernized Nuxt module blueprint with Moon, pnpm, Oxlint/Oxfmt, Vitest, Renovate preset, and Kazix release automation (GitHub App release workflows also valid).",
     requiredChecks: [
       "moon_workspace",
       "pnpm_workspace",
@@ -101,7 +111,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "rust-cli": {
     blueprint: "rust-cli",
     description:
-      "Rust CLI blueprint with Cargo, Renovate preset, agent skills, and Kazix release automation (heb-release valid during migration).",
+      "Rust CLI blueprint with Cargo, Renovate preset, agent skills, and Kazix release automation (GitHub App release workflows also valid).",
     requiredChecks: [
       "cargo_toml",
       "renovate_preset",
@@ -114,7 +124,7 @@ export const BLUEPRINT_PROFILES: Readonly<
   "ts-lib": {
     blueprint: "ts-lib",
     description:
-      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, agent skills, and Kazix release automation (heb-release valid during migration).",
+      "TypeScript library blueprint with Oxlint/Oxfmt, Renovate preset, agent skills, and Kazix release automation (GitHub App release workflows also valid).",
     requiredChecks: [
       "oxlint_config",
       "oxfmt_config",
@@ -126,6 +136,48 @@ export const BLUEPRINT_PROFILES: Readonly<
     templateRepo: null,
   },
 };
+
+function toProfileDefinition(
+  config: BlueprintProfileConfig
+): BlueprintProfileDefinition {
+  if (config.expectedSkills !== undefined) {
+    return {
+      blueprint: config.blueprint,
+      description: config.description,
+      expectedSkills: config.expectedSkills,
+      requiredChecks: config.requiredChecks,
+      templateRepo: config.templateRepo,
+    };
+  }
+  return {
+    blueprint: config.blueprint,
+    description: config.description,
+    requiredChecks: config.requiredChecks,
+    templateRepo: config.templateRepo,
+  };
+}
+
+function getBuiltinProfile(
+  blueprint: BlueprintKind
+): BlueprintProfileDefinition | null {
+  switch (blueprint) {
+    case "heb-stack": {
+      return BLUEPRINT_PROFILES["heb-stack"];
+    }
+    case "nuxt-module": {
+      return BLUEPRINT_PROFILES["nuxt-module"];
+    }
+    case "rust-cli": {
+      return BLUEPRINT_PROFILES["rust-cli"];
+    }
+    case "ts-lib": {
+      return BLUEPRINT_PROFILES["ts-lib"];
+    }
+    default: {
+      return null;
+    }
+  }
+}
 
 /** Decode per-repo compliance override flags (`skipCompliance`, `skipChecks`). */
 export function parsePolicyComplianceOverrides(
@@ -181,16 +233,54 @@ export function hasKazixReleaseSetup(
 }
 
 export function hasCompliantReleaseSetup(
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): boolean {
-  return hasKazixReleaseSetup(files) || hasHebReleaseWorkflow(files);
+  const { release } = conventions;
+  if (release.tool === "none") {
+    return true;
+  }
+  if (release.tool === "kazix") {
+    if (
+      (files.kazixConfigText !== null &&
+        files.kazixConfigText.trim().length > 0) ||
+      (files.kazixPklText !== null && files.kazixPklText.trim().length > 0)
+    ) {
+      return true;
+    }
+    const workflowText = files.releaseWorkflowText;
+    if (
+      workflowText !== null &&
+      !workflowText.includes("secrets.GITHUB_TOKEN") &&
+      release.workflowMarkers.some((marker) => workflowText.includes(marker))
+    ) {
+      return true;
+    }
+    return release.allowLegacyChangesets && hasHebReleaseWorkflow(files);
+  }
+  if (files.releaseWorkflowText === null) {
+    return false;
+  }
+  const workflowText = files.releaseWorkflowText;
+  if (release.workflowMarkers.length === 0) {
+    return workflowText.trim().length > 0;
+  }
+  return release.workflowMarkers.some((marker) =>
+    workflowText.includes(marker)
+  );
 }
 
-export function hasRenovatePreset(files: GitHubRepoFilesSummary): boolean {
-  return (
-    files.renovateConfigText !== null &&
-    files.renovateConfigText.includes(RENOVATE_PRESET_MARKER)
-  );
+export function hasRenovatePreset(
+  files: GitHubRepoFilesSummary,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): boolean {
+  if (files.renovateConfigText === null) {
+    return false;
+  }
+  if (conventions.renovatePreset === null) {
+    return files.renovateConfigText.trim().length > 0;
+  }
+  return files.renovateConfigText.includes(conventions.renovatePreset);
 }
 
 /** Verify all external `uses:` references in CI/release workflows pin 40-hex commit SHAs. */
@@ -222,14 +312,16 @@ export function hasShaPinnedWorkflowActions(
 
 function satisfiesBlueprintCheck(
   check: BlueprintCheckId,
-  files: GitHubRepoFilesSummary
+  files: GitHubRepoFilesSummary,
+  conventions: ConventionsConfig
 ): boolean {
   switch (check) {
     case "cargo_toml": {
       return files.cargoTomlText !== null;
     }
-    case "heb_release_workflow": {
-      return hasCompliantReleaseSetup(files);
+    case "heb_release_workflow":
+    case "release_workflow": {
+      return hasCompliantReleaseSetup(files, conventions);
     }
     case "moon_workspace": {
       return files.moonWorkspaceText !== null;
@@ -244,7 +336,7 @@ function satisfiesBlueprintCheck(
       return files.pnpmWorkspaceText !== null;
     }
     case "renovate_preset": {
-      return hasRenovatePreset(files);
+      return hasRenovatePreset(files, conventions);
     }
     case "sha_pinned_actions": {
       return hasShaPinnedWorkflowActions(files);
@@ -260,24 +352,48 @@ function satisfiesBlueprintCheck(
 }
 
 export function getBlueprintProfile(
-  blueprint: BlueprintKind | null
+  blueprint: BlueprintKind | null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): BlueprintProfileDefinition | null {
   if (blueprint === null) {
     return null;
   }
-  return BLUEPRINT_PROFILES[blueprint];
+  const custom = conventions.blueprints.find(
+    (entry) => entry.blueprint === blueprint
+  );
+  if (custom !== undefined) {
+    return toProfileDefinition(custom);
+  }
+  return getBuiltinProfile(blueprint);
 }
 
-export function listBlueprintProfiles(): readonly BlueprintProfileDefinition[] {
-  return BlueprintKindSchema.literals.map((kind) => BLUEPRINT_PROFILES[kind]);
+export function listBlueprintProfiles(
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
+): readonly BlueprintProfileDefinition[] {
+  const bySlug = new Map<string, BlueprintProfileDefinition>();
+  for (const kind of BUILTIN_BLUEPRINT_KINDS) {
+    bySlug.set(kind, BLUEPRINT_PROFILES[kind]);
+  }
+  for (const custom of conventions.blueprints) {
+    bySlug.set(custom.blueprint, toProfileDefinition(custom));
+  }
+  return [...bySlug.values()];
+}
+
+function isCheckSkipped(
+  check: BlueprintCheckId,
+  normalizedSkipSet: ReadonlySet<BlueprintCheckId>
+): boolean {
+  return normalizedSkipSet.has(normalizeBlueprintCheckId(check));
 }
 
 export function evaluateBlueprintDrift(
   blueprint: BlueprintKind | null,
   files: GitHubRepoFilesSummary,
-  overrides: Schema.JsonObject | null = null
+  overrides: Schema.JsonObject | null = null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): BlueprintDriftReport {
-  const profile = getBlueprintProfile(blueprint);
+  const profile = getBlueprintProfile(blueprint, conventions);
   if (profile === null) {
     return {
       blueprint: null,
@@ -299,16 +415,18 @@ export function evaluateBlueprintDrift(
     };
   }
 
-  const skipSet = new Set(parsedOverrides.skipChecks);
+  const skipSet = new Set(
+    parsedOverrides.skipChecks.map(normalizeBlueprintCheckId)
+  );
   const missingChecks: BlueprintCheckId[] = [];
   const skippedChecks: BlueprintCheckId[] = [];
 
   for (const check of profile.requiredChecks) {
-    if (skipSet.has(check)) {
+    if (isCheckSkipped(check, skipSet)) {
       skippedChecks.push(check);
       continue;
     }
-    if (!satisfiesBlueprintCheck(check, files)) {
+    if (!satisfiesBlueprintCheck(check, files, conventions)) {
       missingChecks.push(check);
     }
   }
@@ -329,9 +447,10 @@ export function evaluateBlueprintDrift(
 export function applyStoredComplianceOverrides(
   compliance: ComplianceFlags,
   blueprint: BlueprintKind | null,
-  overrides: Schema.JsonObject | null
+  overrides: Schema.JsonObject | null,
+  conventions: ConventionsConfig = DEFAULT_CONVENTIONS_CONFIG
 ): ComplianceFlags {
-  const profile = getBlueprintProfile(blueprint);
+  const profile = getBlueprintProfile(blueprint, conventions);
   const parsed = parsePolicyComplianceOverrides(overrides);
   const shaPinnedActions = compliance.shaPinnedActions ?? true;
 
@@ -361,13 +480,15 @@ export function applyStoredComplianceOverrides(
     };
   }
 
-  const skipSet = new Set(parsed.skipChecks);
-  const previouslyFlagged = new Set<BlueprintCheckId>(compliance.missingChecks);
+  const skipSet = new Set(parsed.skipChecks.map(normalizeBlueprintCheckId));
+  const previouslyFlagged = new Set<BlueprintCheckId>(
+    (compliance.missingChecks ?? []).map(normalizeBlueprintCheckId)
+  );
   if (!compliance.renovate) {
     previouslyFlagged.add("renovate_preset");
   }
   if (!compliance.hebRelease) {
-    previouslyFlagged.add("heb_release_workflow");
+    previouslyFlagged.add("release_workflow");
   }
   if (!compliance.skills) {
     previouslyFlagged.add("skills_and_agents");
@@ -379,9 +500,9 @@ export function applyStoredComplianceOverrides(
   const missingChecks: BlueprintCheckId[] = [];
   const skippedChecks: BlueprintCheckId[] = [];
   for (const check of profile.requiredChecks) {
-    if (skipSet.has(check)) {
+    if (isCheckSkipped(check, skipSet)) {
       skippedChecks.push(check);
-    } else if (previouslyFlagged.has(check)) {
+    } else if (previouslyFlagged.has(normalizeBlueprintCheckId(check))) {
       missingChecks.push(check);
     }
   }

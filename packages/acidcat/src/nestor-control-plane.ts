@@ -3,6 +3,8 @@ export {
   NESTOR_PR_LABEL,
   evaluatePullRequestPolicy,
   isChangesetsReleasePr,
+  isConfiguredReleaseAuthor,
+  isConfiguredReleasePr,
   isExternalContributorPr,
   isHebReleaseAuthor,
   isKazixReleaseAuthor,
@@ -38,6 +40,38 @@ export type {
   BlueprintProfileDefinition,
 } from "@nestor/nestor/blueprints";
 export {
+  DEFAULT_CONVENTIONS_CONFIG,
+  DEFAULT_PROMPTS_CONVENTIONS,
+  DEFAULT_RENOVATE_PRESET,
+  DEFAULT_SKILLS_CONVENTIONS,
+  DOCS_TOOL_PRESETS,
+  RELEASE_TOOL_PRESETS,
+  BlueprintProfileConfigSchema,
+  ConventionsConfigInputSchema,
+  DocsConventionsInputSchema,
+  DocsToolKindSchema,
+  PromptsConventionsInputSchema,
+  ReleaseConventionsInputSchema,
+  ReleaseToolKindSchema,
+  SkillsConventionsInputSchema,
+  conventionsConfigToJson,
+  hasMatchingLogin,
+  normalizeBlueprintCheckId,
+  parseConventionsConfig,
+  resolveConventionsConfig,
+} from "@nestor/nestor/conventions";
+export type {
+  BlueprintProfileConfig,
+  ConventionsConfig,
+  ConventionsConfigInput,
+  DocsConventionsConfig,
+  DocsToolKind,
+  PromptsConventionsConfig,
+  ReleaseConventionsConfig,
+  ReleaseToolKind,
+  SkillsConventionsConfig,
+} from "@nestor/nestor/conventions";
+export {
   nestorControlPlaneLayer,
   unconfiguredDecisionClassifierLayer,
   unconfiguredGitHubClientLayer,
@@ -46,10 +80,14 @@ export { ackProjectDigest, getProjectDigest } from "@nestor/nestor/digest";
 export {
   buildDocsCheckIdempotencyKey,
   buildDocsSyncIdempotencyKey,
+  hasPassingDocsBuildCheck,
   hasPassingVaporPressBuildCheck,
+  isDocsBuildCheckName,
   isDocsFilePath,
   isDocsOnlyPr,
+  isDocsSitePath,
   isVaporPressBuildCheckName,
+  isVaporPressSitePath,
 } from "@nestor/nestor/docs-sync";
 export {
   buildApprovedIssueClassifierJson,

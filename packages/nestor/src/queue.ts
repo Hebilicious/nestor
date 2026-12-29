@@ -27,6 +27,7 @@ import {
   NestorStorageErrorSchema,
   NestorValidationErrorSchema,
 } from "./contracts.ts";
+import { parseConventionsConfig } from "./conventions.ts";
 import {
   buildApprovedIssueClassifierJson,
   parseIssueTrustMetadata,
@@ -921,6 +922,16 @@ export function setRuntimeConfig(
             message: `Invalid models config payload: ${cause instanceof Error ? cause.message : String(cause)}`,
           }),
         try: () => parseModelsConfig(input.value),
+      });
+    }
+
+    if (input.key === "conventions") {
+      yield* Effect.try({
+        catch: (cause) =>
+          NestorValidationErrorSchema.make({
+            message: `Invalid conventions config payload: ${cause instanceof Error ? cause.message : String(cause)}`,
+          }),
+        try: () => parseConventionsConfig(input.value),
       });
     }
 

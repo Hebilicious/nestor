@@ -4,6 +4,10 @@ import path from "node:path";
 import { NodeRuntime } from "@effect/platform-node";
 import { NestorControlPlane } from "@nestor/acidcat/nestor";
 import type { NestorError } from "@nestor/acidcat/nestor";
+import {
+  DEFAULT_CONVENTIONS_CONFIG,
+  parseConventionsConfig,
+} from "@nestor/acidcat/nestor-control-plane";
 import { parseModelsConfig } from "@nestor/acidcat/nestor-queue";
 import {
   OrchestratorAdapterErrorSchema,
@@ -315,6 +319,9 @@ function createPullProgram(): Effect.Effect<
       }
       const runner = yield* CommandRunner;
       const models = yield* plane.configGet({ key: "models" });
+      const conventionsResponse = yield* Effect.result(
+        plane.configGet({ key: "conventions" })
+      );
       // BOUNDARY: Worker model configuration controls the available T3 providers.
       const routing = yield* Effect.try({
         try: () =>
@@ -327,6 +334,14 @@ function createPullProgram(): Effect.Effect<
             message: "Invalid inbox model configuration.",
           }),
       });
+      const conventionsValue = Result.isFailure(conventionsResponse)
+        ? null
+        : (conventionsResponse.success.entries.find(
+            (entry) => entry.key === "conventions"
+          )?.value ?? null);
+      const conventions = yield* Effect.try(() =>
+        parseConventionsConfig(conventionsValue)
+      ).pipe(Effect.orElseSucceed(() => DEFAULT_CONVENTIONS_CONFIG));
       const deliver = (project: (typeof repos)[number]) =>
         Effect.gen(function* () {
           const {
@@ -339,6 +354,7 @@ function createPullProgram(): Effect.Effect<
             ? yield* readDecisions(slug)
             : [];
           const delivery = yield* deliverBriefing(runner, t3Config, {
+            conventions,
             directory: path.join(
               process.env.XDG_STATE_HOME ??
                 path.join(homedir(), ".local/state"),
