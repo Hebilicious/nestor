@@ -156,6 +156,9 @@ export function isExternalContributorPr(
   if (isKnownInternalAccount(pr.authorLogin, conventions)) {
     return false;
   }
+  if (isBotActor(pr.authorLogin, pr.authorIsBot)) {
+    return true;
+  }
   return !INTERNAL_ASSOCIATIONS.has(pr.authorAssociation);
 }
 

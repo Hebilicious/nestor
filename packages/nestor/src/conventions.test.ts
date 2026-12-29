@@ -240,8 +240,8 @@ testEffect(
       assert.match(truncatedOutcome.reason, /incomplete/iu);
 
       const unrecognizedBotPr = makeBasePr({
-        authorIsBot: true,
-        authorLogin: "legacy-release",
+        authorAssociation: "COLLABORATOR",
+        authorLogin: "legacy-release[bot]",
         files: ["package.json", "CHANGELOG.md"],
         headRefName: "changeset-release/main",
         title: "release: version packages",
@@ -255,13 +255,12 @@ testEffect(
       assert.equal(unrecognizedPrOutcome.outcome, "external_needs_review");
       assert.match(
         unrecognizedPrOutcome.reason,
-        /"legacy-release".*release\.botLogins.*nestor_config_set/u
+        /"legacy-release\[bot\]".*release\.botLogins.*nestor_config_set/u
       );
 
       const botIssue: GitHubIssueSummary = {
-        authorAssociation: "NONE",
-        authorIsBot: true,
-        authorLogin: "legacy-release",
+        authorAssociation: "COLLABORATOR",
+        authorLogin: "legacy-release[bot]",
         body: "Release check failed",
         createdAt: "2026-06-01T00:00:00Z",
         labels: [],
@@ -276,7 +275,7 @@ testEffect(
       assert.equal(unrecognizedIssueOutcome.kind, "gate_external");
       assert.match(
         unrecognizedIssueOutcome.reason,
-        /"legacy-release".*trustedIssueBots.*nestor_config_set/u
+        /"legacy-release\[bot\]".*trustedIssueBots.*nestor_config_set/u
       );
 
       const customKazix = parseConventionsConfig({
